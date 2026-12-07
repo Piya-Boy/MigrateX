@@ -65,6 +65,7 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Device | Completed | 2026-12-08. `Device` entity in `src/domain/entities/device.rs`: role (Source, Destination, Storage from the Devices mockup), connection, trust, and the rule that only an online, trusted destination is available, with every blocking reason listed (`SPEC.md` §5, `SECURITY.md` §5.2, `DESIGN.md` §7.5). Capabilities and permissions wait for diagnostics (item 5) and security (item 10). |
 | Migration item and method | Completed | 2026-12-08. `MigrationItem` in `src/domain/entities/migration_item.rs`: support level, the eight methods of `SPEC.md` §7, and a user choice that starts empty (never applied silently) and must be an offered method. Unsupported items take no choice and are reported. |
 | Dependency and conflict | Completed | 2026-12-08. `Dependency` (Present, Missing, Outdated; Install or Skip decided by the user) and `Conflict` (the six kinds of `SPEC.md` §12; Merge, Keep destination, Overwrite, Keep both from the Conflicts mockup). Neither has a default decision. |
+| Migration plan | Completed | 2026-12-08. `MigrationPlan` in `src/domain/entities/migration_plan.rs`: one source, one destination, selected items, dependencies, conflicts. `blockers()` lists every reason it is not ready for final confirmation (device state, no items, duplicate or unsupported items, unchosen methods, undecided dependencies, unresolved conflicts), mirroring the wizard step gates. |
 | Remaining domain models (`ARCHITECTURE.md` §3.3) | Pending | |
 
 ## Future Releases
