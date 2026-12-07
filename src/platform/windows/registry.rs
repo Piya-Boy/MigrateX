@@ -59,6 +59,16 @@ pub enum View {
     Bits32,
 }
 
+/// What [`Key::stamp`] reports about a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyStamp {
+    /// How many values the key has.
+    pub values: u32,
+    /// The low and high parts of the FILETIME when the key or any of its value entries
+    /// was last modified.
+    pub written: (u32, u32),
+}
+
 /// An open registry key. Closed on drop.
 ///
 /// Invariant: `handle` came from a successful `RegOpenKeyExW` and is closed only by
@@ -266,16 +276,18 @@ impl Key {
         }
     }
 
-    /// When the key or any of its value entries was last modified (`RegQueryInfoKeyW`),
-    /// as the low and high parts of a FILETIME. Only compared, never interpreted.
-    pub fn last_write_time(&self) -> Result<(u32, u32), RegistryError> {
+    /// The key's value count and when the key or any of its value entries was last
+    /// modified (`RegQueryInfoKeyW`). Only compared, never interpreted.
+    pub fn stamp(&self) -> Result<KeyStamp, RegistryError> {
+        let mut values: u32 = 0;
         let mut time = FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
         };
         // SAFETY: `self.handle` is open with KEY_QUERY_VALUE (type invariant), the
-        // right the API requires. `lpReserved` is null, as required. Every other out
-        // pointer but `time` is null, which the API allows; `time` is a live FILETIME.
+        // right the API requires. `lpReserved` is null, as required. `values` and
+        // `time` are live out pointers; every other out pointer is null, which the API
+        // allows.
         let status = unsafe {
             RegQueryInfoKeyW(
                 self.handle,
@@ -285,7 +297,7 @@ impl Key {
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut(),
-                ptr::null_mut(),
+                &mut values,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -293,7 +305,10 @@ impl Key {
             )
         };
         match status {
-            ERROR_SUCCESS => Ok((time.dwLowDateTime, time.dwHighDateTime)),
+            ERROR_SUCCESS => Ok(KeyStamp {
+                values,
+                written: (time.dwLowDateTime, time.dwHighDateTime),
+            }),
             code => Err(RegistryError::Win32(code)),
         }
     }

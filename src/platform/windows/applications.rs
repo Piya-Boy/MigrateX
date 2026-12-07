@@ -106,9 +106,12 @@ fn clean(value: Option<String>) -> Option<String> {
 }
 
 /// What the application scan depends on: for each uninstall root, whether it exists and
-/// its entry names, and for each entry the time it or any of its values was last
-/// modified (`RegQueryInfoKeyW`). An entry added or removed changes the name list.
-/// Any read failure fails the fingerprint, and the area is then rescanned.
+/// its entry names, and for each entry its value count and the time it or any of its
+/// values was last modified (`RegQueryInfoKeyW`). An entry added or removed changes the
+/// name list; a value deleted changes the count. Left uncaught: a value deleted and
+/// another added in the same interval without the time changing, which the docs
+/// neither promise nor rule out. Any read failure fails the fingerprint, and the area
+/// is then rescanned.
 pub fn fingerprint() -> Result<Fingerprint, PlatformError> {
     let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
     let mut bytes = FingerprintBytes::default();
@@ -122,7 +125,11 @@ pub fn fingerprint() -> Result<Fingerprint, PlatformError> {
         for name in names {
             bytes.name(&name);
             match root.open_subkey(&name).map_err(error)? {
-                Some(key) => bytes.time(key.last_write_time().map_err(error)?),
+                Some(key) => {
+                    let stamp = key.stamp().map_err(error)?;
+                    bytes.present(stamp.values as usize);
+                    bytes.time(stamp.written);
+                }
                 None => bytes.missing(),
             }
         }

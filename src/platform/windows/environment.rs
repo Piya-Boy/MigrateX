@@ -117,7 +117,7 @@ pub fn fingerprint() -> Result<Fingerprint, PlatformError> {
         bytes.missing();
         return Ok(bytes.finish());
     };
-    let time = key.last_write_time().map_err(error)?;
+    let time = key.stamp().map_err(error)?.written;
     let names = key.value_names().map_err(error)?;
     bytes.present(names.len());
     bytes.time(time);

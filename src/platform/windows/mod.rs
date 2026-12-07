@@ -79,7 +79,7 @@ impl FingerprintBytes {
             .extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
     }
 
-    /// A key's last write time, from [`registry::Key::last_write_time`].
+    /// A key's last write time, from [`registry::Key::stamp`].
     fn time(&mut self, (low, high): (u32, u32)) {
         self.0.push(3);
         self.0.extend(low.to_le_bytes());
