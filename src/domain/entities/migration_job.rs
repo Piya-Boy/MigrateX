@@ -185,6 +185,7 @@ mod tests {
                     SupportLevel::Full,
                     vec![MigrationMethod::FileBased],
                     None,
+                    "",
                 )
                 .expect("valid item");
                 item.choose(MethodChoice::Migrate(MigrationMethod::FileBased))

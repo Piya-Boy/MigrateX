@@ -248,6 +248,53 @@ mod tests {
         );
     }
 
+    /// The registry offers one item per host finding, and never file copying for an
+    /// application.
+    #[test]
+    #[ignore = "reads the host registry"]
+    fn host_offered_items_match_candidates() {
+        use crate::domain::entities::device::DeviceId;
+        use crate::domain::entities::migration_candidate::candidates;
+        use crate::domain::entities::migration_item::MigrationMethod;
+        use crate::domain::entities::scan_snapshot::ScanSnapshot;
+        use crate::migration::strategies::offered_items;
+        let results = crate::application::use_cases::scan_device::scan(&WindowsAdapter);
+        let snapshot = ScanSnapshot::first(DeviceId::new("host").expect("id"), results);
+        let offered = offered_items(&snapshot).expect("valid items");
+        let ids: Vec<_> = offered.iter().map(|item| item.id().clone()).collect();
+        let candidate_ids: Vec<_> = candidates(&snapshot)
+            .items
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, candidate_ids);
+        let apps_offered_copy = offered
+            .iter()
+            .filter(|item| item.id().as_str().starts_with("app:"))
+            .filter(|item| item.methods().contains(&MigrationMethod::FileBased))
+            .count();
+        assert_eq!(apps_offered_copy, 0);
+        // Every sensitive finding is offered without a recommendation.
+        let sensitive: Vec<_> = candidates(&snapshot)
+            .items
+            .into_iter()
+            .filter(|c| c.sensitive)
+            .map(|c| c.id)
+            .collect();
+        let recommended_secrets = offered
+            .iter()
+            .filter(|item| sensitive.contains(item.id()) && item.recommended().is_some())
+            .count();
+        assert_eq!(recommended_secrets, 0);
+        eprintln!(
+            "{} offered items, {} applications offered file copying, {} sensitive, {} of them recommended",
+            offered.len(),
+            apps_offered_copy,
+            sensitive.len(),
+            recommended_secrets
+        );
+    }
+
     #[test]
     #[ignore = "reads the host registry"]
     fn host_fingerprints_are_stable() {

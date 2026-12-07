@@ -27,7 +27,8 @@ pub enum MigrationMethod {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SupportLevel {
     Full,
-    /// Some parts cannot be migrated; the item notes say which.
+    /// MigrateX migrates only some parts, or only guides a manual step; the item's
+    /// note says what is not migrated.
     Partial,
     /// No method exists. The item is reported, never silently dropped.
     Unsupported,
@@ -50,6 +51,10 @@ impl ItemId {
         (!id.trim().is_empty()).then_some(Self(id))
     }
 
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// An id made of a fixed, non-blank prefix and a key, so it is never blank.
     pub(crate) fn prefixed(prefix: &'static str, key: &str) -> Self {
         debug_assert!(!prefix.trim().is_empty());
@@ -68,17 +73,22 @@ pub struct MigrationItem {
     support: SupportLevel,
     methods: Vec<MigrationMethod>,
     recommended: Option<MigrationMethod>,
+    /// What the methods do and what they leave out (`SPEC.md` §7), shown with the item
+    /// on the Items and Methods steps.
+    note: String,
     choice: Option<MethodChoice>,
 }
 
 impl MigrationItem {
-    /// Checks that `support`, `methods`, and `recommended` agree.
+    /// Checks that `support`, `methods`, and `recommended` agree, and that an item
+    /// MigrateX cannot fully migrate has a note saying what is left out.
     pub fn new(
         id: impl Into<String>,
         name: impl Into<String>,
         support: SupportLevel,
         methods: Vec<MigrationMethod>,
         recommended: Option<MigrationMethod>,
+        note: impl Into<String>,
     ) -> Result<Self, MigrationItemError> {
         let id = ItemId::new(id).ok_or(MigrationItemError::BlankId)?;
         match (support, methods.is_empty()) {
@@ -95,12 +105,17 @@ impl MigrationItem {
         {
             return Err(MigrationItemError::MethodNotAvailable(method));
         }
+        let note = note.into();
+        if support != SupportLevel::Full && note.trim().is_empty() {
+            return Err(MigrationItemError::MissingNote);
+        }
         Ok(Self {
             id,
             name: name.into(),
             support,
             methods,
             recommended,
+            note,
             choice: None,
         })
     }
@@ -140,6 +155,10 @@ impl MigrationItem {
         self.recommended
     }
 
+    pub fn note(&self) -> &str {
+        &self.note
+    }
+
     /// `None` until the user chooses.
     pub fn choice(&self) -> Option<MethodChoice> {
         self.choice
@@ -163,6 +182,7 @@ mod tests {
                 FileBased,
             ],
             Some(ReinstallWithConfiguration),
+            "",
         )
         .expect("valid item")
     }
@@ -196,6 +216,7 @@ mod tests {
             SupportLevel::Unsupported,
             vec![],
             None,
+            "fixture note",
         )
         .expect("valid item");
         assert_eq!(
@@ -208,7 +229,7 @@ mod tests {
     #[test]
     fn inconsistent_items_are_rejected() {
         let new = |id: &str, support, methods, recommended| {
-            MigrationItem::new(id, "x", support, methods, recommended).map(|_| ())
+            MigrationItem::new(id, "x", support, methods, recommended, "note").map(|_| ())
         };
         assert_eq!(
             new(" ", SupportLevel::Full, vec![FileBased], None),
@@ -226,5 +247,17 @@ mod tests {
             new("a", SupportLevel::Full, vec![FileBased], Some(Manual)),
             Err(MigrationItemError::MethodNotAvailable(Manual))
         );
+        for support in [SupportLevel::Partial, SupportLevel::Unsupported] {
+            let methods = if support == SupportLevel::Partial {
+                vec![Manual]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                MigrationItem::new("a", "x", support, methods, None, " ").map(|_| ()),
+                Err(MigrationItemError::MissingNote)
+            );
+        }
+        assert!(MigrationItem::new("a", "x", SupportLevel::Full, vec![Manual], None, "").is_ok());
     }
 }

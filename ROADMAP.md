@@ -31,7 +31,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 4 | Device management | Blocked |
 | 5 | Diagnostics and scanning | Completed |
 | 6 | Migration planning | Completed |
-| 7 | Migration strategy registry | Pending |
+| 7 | Migration strategy registry | Completed |
 | 8 | Dependency management | Pending |
 | 9 | Package management | Pending |
 | 10 | Security services | Pending |
@@ -121,6 +121,16 @@ Completed 2026-12-08. Plans cannot be ready on real devices until pairing exists
 | Freshness gate in plan validation | Completed | 2026-12-08. `MigrationPlan::blockers(snapshot)` and `MigrationJob::new(id, plan, snapshot)` take the source's latest snapshot, so no job is created without the gate. A snapshot of another device blocks; each migrated item must match a candidate id in the snapshot, and its finding must pass `Freshness::check_use`. Items the user skipped are not checked. Approvals live in `ScanSnapshot` (`approve` accepts only unverified findings) and every refresh starts with none, so an approval never outlives the findings it was given for. |
 | Planning use case | Completed | 2026-12-08. `plan_migration(source, destination, offered, selection)`: takes the selected items from those offered (fixtures until item 7), applies only the methods the user chose (the recommended one is never applied), and refuses an unoffered id or a method the item does not offer. Dependencies and conflicts start empty until items 8 and 13. The module documents the order revalidate, approve, create job; tests with the shared `Tracked` adapter: an approval given before revalidation is dropped, one given on the revalidated snapshot lets the job be created, and after a detected change a failed rescan blocks as Stale, a removed item as NotInSnapshot, and a present item not at all. |
 
+### Item 7 progress
+
+Completed 2026-12-08, except the Deferred application-specific strategies (reason in their row).
+
+| Slice | Status | Notes |
+|---|---|---|
+| Item notes | Completed | 2026-12-08. `MigrationItem` carries the one note the Items and Methods mockups show (`SPEC.md` §7: what is left out). A `Partial` or `Unsupported` item must have one. |
+| Registry and generic strategies | Completed | 2026-12-08. `migration::strategies::offered_items(snapshot)`: one item per candidate, same ids and order. Unrecognized applications, runtimes, and package managers: `Partial`, `Manual` only, no recommendation, with a note (ADR 0004). Environment variables: `Full`, `ConfigurationExportImport`, recommended; PATH's note promises its entries are merged, never replaced. A variable whose value may hold a secret is offered for export but never recommended, and its note says so (`SECURITY.md` §7.2: explicit authorization, identify sensitive items); host: 1 sensitive variable, 0 recommended. Host: 189 offered items matching the candidate ids, no application offered file copying. Hand-offs: the restore engine (item 13) must merge PATH entries, never replace PATH; items 13 and 14 decide how a finished `Manual` item is reported, never as Completed unverified (`SPEC.md` §18); packaging (items 9 and 10) must encrypt every sensitive item the user chose to export, or block it, never store it in plain form (`SECURITY.md` §6.1, §7.2). |
+| Application-specific strategies | Deferred | No Phase 1 document names an application that must be handled specifically (`SPEC.md`, `PRD.md`, `ARCHITECTURE.md` checked); the Items mockup's applications are fixture data, and `PRD.md` §12 places expanded migration plugins in future releases. Each strategy needs its configuration locations from official sources (`RESEARCH.md`) and a matcher tested against misclassification (`PRD.md` §13). Until then ADR 0004's fallback applies. |
+
 ## Future Releases
 
 From `PRD.md` §12. Not scheduled.
@@ -137,4 +147,4 @@ From `PRD.md` §12. Not scheduled.
 ## Blockers
 
 - Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
-- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed.
+- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed. Item 7 does not check compatibility with a destination yet: that needs the destination's capabilities, which come with pairing. Until then the wizard (item 16) must label compatibility as not checked (mockup: 'Not checked for current destinations').
