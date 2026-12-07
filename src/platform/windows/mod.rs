@@ -8,7 +8,7 @@ mod system;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
-use crate::domain::entities::scan_snapshot::Findings;
+use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
 use crate::platform::abstraction::{PlatformAdapter, PlatformCapability, PlatformError};
 
 use registry::RegistryError;
@@ -39,6 +39,55 @@ impl PlatformAdapter for WindowsAdapter {
 
     fn collect_system_diagnostics(&self) -> Result<Findings<DeviceCapabilities>, PlatformError> {
         diagnostics::system_diagnostics()
+    }
+
+    /// Applications and the environment from registry write times and names.
+    /// Diagnostics have none: free space changes all the time, and they are cheap to
+    /// read.
+    fn area_fingerprint(&self, area: ScanArea) -> Result<Option<Fingerprint>, PlatformError> {
+        match area {
+            ScanArea::Applications => applications::fingerprint().map(Some),
+            ScanArea::Environment => environment::fingerprint().map(Some),
+            ScanArea::SystemCapabilities => Ok(None),
+        }
+    }
+}
+
+/// Registry state encoded for a fingerprint. Each part starts with a tag and is either
+/// fixed-size or length-prefixed, so two different states never encode to the same
+/// bytes.
+#[derive(Default)]
+struct FingerprintBytes(Vec<u8>);
+
+impl FingerprintBytes {
+    /// A key that does not exist.
+    fn missing(&mut self) {
+        self.0.push(0);
+    }
+
+    /// A key that exists, with `entries` subkeys or values listed after it.
+    fn present(&mut self, entries: usize) {
+        self.0.push(1);
+        self.0.extend((entries as u64).to_le_bytes());
+    }
+
+    /// A subkey or value name.
+    fn name(&mut self, units: &[u16]) {
+        self.0.push(2);
+        self.0.extend((units.len() as u64).to_le_bytes());
+        self.0
+            .extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
+    }
+
+    /// A key's last write time, from [`registry::Key::stamp`].
+    fn time(&mut self, (low, high): (u32, u32)) {
+        self.0.push(3);
+        self.0.extend(low.to_le_bytes());
+        self.0.extend(high.to_le_bytes());
+    }
+
+    fn finish(self) -> Fingerprint {
+        Fingerprint::new(self.0)
     }
 }
 
@@ -75,6 +124,65 @@ fn describe(error: RegistryError) -> String {
 mod tests {
     use super::*;
 
+    fn encode(build: impl FnOnce(&mut FingerprintBytes)) -> Fingerprint {
+        let mut bytes = FingerprintBytes::default();
+        build(&mut bytes);
+        bytes.finish()
+    }
+
+    #[test]
+    fn diagnostics_have_no_fingerprint() {
+        // Free space changes all the time, so diagnostics are always rescanned.
+        assert_eq!(
+            WindowsAdapter.area_fingerprint(ScanArea::SystemCapabilities),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn fingerprint_encoding_is_unambiguous() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        // Names split differently.
+        let ab_c = encode(|b| {
+            b.name(&units("ab"));
+            b.name(&units("c"));
+        });
+        let a_bc = encode(|b| {
+            b.name(&units("a"));
+            b.name(&units("bc"));
+        });
+        assert_ne!(ab_c, a_bc);
+        // Without the length, a name holding U+0002 then U+0000 would read as a name
+        // ending early, then an empty name, then a missing key.
+        assert_ne!(
+            encode(|b| b.name(&[0x61, 0x02])),
+            encode(|b| {
+                b.name(&[0x61]);
+                b.name(&[]);
+                b.missing();
+            })
+        );
+        // A missing key differs from an empty one.
+        assert_ne!(encode(|b| b.missing()), encode(|b| b.present(0)));
+        // The time's low and high parts are both kept.
+        assert_ne!(encode(|b| b.time((1, 0))), encode(|b| b.time((0, 1))));
+        assert_ne!(encode(|b| b.time((1, 2))), encode(|b| b.time((1, 3))));
+        assert_ne!(encode(|b| b.time((2, 1))), encode(|b| b.time((3, 1))));
+        // The same state encodes the same way.
+        assert_eq!(
+            encode(|b| {
+                b.present(1);
+                b.name(&units("Editor"));
+                b.time((7, 8));
+            }),
+            encode(|b| {
+                b.present(1);
+                b.name(&units("Editor"));
+                b.time((7, 8));
+            })
+        );
+    }
+
     #[test]
     fn adapter_supports_every_operation_and_crosses_threads() {
         fn assert_send_sync<T: Send + Sync>() {}
@@ -107,6 +215,37 @@ mod tests {
         assert_eq!(
             entry_problem("a user variable", RegistryError::TooLarge),
             "a user variable could not be read: a registry name or value is too large"
+        );
+    }
+
+    /// Reads the real registry, so it never runs by default. Run by hand:
+    /// `cargo test host_fingerprints -- --ignored --nocapture`. It can only show that
+    /// an unchanged registry gives the same fingerprint: tests never change the
+    /// registry.
+    #[test]
+    #[ignore = "reads the host registry"]
+    fn host_fingerprints_are_stable() {
+        use std::time::Instant;
+        let adapter = WindowsAdapter;
+        for area in [ScanArea::Applications, ScanArea::Environment] {
+            let start = Instant::now();
+            let first = adapter.area_fingerprint(area).expect("read").expect("some");
+            let fingerprint_time = start.elapsed();
+            let second = adapter.area_fingerprint(area).expect("read").expect("some");
+            assert_eq!(first, second);
+            let start = Instant::now();
+            match area {
+                ScanArea::Applications => drop(adapter.discover_applications()),
+                _ => drop(adapter.inspect_environment()),
+            }
+            eprintln!(
+                "{area:?}: {first:?}, fingerprint {fingerprint_time:?}, scan {:?}",
+                start.elapsed()
+            );
+        }
+        assert_eq!(
+            adapter.area_fingerprint(ScanArea::SystemCapabilities),
+            Ok(None)
         );
     }
 }

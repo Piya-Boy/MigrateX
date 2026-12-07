@@ -8,13 +8,13 @@
 use crate::domain::entities::inventory::{
     ComponentKind, ComponentValue, EnvironmentComponent, Freshness, may_hold_secret,
 };
-use crate::domain::entities::scan_snapshot::Findings;
+use crate::domain::entities::scan_snapshot::{Findings, Fingerprint};
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
 use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
 
 use super::registry::{Hive, Key, RegistryError, View};
-use super::{entry_problem, platform_error};
+use super::{FingerprintBytes, entry_problem, platform_error};
 
 const USER_ENVIRONMENT: &str = "Environment";
 
@@ -103,6 +103,28 @@ pub fn user_environment() -> Result<Findings<Vec<EnvironmentComponent>>, Platfor
         found: components,
         unreadable,
     })
+}
+
+/// What the environment scan depends on: whether the key exists, the time it or any of
+/// its values was last modified (`RegQueryInfoKeyW`), and its value names, so an added
+/// or deleted variable changes the fingerprint even if the time did not. Any read
+/// failure fails the fingerprint, and the area is then rescanned.
+pub fn fingerprint() -> Result<Fingerprint, PlatformError> {
+    let error = |e| platform_error(PlatformCapability::InspectEnvironment, e);
+    let mut bytes = FingerprintBytes::default();
+    let Some(key) = Key::open(Hive::CurrentUser, USER_ENVIRONMENT, View::Bits64).map_err(error)?
+    else {
+        bytes.missing();
+        return Ok(bytes.finish());
+    };
+    let time = key.stamp().map_err(error)?.written;
+    let names = key.value_names().map_err(error)?;
+    bytes.present(names.len());
+    bytes.time(time);
+    for name in names {
+        bytes.name(&name);
+    }
+    Ok(bytes.finish())
 }
 
 #[cfg(test)]
