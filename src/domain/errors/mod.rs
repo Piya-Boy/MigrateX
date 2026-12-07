@@ -250,3 +250,20 @@ impl fmt::Display for FreshnessBlocker {
 }
 
 impl std::error::Error for FreshnessBlocker {}
+
+/// A package operation that is not allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackageError {
+    /// A validation that did not run cannot be recorded.
+    ValidationNotRun,
+}
+
+impl fmt::Display for PackageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ValidationNotRun => f.write_str("package validation did not run"),
+        }
+    }
+}
+
+impl std::error::Error for PackageError {}
