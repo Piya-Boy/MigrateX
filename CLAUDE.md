@@ -9,7 +9,7 @@ MigrateX is a cross-platform application and computing-environment migration pla
 ## Project Status
 
 - Documentation phase. SPEC, PRD, ARCHITECTURE approved. No `Cargo.toml` or source code exists yet.
-- Git repository initialized. No commits yet.
+- Git repository initialized. Work lands on `main` through merged branches.
 - Current progress and next tasks: `ROADMAP.md`.
 
 ## Documentation Map

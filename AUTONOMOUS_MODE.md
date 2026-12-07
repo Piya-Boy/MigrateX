@@ -4,7 +4,7 @@ Approved by the project owner on 2026-12-07.
 
 In this mode Claude works through `ROADMAP.md` continuously without waiting for user replies. It asks only about the escalation triggers in §4. Everything else it decides, records, and continues.
 
-Start: `/loop /autopilot` (self-paced). Stop: interrupt the session, or run `/loop` stop.
+Start: `/loop /autopilot` (self-paced), in bypass or auto permission mode so routine edits do not prompt. The deny rules in `.claude/settings.json` block destructive git and delete commands in every mode. Stop: interrupt the session (Esc).
 
 All other project rules still apply (`CLAUDE.md`, `SECURITY.md`, `CODING_STANDARDS.md`, Migration Safety Rules). This document overrides only the rules it names.
 
@@ -29,7 +29,7 @@ Each iteration completes one roadmap item, or one verifiable slice of a large it
 
 These decisions need no question. Record each one.
 
-- **Dependencies.** Crates named in the project docs: `egui`, `eframe`, `aes-gcm`, `argon2`. Foundational crates: `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `uuid`, `zeroize`, `rand_core`/`getrandom` (for CSPRNG and nonces), `tempfile` (tests only). Platform bindings: Microsoft's `windows` or `windows-sys` crate, used only in `src/platform/windows/`. Each new crate still needs research per `RESEARCH.md`, a pinned version, and a note in the commit message.
+- **Dependencies.** Crates named in the project docs: `egui`, `eframe`, `aes-gcm`, `argon2`. Foundational crates: `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `uuid`, `zeroize`, `sha2` (SHA-256 package hashes, `SECURITY.md` §8), `rand_core`/`getrandom` (for CSPRNG and nonces), `tempfile` (tests only). Platform bindings: Microsoft's `windows` or `windows-sys` crate, used only in `src/platform/windows/`. Each new crate still needs research per `RESEARCH.md`, a pinned version, and a note in the commit message.
 - **Routine technical choices.** Names, module internals, data structures, error types, test layout, and similar details inside the approved architecture.
 - **Git.** Commit, merge into `main` locally, and push to an existing remote. This overrides `CLAUDE.md` "Do not commit unless the user asks" for this mode only.
 
@@ -53,6 +53,7 @@ Then:
 
 - Set the affected item to `Blocked` in `ROADMAP.md` and list it under `Blockers`.
 - Leave its work on its branch. Do not merge unverified work into `main`.
+- Send a PushNotification with the question ID and one-line summary. Load the tool first with ToolSearch `select:PushNotification`.
 - Continue with the next item that does not depend on the blocked one.
 
 Never guess past a trigger. Never weaken a security rule to keep the loop moving.

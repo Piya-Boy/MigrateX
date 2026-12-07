@@ -14,7 +14,7 @@ Statuses: `Pending`, `In Progress`, `Completed`, `Blocked`, `Deferred`.
 | Remove duplicated security sections (SPEC §17, ARCHITECTURE §9 point to `SECURITY.md`) | Completed | |
 | `CLAUDE.md` aligned with existing docs | Completed | Fixed references to missing files, added commands and source layout. |
 | Security documentation (`SECURITY.md`) | Completed | Referenced from `CLAUDE.md`. |
-| Initialize git repository + `.gitignore` | Completed | No commits yet. |
+| Initialize git repository + `.gitignore` | Completed | Initial commit 2026-12-07. |
 | Research policy (`RESEARCH.md`) | Completed | Referenced from `CLAUDE.md`. |
 | Autonomous loop mode (`AUTONOMOUS_MODE.md`, `/autopilot` skill, `QUESTIONS.md`) | Completed | Approved 2026-12-07. Start with `/loop /autopilot`. |
 | Create Cargo project (single crate, layout per `ARCHITECTURE.md` §16) | Pending | |
