@@ -130,3 +130,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 8 Dependencies: review fix | Blocked | a dependency is installed, and needs a decision, only while an item that needs it may be migrated; Q-003 entry lists what it now blocks.
 2026-12-08 | 9 Packages: build in memory | Pending | verified locally but serde_json 1.0.154 fails cargo deny (RUSTSEC-2026-0649, -0650); shelved in git stash until 1.0.157 passes the age gate on 2026-12-10.
 2026-12-08 | 10 Security: package encryption | Completed slice | merge of feature/package-crypto
+2026-12-08 | 10 Security: package encryption, review fix | Completed slice | stash resume steps apply only src/; keys never stored, only the salt; settings from the format version, not the file; SECURITY.md 20 answers in the commit.
