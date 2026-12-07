@@ -1,1 +1,186 @@
-//! OS-independent platform traits.
+//! OS-independent platform traits (`ARCHITECTURE.md` §4).
+//!
+//! Adapters only read: scanning and diagnostics never modify the source device
+//! (`SPEC.md` §6). The trait therefore has no method that changes the system.
+
+use std::fmt;
+
+use crate::domain::entities::device_capabilities::DeviceCapabilities;
+use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
+
+/// Something an adapter may or may not be able to do on its OS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlatformCapability {
+    DiscoverApplications,
+    InspectEnvironment,
+    CollectDiagnostics,
+}
+
+/// Why a platform operation did not produce a result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformError {
+    /// The adapter cannot do this on its OS. Unsupported capabilities are explicit,
+    /// never an empty result (`ARCHITECTURE.md` §4).
+    Unsupported(PlatformCapability),
+    /// The operation needs elevation the user has not granted (Diagnostics mockup).
+    ElevationRequired(PlatformCapability),
+    /// The operation failed. The message is shown to the user and logged, so it must not
+    /// contain secrets (`SECURITY.md` §15).
+    Failed {
+        capability: PlatformCapability,
+        message: String,
+    },
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(c) => write!(f, "{c:?} is not supported on this platform"),
+            Self::ElevationRequired(c) => write!(f, "{c:?} needs administrator approval"),
+            Self::Failed {
+                capability,
+                message,
+            } => write!(f, "{capability:?} failed: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for PlatformError {}
+
+/// Read-only access to the OS of one device.
+///
+/// Synchronous: callers run it off the UI thread (`ARCHITECTURE.md` §20: long-running
+/// tasks never block rendering).
+pub trait PlatformAdapter: Send + Sync {
+    /// Whether the adapter can perform `capability` on this OS.
+    fn supports(&self, capability: PlatformCapability) -> bool;
+
+    fn discover_applications(&self) -> Result<Vec<ApplicationInfo>, PlatformError>;
+
+    fn inspect_environment(&self) -> Result<Vec<EnvironmentComponent>, PlatformError>;
+
+    fn collect_system_diagnostics(&self) -> Result<DeviceCapabilities, PlatformError>;
+}
+
+/// An in-memory adapter for tests. Tests never read the host's registry or environment.
+#[cfg(test)]
+pub mod fixture {
+    use super::*;
+
+    #[derive(Clone, Debug, Default)]
+    pub struct FixtureAdapter {
+        pub applications: Option<Vec<ApplicationInfo>>,
+        pub environment: Option<Vec<EnvironmentComponent>>,
+        pub diagnostics: Option<DeviceCapabilities>,
+    }
+
+    impl FixtureAdapter {
+        fn result<T: Clone>(
+            value: &Option<T>,
+            capability: PlatformCapability,
+        ) -> Result<T, PlatformError> {
+            value.clone().ok_or(PlatformError::Unsupported(capability))
+        }
+    }
+
+    impl PlatformAdapter for FixtureAdapter {
+        fn supports(&self, capability: PlatformCapability) -> bool {
+            match capability {
+                PlatformCapability::DiscoverApplications => self.applications.is_some(),
+                PlatformCapability::InspectEnvironment => self.environment.is_some(),
+                PlatformCapability::CollectDiagnostics => self.diagnostics.is_some(),
+            }
+        }
+
+        fn discover_applications(&self) -> Result<Vec<ApplicationInfo>, PlatformError> {
+            Self::result(&self.applications, PlatformCapability::DiscoverApplications)
+        }
+
+        fn inspect_environment(&self) -> Result<Vec<EnvironmentComponent>, PlatformError> {
+            Self::result(&self.environment, PlatformCapability::InspectEnvironment)
+        }
+
+        fn collect_system_diagnostics(&self) -> Result<DeviceCapabilities, PlatformError> {
+            Self::result(&self.diagnostics, PlatformCapability::CollectDiagnostics)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::FixtureAdapter;
+    use super::*;
+    use crate::domain::entities::inventory::Freshness;
+
+    fn app() -> ApplicationInfo {
+        ApplicationInfo {
+            name: "Fixture Editor".to_owned(),
+            version: Some("1.0".to_owned()),
+            publisher: None,
+            install_location: None,
+            size_bytes: None,
+            freshness: Freshness::Current,
+        }
+    }
+
+    /// Adapters are used as `Box<dyn PlatformAdapter>` across threads.
+    #[test]
+    fn adapter_is_object_safe_and_thread_safe() {
+        fn assert_send_sync<T: Send + Sync + ?Sized>() {}
+        assert_send_sync::<dyn PlatformAdapter>();
+        let adapter: Box<dyn PlatformAdapter> = Box::new(FixtureAdapter {
+            applications: Some(vec![app()]),
+            ..FixtureAdapter::default()
+        });
+        assert_eq!(adapter.discover_applications(), Ok(vec![app()]));
+    }
+
+    #[test]
+    fn error_messages_name_the_operation() {
+        let c = PlatformCapability::CollectDiagnostics;
+        let cases = [
+            (PlatformError::Unsupported(c), "not supported"),
+            (
+                PlatformError::ElevationRequired(c),
+                "administrator approval",
+            ),
+            (
+                PlatformError::Failed {
+                    capability: c,
+                    message: "fixture fault".to_owned(),
+                },
+                "failed: fixture fault",
+            ),
+        ];
+        for (error, expected) in cases {
+            let text = error.to_string();
+            assert!(
+                text.starts_with("CollectDiagnostics") && text.contains(expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_is_explicit_not_empty() {
+        let adapter = FixtureAdapter {
+            applications: Some(vec![]),
+            ..FixtureAdapter::default()
+        };
+        assert!(adapter.supports(PlatformCapability::DiscoverApplications));
+        assert_eq!(adapter.discover_applications(), Ok(vec![]));
+        assert!(!adapter.supports(PlatformCapability::InspectEnvironment));
+        assert_eq!(
+            adapter.inspect_environment(),
+            Err(PlatformError::Unsupported(
+                PlatformCapability::InspectEnvironment
+            ))
+        );
+        assert_eq!(
+            adapter.collect_system_diagnostics(),
+            Err(PlatformError::Unsupported(
+                PlatformCapability::CollectDiagnostics
+            ))
+        );
+    }
+}
