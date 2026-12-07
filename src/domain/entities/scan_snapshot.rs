@@ -153,9 +153,12 @@ impl ScanSnapshot {
             ScanArea::Environment,
             results.environment,
             |found| {
-                carry_missing(found, &self.environment, EnvironmentComponent::key, |c| {
-                    &mut c.freshness
-                })
+                carry_missing(
+                    found,
+                    &self.environment,
+                    EnvironmentComponent::identity,
+                    |c| &mut c.freshness,
+                )
             },
             || downgraded_all(self.environment.clone(), |c| &mut c.freshness),
             || self.environment.clone(),
@@ -438,6 +441,7 @@ mod tests {
     fn var(name: &str) -> EnvironmentComponent {
         EnvironmentComponent {
             kind: ComponentKind::EnvironmentVariable,
+            key: name.to_owned(),
             name: name.to_owned(),
             version: None,
             value: Some(ComponentValue::Text("v".to_owned())),
@@ -715,7 +719,11 @@ mod tests {
                 unreadable: vec!["an uninstall entry could not be read".to_owned()],
             }),
             environment: AreaScan::Scanned(Findings {
-                found: vec![var("PATH")],
+                // Renamed in case only; the adapter gives it the same key.
+                found: vec![EnvironmentComponent {
+                    key: "Path".to_owned(),
+                    ..var("PATH")
+                }],
                 unreadable: vec!["a user variable could not be read".to_owned()],
             }),
             ..ok()
@@ -731,7 +739,8 @@ mod tests {
         assert_eq!(freshness("New"), Some(Freshness::Current));
         assert_eq!(freshness("Foo"), Some(Freshness::Unverified));
         assert_eq!(after.applications().len(), 3);
-        // `Path` and `PATH` are the same variable; only `TOKEN` is carried.
+        // `Path` and `PATH` share a key, so they are one finding; only `TOKEN` is
+        // carried.
         let names: Vec<_> = after
             .environment()
             .iter()

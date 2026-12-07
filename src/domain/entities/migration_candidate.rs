@@ -62,9 +62,9 @@ pub fn candidates(snapshot: &ScanSnapshot) -> Candidates {
         sensitive: false,
     });
     let components = snapshot.environment().iter().map(|component| {
-        let (kind, name) = component.key();
+        let (kind, key) = component.identity();
         Candidate {
-            id: ItemId::prefixed(component_prefix(kind), &name),
+            id: ItemId::prefixed(component_prefix(kind), &key),
             name: component.name.clone(),
             kind: CandidateKind::Component(kind),
             freshness: component.freshness,
@@ -132,6 +132,7 @@ mod tests {
     fn component(kind: ComponentKind, name: &str, sensitive: bool) -> EnvironmentComponent {
         EnvironmentComponent {
             kind,
+            key: name.to_lowercase(),
             name: name.to_owned(),
             version: None,
             value: Some(ComponentValue::Text("v".to_owned())),
@@ -210,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn ids_ignore_case_and_survive_a_rescan() {
+    fn ids_come_from_keys_and_survive_a_rescan() {
         let first = snapshot(results(
             AreaScan::Scanned(Findings::complete(vec![app("k", "Editor")])),
             AreaScan::Scanned(Findings::complete(vec![component(

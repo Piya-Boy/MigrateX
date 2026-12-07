@@ -98,6 +98,10 @@ impl fmt::Debug for ComponentValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvironmentComponent {
     pub kind: ComponentKind,
+    /// Identifies the component among those of its kind: unique within one scan and
+    /// the same in every scan while the component exists. Set by the platform
+    /// adapter, which knows whether names differing only in case are one component.
+    pub key: String,
     pub name: String,
     pub version: Option<String>,
     pub value: Option<ComponentValue>,
@@ -107,10 +111,9 @@ pub struct EnvironmentComponent {
 }
 
 impl EnvironmentComponent {
-    /// Identifies the component among those found: its kind and its name in lower
-    /// case, since Windows variable names are case-insensitive.
-    pub fn key(&self) -> (ComponentKind, String) {
-        (self.kind, self.name.to_lowercase())
+    /// Identifies the component among all those found: its kind and its key.
+    pub fn identity(&self) -> (ComponentKind, String) {
+        (self.kind, self.key.clone())
     }
 
     /// The value to show the user: `None` when there is none or it is sensitive
@@ -223,6 +226,7 @@ mod tests {
     fn variable(value: ComponentValue, sensitive: bool) -> EnvironmentComponent {
         EnvironmentComponent {
             kind: ComponentKind::EnvironmentVariable,
+            key: "fixture_token".to_owned(),
             name: "FIXTURE_TOKEN".to_owned(),
             version: None,
             value: Some(value),

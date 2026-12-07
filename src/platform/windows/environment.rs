@@ -27,6 +27,8 @@ pub fn to_component(name: String, value: ComponentValue) -> EnvironmentComponent
     };
     EnvironmentComponent {
         kind: ComponentKind::EnvironmentVariable,
+        // Windows variable names are case-insensitive: `Path` and `PATH` are one.
+        key: name.to_lowercase(),
         name,
         version: None,
         value: Some(value),
@@ -139,6 +141,14 @@ mod tests {
 
     fn text(value: &str) -> ComponentValue {
         ComponentValue::Text(value.to_owned())
+    }
+
+    #[test]
+    fn variable_keys_ignore_case() {
+        let path = to_component("Path".to_owned(), text(r"C:\Tools"));
+        let upper = to_component("PATH".to_owned(), text(r"C:\Tools"));
+        assert_eq!(path.key, upper.key);
+        assert_eq!(path.name, "Path");
     }
 
     #[test]
