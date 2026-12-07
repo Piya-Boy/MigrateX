@@ -1,0 +1,150 @@
+//! What a source scan finds: applications and environment components (`SPEC.md` §6,
+//! `ARCHITECTURE.md` §3.3, §4), and how fresh each finding is.
+
+use std::fmt;
+
+use crate::domain::errors::FreshnessBlocker;
+
+/// How far a scan finding can be trusted (`SPEC.md` §6, scan snapshots).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Freshness {
+    /// From the current snapshot.
+    Current,
+    /// The source changed after the snapshot; the finding must be rescanned.
+    Stale,
+    /// Kept from an earlier scan after a partial scan failure; not confirmed now.
+    Unverified,
+}
+
+impl Freshness {
+    /// Whether a finding may be used for planning. Stale findings never may; unverified
+    /// ones only with the user's approval (`SPEC.md` §6).
+    pub const fn check_use(self, user_approved: bool) -> Result<(), FreshnessBlocker> {
+        match self {
+            Freshness::Current => Ok(()),
+            Freshness::Stale => Err(FreshnessBlocker::Stale),
+            Freshness::Unverified if user_approved => Ok(()),
+            Freshness::Unverified => Err(FreshnessBlocker::NeedsApproval),
+        }
+    }
+}
+
+/// An installed application found on the source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplicationInfo {
+    pub name: String,
+    pub version: Option<String>,
+    pub publisher: Option<String>,
+    pub install_location: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub freshness: Freshness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ComponentKind {
+    EnvironmentVariable,
+    Runtime,
+    PackageManager,
+}
+
+/// The value of an environment component. Its `Debug` output is always masked, so the
+/// value cannot reach logs or error messages through formatting (`SECURITY.md` §15).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ComponentValue(String);
+
+impl ComponentValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The raw value, for migration code that must apply it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ComponentValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ComponentValue(<masked>)")
+    }
+}
+
+/// An environment component found on the source, such as a variable, a runtime, or a
+/// package manager.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentComponent {
+    pub kind: ComponentKind,
+    pub name: String,
+    pub version: Option<String>,
+    pub value: Option<ComponentValue>,
+    /// Set by the scanner when the value holds or may hold a secret.
+    pub sensitive: bool,
+    pub freshness: Freshness,
+}
+
+impl EnvironmentComponent {
+    /// The value to show the user: `None` when there is none or it is sensitive
+    /// (Scanner mockup: "Values with secrets are masked").
+    pub fn display_value(&self) -> Option<&str> {
+        if self.sensitive {
+            return None;
+        }
+        self.value.as_ref().map(ComponentValue::expose)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_never_usable_unverified_needs_approval() {
+        assert_eq!(Freshness::Current.check_use(false), Ok(()));
+        assert_eq!(
+            Freshness::Stale.check_use(true),
+            Err(FreshnessBlocker::Stale)
+        );
+        assert_eq!(
+            Freshness::Unverified.check_use(false),
+            Err(FreshnessBlocker::NeedsApproval)
+        );
+        assert_eq!(Freshness::Unverified.check_use(true), Ok(()));
+    }
+
+    fn variable(value: &str, sensitive: bool) -> EnvironmentComponent {
+        EnvironmentComponent {
+            kind: ComponentKind::EnvironmentVariable,
+            name: "FIXTURE_TOKEN".to_owned(),
+            version: None,
+            value: Some(ComponentValue::new(value)),
+            sensitive,
+            freshness: Freshness::Current,
+        }
+    }
+
+    #[test]
+    fn value_never_appears_in_debug_output() {
+        let secret = "fixture-secret-value";
+        for sensitive in [true, false] {
+            let text = format!("{:?}", variable(secret, sensitive));
+            assert!(!text.contains(secret), "{text}");
+            assert!(text.contains("<masked>"), "{text}");
+        }
+    }
+
+    #[test]
+    fn sensitive_value_is_not_displayed() {
+        assert_eq!(
+            variable(r"C:\Tools", false).display_value(),
+            Some(r"C:\Tools")
+        );
+        assert_eq!(variable("fixture-secret-value", true).display_value(), None);
+        assert_eq!(
+            variable("fixture-secret-value", true)
+                .value
+                .as_ref()
+                .map(ComponentValue::expose),
+            Some("fixture-secret-value")
+        );
+    }
+}
