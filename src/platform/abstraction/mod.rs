@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
-use crate::domain::entities::scan_snapshot::Findings;
+use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
 
 /// Something an adapter may or may not be able to do on its OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +64,15 @@ pub trait PlatformAdapter: Send + Sync {
     fn inspect_environment(&self) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError>;
 
     fn collect_system_diagnostics(&self) -> Result<Findings<DeviceCapabilities>, PlatformError>;
+
+    /// A fingerprint of `area`'s current state, read without scanning it, so a rescan
+    /// can skip an unchanged area (`SPEC.md` §6). It must change whenever the area's
+    /// findings could change. Return `Ok(None)` when the platform cannot guarantee
+    /// that: the area is then always rescanned.
+    fn area_fingerprint(&self, area: ScanArea) -> Result<Option<Fingerprint>, PlatformError> {
+        let _ = area;
+        Ok(None)
+    }
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.

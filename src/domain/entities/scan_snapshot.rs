@@ -11,6 +11,7 @@
 //! all is unsupported, which is not a failure and needs no rescan.
 
 use std::collections::HashSet;
+use std::fmt;
 
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
@@ -49,6 +50,9 @@ pub enum AreaScan<T> {
     Failed(String),
     /// The platform cannot scan this area (`ARCHITECTURE.md` §4).
     Unsupported,
+    /// Not scanned this time, because the area is unchanged since its last complete
+    /// scan. Everything recorded for it is kept as it was.
+    Skipped,
 }
 
 /// One scan of every area.
@@ -57,6 +61,27 @@ pub struct ScanResults {
     pub applications: AreaScan<Vec<ApplicationInfo>>,
     pub environment: AreaScan<Vec<EnvironmentComponent>>,
     pub capabilities: AreaScan<DeviceCapabilities>,
+    /// Fingerprints read just before each area was scanned.
+    pub fingerprints: Vec<(ScanArea, Fingerprint)>,
+}
+
+/// The state of one area, read without scanning it, compared to tell whether the area
+/// changed (`SPEC.md` §6: detect device changes). Opaque bytes from the platform,
+/// compared exactly. `Debug` shows only the length: the bytes can list every
+/// installed application.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fingerprint(Vec<u8>);
+
+impl Fingerprint {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Fingerprint(<{} bytes>)", self.0.len())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -83,6 +108,8 @@ pub struct ScanSnapshot {
     capabilities: Option<(DeviceCapabilities, Freshness)>,
     problems: Vec<ScanProblem>,
     unsupported: Vec<ScanArea>,
+    /// Fingerprints of areas whose last scan was complete.
+    fingerprints: Vec<(ScanArea, Fingerprint)>,
 }
 
 impl ScanSnapshot {
@@ -95,15 +122,18 @@ impl ScanSnapshot {
             capabilities: None,
             problems: Vec::new(),
             unsupported: Vec::new(),
+            fingerprints: Vec::new(),
         };
         empty.refresh(results)
     }
 
     /// A new snapshot from a rescan. Areas that scanned replace their findings and
     /// report unreadable entries; areas that failed keep the previous findings,
-    /// downgraded so none reads as current; unsupported areas are empty.
+    /// downgraded so none reads as current; unsupported areas are empty; skipped areas
+    /// keep everything. Only a complete scan records the area's fingerprint, so a
+    /// failed or partial area is always rescanned.
     pub fn refresh(&self, results: ScanResults) -> Self {
-        let mut outcome = Outcome::default();
+        let mut outcome = Outcome::new(self, &results.fingerprints);
         let applications = outcome.merge(
             ScanArea::Applications,
             results.applications,
@@ -116,6 +146,7 @@ impl ScanSnapshot {
                 )
             },
             || downgraded_all(self.applications.clone(), |a| &mut a.freshness),
+            || self.applications.clone(),
         );
         // Windows variable names are case-insensitive.
         let environment = outcome.merge(
@@ -130,6 +161,7 @@ impl ScanSnapshot {
                 )
             },
             || downgraded_all(self.environment.clone(), |c| &mut c.freshness),
+            || self.environment.clone(),
         );
         // Disks are not carried over yet: an unreadable drive drops its previous entry.
         let capabilities = outcome.merge(
@@ -143,6 +175,7 @@ impl ScanSnapshot {
                     .clone()
                     .map(|(caps, freshness)| (caps, downgraded(freshness)))
             },
+            || self.capabilities.clone(),
         );
         Self {
             device: self.device.clone(),
@@ -151,7 +184,32 @@ impl ScanSnapshot {
             capabilities,
             problems: outcome.problems,
             unsupported: outcome.unsupported,
+            fingerprints: outcome.fingerprints,
         }
+    }
+
+    /// The fingerprint recorded at the area's last complete scan.
+    pub fn fingerprint(&self, area: ScanArea) -> Option<&Fingerprint> {
+        self.fingerprints
+            .iter()
+            .find(|(a, _)| *a == area)
+            .map(|(_, fingerprint)| fingerprint)
+    }
+
+    /// Whether `current` shows that the area changed since its last complete scan.
+    /// False when either fingerprint is missing: no change is detected then, though
+    /// the area is still rescanned (see [`ScanSnapshot::needs_rescan`]).
+    pub fn changed(&self, area: ScanArea, current: Option<&Fingerprint>) -> bool {
+        matches!((self.fingerprint(area), current), (Some(old), Some(new)) if old != new)
+    }
+
+    /// Whether the area must be rescanned: always, unless its last complete scan's
+    /// fingerprint equals `current` and nothing in the area needs attention. A missing
+    /// fingerprint, on either side, counts as a possible change.
+    pub fn needs_rescan(&self, area: ScanArea, current: Option<&Fingerprint>) -> bool {
+        let unchanged =
+            matches!((self.fingerprint(area), current), (Some(old), Some(new)) if old == new);
+        !unchanged || self.areas_needing_attention().contains(&area)
     }
 
     /// Marks every finding in `area` as stale after a device change was detected there.
@@ -239,31 +297,47 @@ impl<T> AreaScan<T> {
             }),
             Self::Failed(message) => AreaScan::Failed(message),
             Self::Unsupported => AreaScan::Unsupported,
+            Self::Skipped => AreaScan::Skipped,
         }
     }
 }
 
-/// Problems and unsupported areas collected while merging one rescan.
-#[derive(Default)]
-struct Outcome {
+/// Problems, unsupported areas, and fingerprints collected while merging one rescan.
+struct Outcome<'a> {
+    previous: &'a ScanSnapshot,
+    new_fingerprints: &'a [(ScanArea, Fingerprint)],
     problems: Vec<ScanProblem>,
     unsupported: Vec<ScanArea>,
+    fingerprints: Vec<(ScanArea, Fingerprint)>,
 }
 
-impl Outcome {
+impl<'a> Outcome<'a> {
+    fn new(previous: &'a ScanSnapshot, new_fingerprints: &'a [(ScanArea, Fingerprint)]) -> Self {
+        Self {
+            previous,
+            new_fingerprints,
+            problems: Vec::new(),
+            unsupported: Vec::new(),
+            fingerprints: Vec::new(),
+        }
+    }
+
     /// The area's findings after a rescan: the new ones (passed through `partial` when
     /// some entries were unreadable), the previous ones from `kept` when the area
-    /// failed, or empty when it is unsupported.
+    /// failed, empty when it is unsupported, or `unchanged` when it was skipped.
     fn merge<T: Default>(
         &mut self,
         area: ScanArea,
         result: AreaScan<T>,
         partial: impl FnOnce(T) -> T,
         kept: impl FnOnce() -> T,
+        unchanged: impl FnOnce() -> T,
     ) -> T {
         match result {
             AreaScan::Scanned(findings) => {
                 let found = if findings.unreadable.is_empty() {
+                    let new = self.new_fingerprints.iter().find(|(a, _)| *a == area);
+                    self.fingerprints.extend(new.cloned());
                     findings.found
                 } else {
                     partial(findings.found)
@@ -287,6 +361,22 @@ impl Outcome {
             AreaScan::Unsupported => {
                 self.unsupported.push(area);
                 T::default()
+            }
+            AreaScan::Skipped => {
+                let previous = self.previous;
+                self.problems
+                    .extend(previous.problems.iter().filter(|p| p.area == area).cloned());
+                if previous.unsupported.contains(&area) {
+                    self.unsupported.push(area);
+                }
+                self.fingerprints.extend(
+                    previous
+                        .fingerprints
+                        .iter()
+                        .filter(|(a, _)| *a == area)
+                        .cloned(),
+                );
+                unchanged()
             }
         }
     }
@@ -375,7 +465,94 @@ mod tests {
             applications: AreaScan::Scanned(Findings::complete(vec![app("Editor")])),
             environment: AreaScan::Scanned(Findings::complete(vec![var("Path")])),
             capabilities: AreaScan::Scanned(Findings::complete(caps())),
+            fingerprints: vec![
+                (ScanArea::Applications, fp("apps-1")),
+                (ScanArea::Environment, fp("env-1")),
+            ],
         }
+    }
+
+    fn fp(bytes: &str) -> Fingerprint {
+        Fingerprint::new(bytes.as_bytes().to_vec())
+    }
+
+    fn skipped() -> ScanResults {
+        ScanResults {
+            applications: AreaScan::Skipped,
+            environment: AreaScan::Skipped,
+            capabilities: AreaScan::Skipped,
+            fingerprints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn skipped_areas_keep_everything() {
+        let s = snapshot();
+        assert_eq!(s.refresh(skipped()), s);
+        // Problems, unsupported status, and stale findings too.
+        let mut odd = ScanSnapshot::first(
+            DeviceId::new("local").expect("id"),
+            ScanResults {
+                applications: AreaScan::Scanned(Findings {
+                    found: vec![app("Editor")],
+                    unreadable: vec!["an uninstall entry could not be read".to_owned()],
+                }),
+                environment: AreaScan::Unsupported,
+                capabilities: AreaScan::Failed("x".to_owned()),
+                fingerprints: Vec::new(),
+            },
+        );
+        odd.mark_stale(ScanArea::Applications);
+        assert_eq!(odd.refresh(skipped()), odd);
+        assert_eq!(odd.refresh(skipped()).problems().len(), 2);
+        assert_eq!(
+            odd.refresh(skipped()).unsupported(),
+            [ScanArea::Environment]
+        );
+    }
+
+    #[test]
+    fn only_a_complete_scan_records_a_fingerprint() {
+        let s = snapshot();
+        assert_eq!(s.fingerprint(ScanArea::Applications), Some(&fp("apps-1")));
+        // Diagnostics came with no fingerprint.
+        assert_eq!(s.fingerprint(ScanArea::SystemCapabilities), None);
+        let partial = s.refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings {
+                found: vec![app("Editor")],
+                unreadable: vec!["x".to_owned()],
+            }),
+            ..ok()
+        });
+        assert_eq!(partial.fingerprint(ScanArea::Applications), None);
+        assert_eq!(
+            partial.fingerprint(ScanArea::Environment),
+            Some(&fp("env-1"))
+        );
+        let failed = s.refresh(ScanResults {
+            environment: AreaScan::Failed("x".to_owned()),
+            ..ok()
+        });
+        assert_eq!(failed.fingerprint(ScanArea::Environment), None);
+    }
+
+    #[test]
+    fn change_needs_two_fingerprints_and_rescan_needs_a_match() {
+        let s = snapshot();
+        let area = ScanArea::Applications;
+        assert!(!s.changed(area, Some(&fp("apps-1"))));
+        assert!(s.changed(area, Some(&fp("apps-2"))));
+        assert!(!s.changed(area, None));
+        assert!(!s.changed(ScanArea::SystemCapabilities, Some(&fp("caps"))));
+        assert!(!s.needs_rescan(area, Some(&fp("apps-1"))));
+        assert!(s.needs_rescan(area, Some(&fp("apps-2"))));
+        assert!(s.needs_rescan(area, None));
+        assert!(s.needs_rescan(ScanArea::SystemCapabilities, Some(&fp("caps"))));
+    }
+
+    #[test]
+    fn fingerprint_debug_shows_only_its_length() {
+        assert_eq!(format!("{:?}", fp("Editor")), "Fingerprint(<6 bytes>)");
     }
 
     fn snapshot() -> ScanSnapshot {
@@ -398,6 +575,7 @@ mod tests {
             applications: AreaScan::Failed("registry read failed".to_owned()),
             environment: AreaScan::Scanned(Findings::complete(vec![var("Path"), var("TEMP")])),
             capabilities: AreaScan::Failed("diagnostics failed".to_owned()),
+            fingerprints: Vec::new(),
         });
         assert_eq!(s.applications().len(), 1);
         assert_eq!(s.applications()[0].freshness, Freshness::Unverified);
