@@ -1,6 +1,6 @@
-//! Icon path data, generated from the `ICONS` map in `design/mockups/Icon.dc.html`.
-//! Each path is SVG path data in a 24×24 view box. `super::tests` checks that this file
-//! still matches the mockup.
+//! Icon path data, generated from the `ICONS` map in `design/mockups/Icon.dc.html`
+//! by `scripts/gen_icon_paths.py`. Each path is SVG path data in a 24×24 view box.
+//! `super::tests` checks that this file still matches the mockup.
 
 /// Every icon used by the mockups. Variant names are the mockup names, capitalized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
