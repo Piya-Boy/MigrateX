@@ -1,0 +1,47 @@
+# cargo-deny policy. Run: cargo deny check
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Initial platform is Windows (CLAUDE.md). Add targets when Linux and macOS adapters land.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
+
+[advisories]
+# RustSec advisories. Vulnerabilities always fail.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[bans]
+wildcards = "deny"
+# egui pulls several versions of some crates (for example windows-sys); report, do not fail.
+multiple-versions = "warn"
+
+[sources]
+# Only crates.io. No git or alternate registries: blocks look-alike sources.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[licenses]
+confidence-threshold = 0.93
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSL-1.0",      # clipboard-win, error-code (via eframe clipboard)
+    "OFL-1.1",      # fonts: egui defaults, Inter, Noto Sans Thai, JetBrains Mono
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+# egui's bundled default fonts include Ubuntu-Light. Allowed for that crate only.
+exceptions = [{ crate = "epaint_default_fonts", allow = ["Ubuntu-font-1.0"] }]
+
+[licenses.private]
+# MigrateX itself is unpublished.
+ignore = true

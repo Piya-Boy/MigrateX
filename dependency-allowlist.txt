@@ -1,0 +1,29 @@
+# MigrateX dependency allowlist.
+#
+# Only crates listed here may appear in Cargo.toml. tests/dependencies.rs enforces it.
+# Adding a line requires owner approval, except crates pre-approved in AUTONOMOUS_MODE.md §2.
+# Vet every new crate first: python scripts/vet_crate.py <crate> <version> <expected-repository>
+#
+# Format: crate | scope | expected repository
+# scope: normal  = [dependencies]
+#        dev     = [dev-dependencies]
+#        windows = [target.'cfg(windows)'.dependencies]
+
+eframe             | normal  | https://github.com/emilk/egui
+egui               | normal  | https://github.com/emilk/egui
+egui_extras        | normal  | https://github.com/emilk/egui
+aes-gcm            | normal  | https://github.com/RustCrypto/AEADs
+argon2             | normal  | https://github.com/RustCrypto/password-hashes
+sha2               | normal  | https://github.com/RustCrypto/hashes
+serde              | normal  | https://github.com/serde-rs/serde
+serde_json         | normal  | https://github.com/serde-rs/json
+thiserror          | normal  | https://github.com/dtolnay/thiserror
+tracing            | normal  | https://github.com/tokio-rs/tracing
+tracing-subscriber | normal  | https://github.com/tokio-rs/tracing
+uuid               | normal  | https://github.com/uuid-rs/uuid
+zeroize            | normal  | https://github.com/RustCrypto/utils
+rand_core          | normal  | https://github.com/rust-random/rand
+getrandom          | normal  | https://github.com/rust-random/getrandom
+tempfile           | dev     | https://github.com/Stebalien/tempfile
+windows            | windows | https://github.com/microsoft/windows-rs
+windows-sys        | windows | https://github.com/microsoft/windows-rs
