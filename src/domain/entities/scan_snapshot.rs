@@ -10,6 +10,8 @@
 //! an incomplete area is never shown as complete. An area the platform cannot scan at
 //! all is unsupported, which is not a failure and needs no rescan.
 
+use std::collections::HashSet;
+
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent, Freshness};
@@ -102,17 +104,40 @@ impl ScanSnapshot {
     /// downgraded so none reads as current; unsupported areas are empty.
     pub fn refresh(&self, results: ScanResults) -> Self {
         let mut outcome = Outcome::default();
-        let applications = outcome.merge(ScanArea::Applications, results.applications, || {
-            downgraded_all(self.applications.clone(), |a| &mut a.freshness)
-        });
-        let environment = outcome.merge(ScanArea::Environment, results.environment, || {
-            downgraded_all(self.environment.clone(), |c| &mut c.freshness)
-        });
+        let applications = outcome.merge(
+            ScanArea::Applications,
+            results.applications,
+            |found| {
+                carry_missing(
+                    found,
+                    &self.applications,
+                    |a| a.name.clone(),
+                    |a| &mut a.freshness,
+                )
+            },
+            || downgraded_all(self.applications.clone(), |a| &mut a.freshness),
+        );
+        // Windows variable names are case-insensitive.
+        let environment = outcome.merge(
+            ScanArea::Environment,
+            results.environment,
+            |found| {
+                carry_missing(
+                    found,
+                    &self.environment,
+                    |c| c.name.to_lowercase(),
+                    |c| &mut c.freshness,
+                )
+            },
+            || downgraded_all(self.environment.clone(), |c| &mut c.freshness),
+        );
+        // Disks are not carried over yet: an unreadable drive drops its previous entry.
         let capabilities = outcome.merge(
             ScanArea::SystemCapabilities,
             results
                 .capabilities
                 .map_found(|caps| Some((caps, Freshness::Current))),
+            |found| found,
             || {
                 self.capabilities
                     .clone()
@@ -226,23 +251,30 @@ struct Outcome {
 }
 
 impl Outcome {
-    /// The area's findings after a rescan: the new ones, the previous ones from `kept`
-    /// when the area failed, or empty when it is unsupported.
+    /// The area's findings after a rescan: the new ones (passed through `partial` when
+    /// some entries were unreadable), the previous ones from `kept` when the area
+    /// failed, or empty when it is unsupported.
     fn merge<T: Default>(
         &mut self,
         area: ScanArea,
         result: AreaScan<T>,
+        partial: impl FnOnce(T) -> T,
         kept: impl FnOnce() -> T,
     ) -> T {
         match result {
             AreaScan::Scanned(findings) => {
+                let found = if findings.unreadable.is_empty() {
+                    findings.found
+                } else {
+                    partial(findings.found)
+                };
                 self.problems
                     .extend(findings.unreadable.into_iter().map(|message| ScanProblem {
                         area,
                         scope: ProblemScope::Entry,
                         message,
                     }));
-                findings.found
+                found
             }
             AreaScan::Failed(message) => {
                 self.problems.push(ScanProblem {
@@ -258,6 +290,28 @@ impl Outcome {
             }
         }
     }
+}
+
+/// After a scan with unreadable entries, a previous finding missing from `found` may be
+/// one of them, so it is kept, downgraded, rather than read as uninstalled
+/// (`SPEC.md` §6: preserve prior results after partial failures). Findings are matched
+/// by `key`.
+fn carry_missing<T: Clone>(
+    mut found: Vec<T>,
+    previous: &[T],
+    key: impl Fn(&T) -> String,
+    freshness: impl Fn(&mut T) -> &mut Freshness,
+) -> Vec<T> {
+    let present: HashSet<String> = found.iter().map(&key).collect();
+    for old in previous {
+        if !present.contains(&key(old)) {
+            let mut item = old.clone();
+            let f = freshness(&mut item);
+            *f = downgraded(*f);
+            found.push(item);
+        }
+    }
+    found
 }
 
 fn downgraded_all<T>(mut items: Vec<T>, freshness: impl Fn(&mut T) -> &mut Freshness) -> Vec<T> {
@@ -467,6 +521,69 @@ mod tests {
             }]
         );
         assert_eq!(s.areas_needing_attention(), [ScanArea::Applications]);
+    }
+
+    #[test]
+    fn entry_problems_keep_missing_previous_findings_as_unverified() {
+        let before = ScanSnapshot::first(
+            DeviceId::new("local").expect("id"),
+            ScanResults {
+                applications: AreaScan::Scanned(Findings::complete(vec![app("Foo"), app("Bar")])),
+                environment: AreaScan::Scanned(Findings::complete(vec![var("Path"), var("TOKEN")])),
+                ..ok()
+            },
+        );
+        let after = before.refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings {
+                found: vec![app("Bar"), app("New")],
+                unreadable: vec!["an uninstall entry could not be read".to_owned()],
+            }),
+            environment: AreaScan::Scanned(Findings {
+                found: vec![var("PATH")],
+                unreadable: vec!["a user variable could not be read".to_owned()],
+            }),
+            ..ok()
+        });
+        let freshness = |name: &str| {
+            after
+                .applications()
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.freshness)
+        };
+        assert_eq!(freshness("Bar"), Some(Freshness::Current));
+        assert_eq!(freshness("New"), Some(Freshness::Current));
+        assert_eq!(freshness("Foo"), Some(Freshness::Unverified));
+        assert_eq!(after.applications().len(), 3);
+        // `Path` and `PATH` are the same variable; only `TOKEN` is carried.
+        let names: Vec<_> = after
+            .environment()
+            .iter()
+            .map(|c| (c.name.as_str(), c.freshness))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("PATH", Freshness::Current),
+                ("TOKEN", Freshness::Unverified)
+            ]
+        );
+    }
+
+    #[test]
+    fn without_entry_problems_missing_findings_are_gone() {
+        let before = ScanSnapshot::first(
+            DeviceId::new("local").expect("id"),
+            ScanResults {
+                applications: AreaScan::Scanned(Findings::complete(vec![app("Foo"), app("Bar")])),
+                ..ok()
+            },
+        );
+        let after = before.refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings::complete(vec![app("Bar")])),
+            ..ok()
+        });
+        assert_eq!(after.applications(), [app("Bar")]);
     }
 
     #[test]
