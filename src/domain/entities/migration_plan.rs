@@ -52,7 +52,7 @@ pub struct MigrationPlan {
     pub conflicts: Vec<Conflict>,
     /// The user's explicit choice to migrate items that may hold secrets. Off until the
     /// user turns it on and confirms (`SECURITY.md` §7.2; the Package step's Secrets
-    /// switch). While off, migrating such an item blocks the plan.
+    /// switch). While off, any such item not skipped blocks the plan.
     pub include_secrets: bool,
 }
 
