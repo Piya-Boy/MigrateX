@@ -40,3 +40,7 @@ todo = "warn"
 # SECURITY.md §17: every necessary unsafe block is documented.
 undocumented_unsafe_blocks = "deny"
 unwrap_used = "warn"
+
+[dev-dependencies]
+# Temporary directories for file tests; never the real source or user data.
+tempfile = "=3.27.0"
