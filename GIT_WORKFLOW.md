@@ -21,7 +21,7 @@ Use prefixes according to the type of work:
 - Never force push or rewrite history without justification and approval.
 - Never discard or overwrite the user's changes.
 - Check the working tree status before starting work and before committing.
-- Push only when authorized by the user or as part of an established workflow.
+- Push only when authorized by the user or as part of an established workflow. Autonomous loop mode is such a workflow (`AUTONOMOUS_MODE.md` §1).
 
 ## Completion
 After committing, report:
