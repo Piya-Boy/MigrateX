@@ -3,7 +3,9 @@
 use std::fmt;
 
 use crate::domain::entities::conflict::ConflictResolution;
-use crate::domain::entities::migration_item::MigrationMethod;
+use crate::domain::entities::migration_item::{ItemId, MigrationMethod};
+use crate::domain::entities::migration_plan::PlanBlocker;
+use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
 
 /// A job state change that `ARCHITECTURE.md` §11 does not allow.
@@ -92,3 +94,53 @@ impl fmt::Display for ConflictError {
 }
 
 impl std::error::Error for ConflictError {}
+
+/// A migration job operation that is not allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobError {
+    /// Only a plan with no blockers can become a job.
+    PlanNotReady(Vec<PlanBlocker>),
+    Transition(JobTransitionError),
+    /// Completed and Completed with Warnings come only from finishing the job.
+    SuccessOnlyByFinish,
+    NotRunning(JobState),
+    UnknownItem(ItemId),
+    InvalidOutcome(CompletionState),
+    OutcomeAlreadyRecorded(ItemId),
+    /// Items that have no outcome yet.
+    OutcomesMissing(usize),
+}
+
+impl fmt::Display for JobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PlanNotReady(b) => {
+                write!(f, "migration plan is not ready ({} blockers)", b.len())
+            }
+            Self::Transition(e) => e.fmt(f),
+            Self::SuccessOnlyByFinish => {
+                f.write_str("a job reaches a success state only by finishing")
+            }
+            Self::NotRunning(s) => write!(f, "job is {s:?}, not running"),
+            Self::UnknownItem(i) => write!(f, "item {i:?} is not in this job"),
+            Self::InvalidOutcome(o) => write!(f, "{o:?} is not a valid item outcome in a job"),
+            Self::OutcomeAlreadyRecorded(i) => write!(f, "item {i:?} already has an outcome"),
+            Self::OutcomesMissing(n) => write!(f, "{n} items have no outcome yet"),
+        }
+    }
+}
+
+impl std::error::Error for JobError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transition(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<JobTransitionError> for JobError {
+    fn from(e: JobTransitionError) -> Self {
+        Self::Transition(e)
+    }
+}
