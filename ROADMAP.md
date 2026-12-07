@@ -26,7 +26,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | # | Item | Status |
 |---|---|---|
 | 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
-| 2 | Project foundation and domain models | In Progress |
+| 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Pending |
 | 4 | Device management | Pending |
 | 5 | Diagnostics and scanning | Pending |
@@ -74,7 +74,7 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Application info and environment components | Completed | 2026-12-08. `src/domain/entities/inventory.rs`: `ApplicationInfo`, `EnvironmentComponent` (variable, runtime, package manager), and `Freshness` (Current; Stale must be rescanned; Unverified needs user approval, `SPEC.md` §6). Component values have a masked `Debug` and are not displayed when the scanner marks them sensitive (Scanner mockup). The scan snapshot itself comes with item 5. |
 | Package and backup | Completed | 2026-12-08. `Package` in `src/domain/entities/package.rs`: starts Unverified; restore is blocked unless the last validation passed for that same destination (`SPEC.md` §9 revalidation on reuse) and after any failure. `BackupPolicy`, `Backup`, and `Retention` in `src/domain/entities/backup.rs`: the Backup Configuration mockup defaults (both backups on, destination, 30 days); expiry only marks a backup for the user to remove (`SECURITY.md` §7.3). Encryption details wait for item 10. |
 | Transfer session | Completed | 2026-12-08. `TransferSession` in `src/domain/entities/transfer_session.rs`: six methods as in the Transfer Configuration mockup; network methods refuse an unprotected channel (`SECURITY.md` §6.2); progress never exceeds the declared size; finishing needs every byte, then an integrity check (Verified or Failed); an interrupted transfer is not resumed but goes to recovery (`SECURITY.md` §14). Checkpoints and recovery come with item 13. |
-| Remaining domain models (`ARCHITECTURE.md` §3.3) | Pending | |
+| Device capabilities | Completed | 2026-12-08. `DeviceCapabilities` in `src/domain/entities/device_capabilities.rs`: OS, build, CPU, memory, GPU, disks, agent version (Devices mockup fields; undetected values stay `None`). `Disk::free_bytes` saturates on inconsistent usage; `can_hold` checks a size. The mockup's 1.35 space estimate is not adopted; the required-space rule belongs to planning (item 6). Linking capabilities to `Device` comes with items 4 and 5. |
 
 ## Future Releases
 
