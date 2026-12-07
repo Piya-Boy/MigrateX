@@ -1,4 +1,6 @@
 //! Entities with identity.
 
+pub mod conflict;
+pub mod dependency;
 pub mod device;
 pub mod migration_item;
