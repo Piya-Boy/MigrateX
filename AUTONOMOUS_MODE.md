@@ -18,7 +18,7 @@ Each iteration completes one roadmap item, or one verifiable slice of a large it
 4. **Research.** If the item needs a library, API, or tool decision, follow `RESEARCH.md` first.
 5. **Implement.** Stay inside the item's scope (`WORKFLOW.md` §4). Write tests with fixtures only.
 6. **Verify.** Run `cargo build`, `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check`. All five must pass.
-7. **Review.** Review the diff. Run the `SECURITY.md` §20 questions. Remove debug code.
+7. **Review.** Review the diff. Run the `reality-check` skill (simpler? necessary? verified?) and act on it. Run the `SECURITY.md` §20 questions. Remove debug code.
 8. **Document.** Update affected docs and `ROADMAP.md`. Set the item to `Completed` only after step 6 passes.
 9. **Commit.** Commit with a Conventional Commits message. Merge into `main` with `git merge --no-ff`. Delete the merged branch with `git branch -d`.
 10. **Push.** Push `main` if a remote exists. If none exists, record one open question in `QUESTIONS.md` and keep working locally.

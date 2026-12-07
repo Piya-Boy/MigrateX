@@ -27,7 +27,7 @@ Do one roadmap item, or one verifiable slice of a large item:
 4. Verify. All five must pass:
    `cargo build`, `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check`.
    New crate? Vet it first with `scripts/vet_crate.py` (`CLAUDE.md` Dependency Rules).
-5. Review the diff and run the `SECURITY.md` §20 questions.
+5. Review the diff. Run the `reality-check` skill and put its block in the commit message. Run the `SECURITY.md` §20 questions.
 6. Update docs, `ROADMAP.md`, and the iteration log in `AUTONOMOUS_MODE.md` §6.
 7. Commit (Conventional Commits, no Co-Authored-By trailer). Merge into `main` with `--no-ff`. Push `origin main`.
 8. Schedule the next iteration.
