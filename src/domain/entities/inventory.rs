@@ -117,7 +117,8 @@ const SECRET_NAME_PARTS: &[&str] = &[
 ///
 /// A heuristic that errs toward masking: a false positive hides a harmless value,
 /// a false negative shows a secret. Values flagged: a URL with credentials before
-/// the host (`scheme://user:pass@host`) and PEM blocks (`-----BEGIN`).
+/// the host (`scheme://user:pass@host`), a connection string with `Password=` or
+/// `Pwd=` (any case), and PEM blocks (`-----BEGIN`).
 pub fn may_hold_secret(name: &str, value: &str) -> bool {
     let name = name.to_uppercase();
     if SECRET_NAME_PARTS.iter().any(|part| name.contains(part)) {
@@ -128,7 +129,11 @@ pub fn may_hold_secret(name: &str, value: &str) -> bool {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         authority.contains('@')
     });
-    url_with_credentials || value.contains("-----BEGIN")
+    let upper = value.to_uppercase();
+    let connection_password = ["PASSWORD=", "PWD="]
+        .iter()
+        .any(|part| upper.contains(part));
+    url_with_credentials || connection_password || value.contains("-----BEGIN")
 }
 
 #[cfg(test)]
@@ -160,6 +165,15 @@ mod tests {
         assert!(!may_hold_secret("HOMEPAGE", "https://example.com/@user"));
         assert!(!may_hold_secret("MAILTO", "someone@example.com"));
         assert!(may_hold_secret("X", "-----BEGIN PRIVATE KEY-----"));
+        assert!(may_hold_secret(
+            "MYAPP_DB",
+            "Server=db;User Id=app;Password=x"
+        ));
+        assert!(may_hold_secret("MYAPP_DB", "server=db;uid=app;pwd=x"));
+        assert!(!may_hold_secret(
+            "MYAPP_DB",
+            "Server=db;Integrated Security=true"
+        ));
     }
 
     #[test]
