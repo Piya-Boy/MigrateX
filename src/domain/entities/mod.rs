@@ -7,3 +7,4 @@ pub mod migration_item;
 pub mod migration_job;
 pub mod migration_plan;
 pub mod package_manifest;
+pub mod plugin;
