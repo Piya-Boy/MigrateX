@@ -4,3 +4,4 @@ pub mod conflict;
 pub mod dependency;
 pub mod device;
 pub mod migration_item;
+pub mod migration_plan;
