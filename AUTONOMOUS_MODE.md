@@ -84,3 +84,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 1 UI shell: recover mockup stylesheet | Blocked on Q-002 | merge of docs/mockup-stylesheet
 2026-12-08 | 2 Domain: job lifecycle and completion states | Completed slice | merge of feature/domain-job-state
 2026-12-08 | 2 Domain: device | Completed slice | merge of feature/domain-device
+2026-12-08 | 2 Domain: migration item and method | Completed slice | merge of feature/domain-migration-item
