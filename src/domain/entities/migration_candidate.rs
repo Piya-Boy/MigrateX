@@ -108,6 +108,36 @@ fn gap(snapshot: &ScanSnapshot, area: ScanArea) -> Option<AreaGap> {
     }
 }
 
+/// A snapshot of `device` in which each key is a current application, so its
+/// candidate id is `app:<key>`. For tests of plans and jobs.
+#[cfg(test)]
+pub(crate) fn snapshot_of_apps(device: &str, keys: &[&str]) -> ScanSnapshot {
+    use super::device::DeviceId;
+    use super::inventory::ApplicationInfo;
+    use super::scan_snapshot::{AreaScan, Findings, ScanResults};
+    let apps = keys
+        .iter()
+        .map(|key| ApplicationInfo {
+            key: (*key).to_owned(),
+            name: (*key).to_owned(),
+            version: None,
+            publisher: None,
+            install_location: None,
+            size_bytes: None,
+            freshness: Freshness::Current,
+        })
+        .collect();
+    ScanSnapshot::first(
+        DeviceId::new(device).expect("valid id"),
+        ScanResults {
+            applications: AreaScan::Scanned(Findings::complete(apps)),
+            environment: AreaScan::Scanned(Findings::complete(Vec::new())),
+            capabilities: AreaScan::Unsupported,
+            fingerprints: Vec::new(),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -134,6 +134,7 @@ fn report_dependency(d: &Dependency) -> ReportDependency {
 mod tests {
     use super::*;
     use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole, TrustState};
+    use crate::domain::entities::migration_candidate::snapshot_of_apps;
     use crate::domain::entities::migration_item::MigrationMethod;
     use crate::domain::entities::migration_plan::MigrationPlan;
 
@@ -147,13 +148,14 @@ mod tests {
         }
     }
 
+    /// Items are applications found on the source, keyed by `s`.
     fn item_id(s: &str) -> ItemId {
-        ItemId::new(s).expect("valid id")
+        ItemId::new(format!("app:{s}")).expect("valid id")
     }
 
     fn chosen(id: &str, choice: MethodChoice) -> MigrationItem {
         let mut item = MigrationItem::new(
-            id,
+            format!("app:{id}"),
             id,
             SupportLevel::Full,
             vec![MigrationMethod::FileBased],
@@ -165,8 +167,14 @@ mod tests {
     }
 
     fn driver() -> MigrationItem {
-        MigrationItem::new("driver", "Driver", SupportLevel::Unsupported, vec![], None)
-            .expect("valid item")
+        MigrationItem::new(
+            "app:driver",
+            "Driver",
+            SupportLevel::Unsupported,
+            vec![],
+            None,
+        )
+        .expect("valid item")
     }
 
     /// A running job over items a, b, c (c skipped) with one installed dependency.
@@ -191,8 +199,12 @@ mod tests {
             dependencies: vec![dep],
             conflicts: vec![],
         };
-        let mut job =
-            MigrationJob::new(JobId::new("MX-1").expect("valid id"), plan).expect("ready");
+        let mut job = MigrationJob::new(
+            JobId::new("MX-1").expect("valid id"),
+            plan,
+            &snapshot_of_apps("old", &["a", "b"]),
+        )
+        .expect("ready");
         job.advance(JobState::Preparing).expect("allowed");
         job.advance(JobState::Running).expect("allowed");
         job
