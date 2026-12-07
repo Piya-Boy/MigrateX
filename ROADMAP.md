@@ -32,7 +32,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 5 | Diagnostics and scanning | Completed |
 | 6 | Migration planning | Completed |
 | 7 | Migration strategy registry | Completed |
-| 8 | Dependency management | Pending |
+| 8 | Dependency management | Blocked |
 | 9 | Package management | Pending |
 | 10 | Security services | Pending |
 | 11 | Transfer providers | Pending |
@@ -131,6 +131,17 @@ Completed 2026-12-08, except the Deferred application-specific strategies (reaso
 | Registry and generic strategies | Completed | 2026-12-08. `migration::strategies::offered_items(snapshot)`: one item per candidate, same ids and order. Unrecognized applications, runtimes, and package managers: `Partial`, `Manual` only, no recommendation, with a note (ADR 0004). Environment variables: `Full`, `ConfigurationExportImport`, recommended; PATH's note promises its entries are merged, never replaced. A variable whose value may hold a secret is offered for export but never recommended, and its note says so (`SECURITY.md` §7.2: explicit authorization, identify sensitive items); host: 1 sensitive variable, 0 recommended. Host: 189 offered items matching the candidate ids, no application offered file copying. Hand-offs: the restore engine (item 13) must merge PATH entries, never replace PATH; items 13 and 14 decide how a finished `Manual` item is reported, never as Completed unverified (`SPEC.md` §18); packaging (items 9 and 10) must encrypt every sensitive item the user chose to export, or block it, never store it in plain form (`SECURITY.md` §6.1, §7.2). |
 | Application-specific strategies | Deferred | No Phase 1 document names an application that must be handled specifically (`SPEC.md`, `PRD.md`, `ARCHITECTURE.md` checked); the Items mockup's applications are fixture data, and `PRD.md` §12 places expanded migration plugins in future releases. Each strategy needs its configuration locations from official sources (`RESEARCH.md`) and a matcher tested against misclassification (`PRD.md` §13). Until then ADR 0004's fallback applies. |
 
+### Item 8 progress
+
+Blocked on Q-003 for the destination status slice; the rest is Completed or Deferred.
+
+| Slice | Status | Notes |
+|---|---|---|
+| Restore order | Completed | 2026-12-08. `migration::dependencies::restore_order(plan)`: approved dependency installs first, then each item being migrated, in plan order; skipped, unchosen, and unsupported items get no step, nor do present or skipped dependencies. Items needing a dependency that will not be installed (skipped or undecided) are listed as at risk. Only dependency-to-item relations exist, so no graph is needed yet; an order such as "extension after its host, before the host's data" needs strategies that declare it. `Dependency` carries an `info` line (versions, size, restart needs) for the Dependencies step (`SPEC.md` §8). |
+| Detection | Deferred | Requirements can only come from strategies, and the generic ones declare none; application-specific strategies are Deferred (item 7). The fallback notes say what an item needs is not detected. Hand-off: the Dependencies step (item 16) must not show "No dependencies" for items whose dependencies were not detected. |
+| Destination status | Blocked | Missing, outdated, or present needs the destination's inventory during planning (`SPEC.md` §11 step 8), which needs a paired destination (Q-003). No "unknown" status is added, and status never defaults to present. |
+| Installation outcomes | Pending | Owned by the restore engine (item 13), which records the result of each install step. |
+
 ## Future Releases
 
 From `PRD.md` §12. Not scheduled.
@@ -147,4 +158,4 @@ From `PRD.md` §12. Not scheduled.
 ## Blockers
 
 - Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
-- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed. Item 7 does not check compatibility with a destination yet: that needs the destination's capabilities, which come with pairing. Until then the wizard (item 16) must label compatibility as not checked (mockup: 'Not checked for current destinations').
+- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed. Item 7 does not check compatibility with a destination yet: that needs the destination's capabilities, which come with pairing. Until then the wizard (item 16) must label compatibility as not checked (mockup: 'Not checked for current destinations'). Item 8's destination dependency status is Blocked for the same reason.

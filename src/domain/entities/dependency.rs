@@ -29,6 +29,9 @@ pub struct Dependency {
     name: String,
     required_by: Vec<ItemId>,
     status: DependencyStatus,
+    /// Versions, constraints, size, or restart needs, where known (`SPEC.md` §8), as
+    /// the Dependencies step shows them. May be empty.
+    info: String,
     decision: Option<DependencyDecision>,
 }
 
@@ -38,6 +41,7 @@ impl Dependency {
         name: impl Into<String>,
         required_by: Vec<ItemId>,
         status: DependencyStatus,
+        info: impl Into<String>,
     ) -> Result<Self, DependencyError> {
         let id = id.into();
         if id.trim().is_empty() {
@@ -51,6 +55,7 @@ impl Dependency {
             name: name.into(),
             required_by,
             status,
+            info: info.into(),
             decision: None,
         })
     }
@@ -85,6 +90,10 @@ impl Dependency {
         self.status
     }
 
+    pub fn info(&self) -> &str {
+        &self.info
+    }
+
     pub fn decision(&self) -> Option<DependencyDecision> {
         self.decision
     }
@@ -96,7 +105,7 @@ mod tests {
 
     fn dep(status: DependencyStatus) -> Dependency {
         let item = ItemId::new("runtime-user").expect("valid id");
-        Dependency::new("runtime", "Fixture Runtime", vec![item], status).expect("valid")
+        Dependency::new("runtime", "Fixture Runtime", vec![item], status, "").expect("valid")
     }
 
     #[test]
@@ -125,11 +134,11 @@ mod tests {
     fn invalid_dependencies_are_rejected() {
         let item = || vec![ItemId::new("a").expect("valid id")];
         assert_eq!(
-            Dependency::new(" ", "x", item(), DependencyStatus::Missing),
+            Dependency::new(" ", "x", item(), DependencyStatus::Missing, ""),
             Err(DependencyError::BlankId)
         );
         assert_eq!(
-            Dependency::new("x", "x", vec![], DependencyStatus::Missing),
+            Dependency::new("x", "x", vec![], DependencyStatus::Missing, ""),
             Err(DependencyError::NotRequired)
         );
     }

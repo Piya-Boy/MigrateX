@@ -16,11 +16,13 @@ use crate::domain::errors::MigrationItemError;
 
 /// Shown for an application no strategy recognizes.
 const UNRECOGNIZED_APPLICATION: &str = "MigrateX has no strategy for this application. \
-    Reinstall it on the destination yourself; its files and settings are not migrated.";
+    Reinstall it on the destination yourself; its files and settings are not migrated, \
+    and what it needs to run is not detected.";
 
 /// Shown for a runtime or package manager no strategy recognizes.
 const UNRECOGNIZED_COMPONENT: &str = "MigrateX has no strategy for this component. \
-    Install it on the destination yourself; it is not migrated.";
+    Install it on the destination yourself; it is not migrated, and what it needs is \
+    not detected.";
 
 const VARIABLE: &str = "Exported from the source and set as a user variable on the destination.";
 

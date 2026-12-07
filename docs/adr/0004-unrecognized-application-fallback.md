@@ -20,7 +20,7 @@ An application no strategy recognizes is offered as:
 - Support level `Partial`.
 - Methods: `Manual` only (the mockup's "Guided manual install"). Skip is always available as a choice.
 - No recommended method.
-- Note: "MigrateX has no strategy for this application. Reinstall it on the destination yourself; its files and settings are not migrated."
+- Note: "MigrateX has no strategy for this application. Reinstall it on the destination yourself; its files and settings are not migrated, and what it needs to run is not detected."
 
 Runtimes and package managers without a strategy get the same treatment with their own note. Environment variables are `Full`, offered `ConfigurationExportImport`.
 
@@ -36,4 +36,5 @@ Runtimes and package managers without a strategy get the same treatment with the
 
 - Every scanned application can be planned, but MigrateX migrates none of an unrecognized application's files or settings.
 - How a completed `Manual` item is reported is open: MigrateX cannot verify a manual install, so it must not report it as Completed (`SPEC.md` §18). Items 13 and 14 decide.
+- Dependencies of these items are not detected, which differs from having none: the Dependencies step must not show "No dependencies" for them (item 16).
 - Application-specific strategies replace this fallback one application at a time, each from researched configuration locations.

@@ -193,6 +193,7 @@ mod tests {
                     "Runtime",
                     vec![id("app:editor")],
                     DependencyStatus::Missing,
+                    "",
                 )
                 .expect("valid"),
             ],
