@@ -222,6 +222,32 @@ mod tests {
     /// `cargo test host_fingerprints -- --ignored --nocapture`. It can only show that
     /// an unchanged registry gives the same fingerprint: tests never change the
     /// registry.
+    /// Every finding on the host becomes a candidate with its own id.
+    #[test]
+    #[ignore = "reads the host registry"]
+    fn host_candidates_have_unique_ids() {
+        use crate::domain::entities::device::DeviceId;
+        use crate::domain::entities::migration_candidate::candidates;
+        use crate::domain::entities::scan_snapshot::ScanSnapshot;
+        let results = crate::application::use_cases::scan_device::scan(&WindowsAdapter);
+        let snapshot = ScanSnapshot::first(DeviceId::new("host").expect("id"), results);
+        let found = candidates(&snapshot);
+        let ids: std::collections::HashSet<_> = found.items.iter().map(|c| &c.id).collect();
+        assert_eq!(ids.len(), found.items.len());
+        assert_eq!(
+            found.items.len(),
+            snapshot.applications().len() + snapshot.environment().len()
+        );
+        eprintln!(
+            "{} candidates ({} applications, {} components, {} sensitive), gaps {:?}",
+            found.items.len(),
+            snapshot.applications().len(),
+            snapshot.environment().len(),
+            found.items.iter().filter(|c| c.sensitive).count(),
+            found.gaps
+        );
+    }
+
     #[test]
     #[ignore = "reads the host registry"]
     fn host_fingerprints_are_stable() {

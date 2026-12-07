@@ -49,6 +49,12 @@ impl ItemId {
         let id = id.into();
         (!id.trim().is_empty()).then_some(Self(id))
     }
+
+    /// An id made of a fixed, non-blank prefix and a key, so it is never blank.
+    pub(crate) fn prefixed(prefix: &'static str, key: &str) -> Self {
+        debug_assert!(!prefix.trim().is_empty());
+        Self(format!("{prefix}:{key}"))
+    }
 }
 
 /// A scanned item with the methods available for it.

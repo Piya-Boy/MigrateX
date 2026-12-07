@@ -107,6 +107,12 @@ pub struct EnvironmentComponent {
 }
 
 impl EnvironmentComponent {
+    /// Identifies the component among those found: its kind and its name in lower
+    /// case, since Windows variable names are case-insensitive.
+    pub fn key(&self) -> (ComponentKind, String) {
+        (self.kind, self.name.to_lowercase())
+    }
+
     /// The value to show the user: `None` when there is none or it is sensitive
     /// (Scanner mockup: "Values with secrets are masked").
     pub fn display_value(&self) -> Option<&str> {
