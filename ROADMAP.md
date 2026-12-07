@@ -29,7 +29,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | Blocked |
-| 5 | Diagnostics and scanning | Pending |
+| 5 | Diagnostics and scanning | In Progress |
 | 6 | Migration planning | Pending |
 | 7 | Migration strategy registry | Pending |
 | 8 | Dependency management | Pending |
@@ -100,8 +100,10 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 
 | Slice | Status | Notes |
 |---|---|---|
+| Scan snapshot | Completed | 2026-12-08. `ScanSnapshot` in `src/domain/entities/scan_snapshot.rs`: findings per area (applications, environment, system capabilities). A failed area on rescan keeps its previous findings, Current becoming Unverified and Stale staying Stale, and records the problem; a successful rescan replaces the area. `mark_stale` marks an area after a detected change; `areas_needing_attention` lists areas whose last scan failed or that hold non-current findings, so a failed area with no findings is never read as empty (`SPEC.md` §6). |
+| Change detection | Pending | Detect device changes and rescan only changed components (`SPEC.md` §6); needs a per-area fingerprint from the platform adapter. |
 | OS build, CPU, GPU, disk kind | Pending | Moved from item 3. Needs documented user-mode sources: `GetVersionEx` reports 6.2 without an app manifest and `RtlGetVersion` is documented for kernel mode only. Until then these stay `None` (OS name "Windows"). |
-| Per-entry scan problems | Pending | Moved from item 3. Today one malformed or oversized uninstall value fails the whole application scan (fail-closed, since the trait cannot return partial results). Any process the user runs can write `HKEY_CURRENT_USER` uninstall entries. Replace with per-entry problems and `Unverified` findings. |
+| Per-entry scan problems | Pending | Next slice: evolve `AreaResult` into findings plus problems rather than adding a parallel type. When wiring `WindowsAdapter`, map `PlatformError::Unsupported` to an explicit unsupported area, not a failed scan (`ARCHITECTURE.md` §4). Moved from item 3. Today one malformed or oversized uninstall value fails the whole application scan (fail-closed, since the trait cannot return partial results). Any process the user runs can write `HKEY_CURRENT_USER` uninstall entries. Replace with per-entry problems and `Unverified` findings. |
 | Environment value types | Pending | Moved from item 3; part of the scan snapshot. `EnvironmentComponent` does not record whether a value is `REG_EXPAND_SZ` or `REG_SZ`, and drops non-string values. Restoring `%USERPROFILE%\bin` as plain `REG_SZ` would break the destination PATH. The snapshot must keep the value type and non-string data. |
 
 ## Future Releases
