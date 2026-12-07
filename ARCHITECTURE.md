@@ -444,8 +444,8 @@ Never log credentials, private keys, or sensitive payload contents.
 
 ## 21. Implementation Strategy
 
-1. Project foundation and domain models.
-2. UI shell with fixture data: app frame, design tokens, themes, navigation, Dashboard, and clearly labeled placeholder pages (ADR 0001).
+1. UI shell with fixture data: app frame, design tokens, themes, navigation, Dashboard, and clearly labeled placeholder pages (ADR 0001).
+2. Project foundation and domain models.
 3. Platform abstraction and initial adapter.
 4. Device management.
 5. Diagnostics and scanning.

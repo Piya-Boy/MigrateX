@@ -25,8 +25,8 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | Project foundation and domain models | Pending |
-| 2 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Pending |
+| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Pending |
+| 2 | Project foundation and domain models | Pending |
 | 3 | Platform abstraction and Windows adapter | Pending |
 | 4 | Device management | Pending |
 | 5 | Diagnostics and scanning | Pending |
