@@ -26,20 +26,21 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | # | Item | Status |
 |---|---|---|
 | 1 | Project foundation and domain models | Pending |
-| 2 | Platform abstraction and Windows adapter | Pending |
-| 3 | Device management | Pending |
-| 4 | Diagnostics and scanning | Pending |
-| 5 | Migration planning | Pending |
-| 6 | Migration strategy registry | Pending |
-| 7 | Dependency management | Pending |
-| 8 | Package management | Pending |
-| 9 | Security services | Pending |
-| 10 | Transfer providers | Pending |
-| 11 | Job management | Pending |
-| 12 | Restore engine | Pending |
-| 13 | Verification and reporting | Pending |
-| 14 | Plugin infrastructure | Pending |
-| 15 | UI integration and refinement | Pending |
+| 2 | UI shell with fixture data (ADR 0001) | Pending |
+| 3 | Platform abstraction and Windows adapter | Pending |
+| 4 | Device management | Pending |
+| 5 | Diagnostics and scanning | Pending |
+| 6 | Migration planning | Pending |
+| 7 | Migration strategy registry | Pending |
+| 8 | Dependency management | Pending |
+| 9 | Package management | Pending |
+| 10 | Security services | Pending |
+| 11 | Transfer providers | Pending |
+| 12 | Job management | Pending |
+| 13 | Restore engine | Pending |
+| 14 | Verification and reporting | Pending |
+| 15 | Plugin infrastructure | Pending |
+| 16 | UI integration with real data and refinement | Pending |
 
 ## Future Releases
 

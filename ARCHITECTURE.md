@@ -445,20 +445,21 @@ Never log credentials, private keys, or sensitive payload contents.
 ## 21. Implementation Strategy
 
 1. Project foundation and domain models.
-2. Platform abstraction and initial adapter.
-3. Device management.
-4. Diagnostics and scanning.
-5. Migration planning.
-6. Migration strategy registry.
-7. Dependency management.
-8. Package management.
-9. Security services.
-10. Transfer providers.
-11. Job management.
-12. Restore engine.
-13. Verification and reporting.
-14. Plugin infrastructure.
-15. UI integration and refinement.
+2. UI shell with fixture data: app frame, design tokens, themes, navigation, Dashboard, and clearly labeled placeholder pages (ADR 0001).
+3. Platform abstraction and initial adapter.
+4. Device management.
+5. Diagnostics and scanning.
+6. Migration planning.
+7. Migration strategy registry.
+8. Dependency management.
+9. Package management.
+10. Security services.
+11. Transfer providers.
+12. Job management.
+13. Restore engine.
+14. Verification and reporting.
+15. Plugin infrastructure.
+16. UI integration with real data and refinement.
 
 Maintain implementation status in `ROADMAP.md`.
 
