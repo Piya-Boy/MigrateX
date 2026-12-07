@@ -97,3 +97,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 2 Domain: transfer session | Completed slice | merge of feature/domain-transfer-session
 2026-12-08 | 2 Domain: device capabilities; item 2 Completed (every ARCHITECTURE.md 3.3 model exists and is tested) | Completed | merge of feature/domain-device-capabilities
 2026-12-08 | 3 Platform: adapter trait | Completed slice | merge of feature/platform-adapter-trait. Corrections: 30525ca says 82 tests (81 ran); dfe8c1e says 87 (85 ran). Counts are now summed from cargo output.
+2026-12-08 | 3 Platform: Windows installed applications (windows-sys, ADR 0003) | Completed slice | merge of feature/windows-registry-apps

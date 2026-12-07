@@ -11,10 +11,16 @@ publish = false
 # egui app framework; "persistence" stores window geometry and UI preferences.
 eframe = { version = "=0.38.0", features = ["persistence"] }
 
+[target.'cfg(windows)'.dependencies]
+# Win32 registry reads in src/platform/windows only. Same version eframe already pulls in.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [lints.rust]
 unsafe_code = "deny"
 
 [lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+# SECURITY.md §17: every necessary unsafe block is documented.
+undocumented_unsafe_blocks = "deny"
 unwrap_used = "warn"
