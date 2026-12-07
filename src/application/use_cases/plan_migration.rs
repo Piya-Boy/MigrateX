@@ -11,6 +11,8 @@
 //! 2. Let the user review that snapshot and approve its unverified items.
 //! 3. Create the job with that same snapshot (`MigrationJob::new`).
 
+use std::fmt;
+
 use crate::domain::entities::device::Device;
 use crate::domain::entities::migration_item::{ItemId, MethodChoice, MigrationItem};
 use crate::domain::entities::migration_plan::MigrationPlan;
@@ -31,6 +33,17 @@ pub enum PlanningError {
     /// The item cannot take the chosen method.
     Choice(ItemId, MigrationItemError),
 }
+
+impl fmt::Display for PlanningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotOffered(_) => f.write_str("the selected item is not offered for migration"),
+            Self::Choice(_, e) => write!(f, "the selected method cannot be used: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanningError {}
 
 /// The plan for moving the selected items from `source` to `destination`, in
 /// selection order. Dependencies and conflicts start empty; dependency management and
@@ -143,6 +156,26 @@ mod tests {
             Some(MethodChoice::Migrate(MigrationMethod::FileBased))
         );
         assert_eq!((plan.source, plan.destination), (source(), destination()));
+    }
+
+    #[test]
+    fn items_follow_the_selection_order() {
+        let mut offered = offered();
+        offered.push(
+            MigrationItem::new(
+                "app:Viewer",
+                "Viewer",
+                SupportLevel::Full,
+                vec![MigrationMethod::FileBased],
+                None,
+            )
+            .expect("valid"),
+        );
+        let viewer = ItemId::new("app:Viewer").expect("id");
+        let selection = [viewer.clone(), editor_id()].map(|id| Selection { id, choice: None });
+        let plan = plan_migration(source(), destination(), &offered, &selection).expect("ok");
+        let ids: Vec<_> = plan.items.iter().map(|item| item.id().clone()).collect();
+        assert_eq!(ids, [viewer, editor_id()]);
     }
 
     #[test]

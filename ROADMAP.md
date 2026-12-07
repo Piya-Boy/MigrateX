@@ -112,7 +112,7 @@ Completed 2026-12-08, except two Deferred slices: OS build and disk kind (reason
 
 ### Item 6 progress
 
-Completed 2026-12-08. Plans cannot be ready on real devices until pairing exists (Q-003): manual devices start Untrusted. Item 6 owns candidate listing, selection, the freshness gate, and plan validation. Support levels, methods, recommendations, and notes per item come from the strategy registry (item 7) as data; planning never picks a default method.
+Completed 2026-12-08. Plans cannot be ready on real devices until pairing exists (Q-003): manual devices start Untrusted. Hand-offs: the wizard (item 16) must keep the offered unsupported items, which `plan_migration` drops when unselected, and pass them to `MigrationReport::new` (CLAUDE.md: detect and report unsupported items). Plans start with no dependencies or conflicts, so their blockers pass without that review; items 8 and 13 must fill them before item 16 wires job creation. Item 6 owns candidate listing, selection, the freshness gate, and plan validation. Support levels, methods, recommendations, and notes per item come from the strategy registry (item 7) as data; planning never picks a default method.
 
 | Slice | Status | Notes |
 |---|---|---|
