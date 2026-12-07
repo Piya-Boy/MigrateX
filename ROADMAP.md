@@ -62,6 +62,7 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Slice | Status | Notes |
 |---|---|---|
 | Job lifecycle and completion states | Completed | 2026-12-08. `JobState` with explicit transitions (ADR 0002) and `CompletionState` (`SPEC.md` §18) in `src/domain/value_objects/`. |
+| Device | Completed | 2026-12-08. `Device` entity in `src/domain/entities/device.rs`: role (Source, Destination, Storage from the Devices mockup), connection, trust, and the rule that only an online, trusted destination is available, with every blocking reason listed (`SPEC.md` §5, `SECURITY.md` §5.2, `DESIGN.md` §7.5). Capabilities and permissions wait for diagnostics (item 5) and security (item 10). |
 | Remaining domain models (`ARCHITECTURE.md` §3.3) | Pending | |
 
 ## Future Releases
