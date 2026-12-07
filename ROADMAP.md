@@ -25,7 +25,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | In Progress |
+| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
 | 2 | Project foundation and domain models | Pending |
 | 3 | Platform abstraction and Windows adapter | Pending |
 | 4 | Device management | Pending |
@@ -52,10 +52,10 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Fonts (Inter, Noto Sans Thai, JetBrains Mono) and Thai shaping check | Completed | 2026-12-08. Variable fonts vendored in `assets/fonts/` with OFL licenses and SHA-256. egui 0.38 shapes text with harfrust: Thai marks position and stack correctly (unit test plus app screenshot). Weight via `RichText::variation("wght", …)`. |
 | Lucide icons | Completed | 2026-12-08. All 89 icons from `Icon.dc.html` in `src/ui/theme/icons/`: a small SVG path parser flattens the paths and egui strokes them; no new crate. A test keeps the data in sync with the mockup. Approximation: round caps drawn as dots, joins use egui defaults. Checked in the app at 18 and 48 px. |
 | License notices in the shipped app | Pending | Fonts (OFL 1.1) and icon paths (Lucide ISC, Feather MIT) are embedded in the exe, so show their license texts in About or Settings, or ship them with the installer. |
-| Shared components | Pending | |
-| `Main.dc.html` shell | Pending | |
-| `Dashboard.dc.html` | Pending | |
-| Remaining pages as placeholders | Pending | |
+| Shared components | Blocked | Q-002: style values. |
+| `Main.dc.html` shell | Blocked | Q-002: style values. |
+| `Dashboard.dc.html` | Blocked | Q-002: style values. |
+| Remaining pages as placeholders | Blocked | Q-002: style values. |
 
 ## Future Releases
 
@@ -72,4 +72,4 @@ From `PRD.md` §12. Not scheduled.
 
 ## Blockers
 
-None.
+- Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
