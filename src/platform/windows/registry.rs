@@ -14,13 +14,15 @@
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME,
+    WIN32_ERROR,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
     KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_ROUTINE_FLAGS, REG_SAM_FLAGS,
     REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW,
 };
 
 /// Largest value read, of any type, in bytes. A larger value is refused, never truncated.
@@ -260,6 +262,38 @@ impl Key {
         match status {
             ERROR_SUCCESS => Ok(Some(value)),
             ERROR_FILE_NOT_FOUND => Ok(None),
+            code => Err(RegistryError::Win32(code)),
+        }
+    }
+
+    /// When the key or any of its value entries was last modified (`RegQueryInfoKeyW`),
+    /// as the low and high parts of a FILETIME. Only compared, never interpreted.
+    pub fn last_write_time(&self) -> Result<(u32, u32), RegistryError> {
+        let mut time = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        // SAFETY: `self.handle` is open with KEY_QUERY_VALUE (type invariant), the
+        // right the API requires. `lpReserved` is null, as required. Every other out
+        // pointer but `time` is null, which the API allows; `time` is a live FILETIME.
+        let status = unsafe {
+            RegQueryInfoKeyW(
+                self.handle,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut time,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => Ok((time.dwLowDateTime, time.dwHighDateTime)),
             code => Err(RegistryError::Win32(code)),
         }
     }

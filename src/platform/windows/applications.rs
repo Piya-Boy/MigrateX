@@ -7,13 +7,21 @@
 //! WOW64").
 
 use crate::domain::entities::inventory::{ApplicationInfo, Freshness};
-use crate::domain::entities::scan_snapshot::Findings;
+use crate::domain::entities::scan_snapshot::{Findings, Fingerprint};
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
 use super::registry::{Hive, Key, RegistryError, View};
-use super::{entry_problem, platform_error};
+use super::{FingerprintBytes, entry_problem, platform_error};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+
+/// The uninstall roots the scan and its fingerprint read: machine-wide 64-bit and 32-bit
+/// views, and the current user.
+const SOURCES: [(Hive, View); 3] = [
+    (Hive::LocalMachine, View::Bits64),
+    (Hive::LocalMachine, View::Bits32),
+    (Hive::CurrentUser, View::Bits64),
+];
 
 /// Values read from one uninstall subkey.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,15 +63,10 @@ pub fn without_exact_duplicates(applications: Vec<ApplicationInfo>) -> Vec<Appli
 /// whole scan. An entry that cannot be read is reported as unreadable, so the list is
 /// never shown as complete when it is not.
 pub fn installed_applications() -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
-    let sources = [
-        (Hive::LocalMachine, View::Bits64),
-        (Hive::LocalMachine, View::Bits32),
-        (Hive::CurrentUser, View::Bits64),
-    ];
     let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
     let mut applications = Vec::new();
     let mut unreadable = Vec::new();
-    for (hive, view) in sources {
+    for (hive, view) in SOURCES {
         let Some(root) = Key::open(hive, UNINSTALL, view).map_err(error)? else {
             continue;
         };
@@ -100,6 +103,31 @@ fn clean(value: Option<String>) -> Option<String> {
     value
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+/// What the application scan depends on: for each uninstall root, whether it exists and
+/// its entry names, and for each entry the time it or any of its values was last
+/// modified (`RegQueryInfoKeyW`). An entry added or removed changes the name list.
+/// Any read failure fails the fingerprint, and the area is then rescanned.
+pub fn fingerprint() -> Result<Fingerprint, PlatformError> {
+    let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
+    let mut bytes = FingerprintBytes::default();
+    for (hive, view) in SOURCES {
+        let Some(root) = Key::open(hive, UNINSTALL, view).map_err(error)? else {
+            bytes.missing();
+            continue;
+        };
+        let names = root.subkey_names().map_err(error)?;
+        bytes.present(names.len());
+        for name in names {
+            bytes.name(&name);
+            match root.open_subkey(&name).map_err(error)? {
+                Some(key) => bytes.time(key.last_write_time().map_err(error)?),
+                None => bytes.missing(),
+            }
+        }
+    }
+    Ok(bytes.finish())
 }
 
 #[cfg(test)]
