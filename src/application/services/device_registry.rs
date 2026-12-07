@@ -1,0 +1,358 @@
+//! The devices MigrateX knows about (`SPEC.md` §5, Devices mockup).
+//!
+//! In memory for now: persistence, pairing, and discovery wait for Q-003. Trust comes
+//! only from pairing, so no method here makes a device trusted. A manually added
+//! device starts untrusted and offline (`SECURITY.md` §5.2: never trust a device
+//! because it was found or entered); the Devices mockup adds it trusted and online,
+//! and `SECURITY.md` wins.
+
+use std::fmt;
+use std::net::Ipv4Addr;
+
+use crate::domain::entities::device::{ConnectionStatus, Device, DeviceId, DeviceRole, TrustState};
+use crate::domain::entities::device_capabilities::DeviceCapabilities;
+
+/// How a device is reached (Add device dialog in the Devices mockup).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConnectionKind {
+    Lan,
+    WiFi,
+    Direct,
+    NetworkDrive,
+}
+
+/// A device and what MigrateX knows about reaching and describing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredDevice {
+    pub device: Device,
+    /// `None` for the local device.
+    pub address: Option<Ipv4Addr>,
+    pub connection: Option<ConnectionKind>,
+    /// `None` until diagnostics have run on the device.
+    pub capabilities: Option<DeviceCapabilities>,
+}
+
+/// A device the user enters by hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManualDevice {
+    pub name: String,
+    /// IPv4 address as typed, such as `192.168.1.24`.
+    pub address: String,
+    pub connection: ConnectionKind,
+    pub role: DeviceRole,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceRegistryError {
+    BlankName,
+    InvalidAddress,
+    /// The dialog offers Source and Destination only; storage locations are added
+    /// with packages.
+    UnsupportedRole(DeviceRole),
+    DuplicateAddress(Ipv4Addr),
+    NotFound(DeviceId),
+    /// This computer is always registered and cannot be removed.
+    LocalDevice,
+}
+
+impl fmt::Display for DeviceRegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlankName => f.write_str("enter a device name"),
+            Self::InvalidAddress => f.write_str("enter a valid IPv4 address"),
+            Self::UnsupportedRole(role) => write!(f, "a device cannot be added as {role:?}"),
+            Self::DuplicateAddress(address) => write!(f, "{address} is already registered"),
+            Self::NotFound(id) => write!(f, "no device {}", id.as_str()),
+            Self::LocalDevice => f.write_str("this computer cannot be removed"),
+        }
+    }
+}
+
+impl std::error::Error for DeviceRegistryError {}
+
+const LOCAL_ID: &str = "local";
+
+/// Registered devices. This computer is always the first entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceRegistry {
+    devices: Vec<RegisteredDevice>,
+    next_manual: u64,
+}
+
+impl DeviceRegistry {
+    /// A registry holding only this computer: a source, online, and trusted, since it
+    /// is the machine MigrateX runs on.
+    pub fn new(local_name: impl Into<String>, capabilities: Option<DeviceCapabilities>) -> Self {
+        let local = RegisteredDevice {
+            device: Device {
+                id: local_id(),
+                name: local_name.into(),
+                role: DeviceRole::Source,
+                status: ConnectionStatus::Online,
+                trust: TrustState::Trusted,
+            },
+            address: None,
+            connection: None,
+            capabilities,
+        };
+        Self {
+            devices: vec![local],
+            next_manual: 1,
+        }
+    }
+
+    /// Adds a device entered by hand: untrusted and offline until it is paired and
+    /// its connection is confirmed.
+    pub fn add_manual(&mut self, entry: ManualDevice) -> Result<DeviceId, DeviceRegistryError> {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            return Err(DeviceRegistryError::BlankName);
+        }
+        let address: Ipv4Addr = entry
+            .address
+            .trim()
+            .parse()
+            .map_err(|_| DeviceRegistryError::InvalidAddress)?;
+        if !matches!(entry.role, DeviceRole::Source | DeviceRole::Destination) {
+            return Err(DeviceRegistryError::UnsupportedRole(entry.role));
+        }
+        if self.devices.iter().any(|d| d.address == Some(address)) {
+            return Err(DeviceRegistryError::DuplicateAddress(address));
+        }
+        let id = DeviceId::new(format!("manual-{}", self.next_manual))
+            .ok_or(DeviceRegistryError::BlankName)?;
+        self.next_manual += 1;
+        self.devices.push(RegisteredDevice {
+            device: Device {
+                id: id.clone(),
+                name: name.to_owned(),
+                role: entry.role,
+                status: ConnectionStatus::Offline,
+                trust: TrustState::Untrusted,
+            },
+            address: Some(address),
+            connection: Some(entry.connection),
+            capabilities: None,
+        });
+        Ok(id)
+    }
+
+    /// Removes a device and its trust ("Remove trust" in the Devices mockup). It must
+    /// be paired again to take part in migrations. Packages made from it are not
+    /// affected. Devices are only ever removed by this explicit call (`SPEC.md` §5).
+    pub fn remove(&mut self, id: &DeviceId) -> Result<RegisteredDevice, DeviceRegistryError> {
+        if *id == local_id() {
+            return Err(DeviceRegistryError::LocalDevice);
+        }
+        let index = self.index(id)?;
+        Ok(self.devices.remove(index))
+    }
+
+    /// Records a connection change from status monitoring.
+    pub fn set_status(
+        &mut self,
+        id: &DeviceId,
+        status: ConnectionStatus,
+    ) -> Result<(), DeviceRegistryError> {
+        let index = self.index(id)?;
+        self.devices[index].device.status = status;
+        Ok(())
+    }
+
+    /// Records the result of diagnostics on a device.
+    pub fn record_capabilities(
+        &mut self,
+        id: &DeviceId,
+        capabilities: DeviceCapabilities,
+    ) -> Result<(), DeviceRegistryError> {
+        let index = self.index(id)?;
+        self.devices[index].capabilities = Some(capabilities);
+        Ok(())
+    }
+
+    pub fn get(&self, id: &DeviceId) -> Option<&RegisteredDevice> {
+        self.devices.iter().find(|d| &d.device.id == id)
+    }
+
+    pub fn devices(&self) -> &[RegisteredDevice] {
+        &self.devices
+    }
+
+    /// Devices that can be chosen as a destination now: online, trusted destinations.
+    pub fn available_destinations(&self) -> impl Iterator<Item = &RegisteredDevice> {
+        self.devices
+            .iter()
+            .filter(|d| d.device.is_available_destination())
+    }
+
+    fn index(&self, id: &DeviceId) -> Result<usize, DeviceRegistryError> {
+        self.devices
+            .iter()
+            .position(|d| &d.device.id == id)
+            .ok_or_else(|| DeviceRegistryError::NotFound(id.clone()))
+    }
+}
+
+fn local_id() -> DeviceId {
+    DeviceId::new(LOCAL_ID).unwrap_or_else(|| unreachable!("constant id is not blank"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manual(name: &str, address: &str, role: DeviceRole) -> ManualDevice {
+        ManualDevice {
+            name: name.to_owned(),
+            address: address.to_owned(),
+            connection: ConnectionKind::Lan,
+            role,
+        }
+    }
+
+    fn registry() -> DeviceRegistry {
+        DeviceRegistry::new("FIXTURE-PC", None)
+    }
+
+    #[test]
+    fn local_device_is_a_trusted_online_source_that_cannot_be_removed() {
+        let mut r = registry();
+        let local = &r.devices()[0];
+        assert_eq!(local.device.role, DeviceRole::Source);
+        assert_eq!(local.device.status, ConnectionStatus::Online);
+        assert_eq!(local.device.trust, TrustState::Trusted);
+        let id = local.device.id.clone();
+        assert_eq!(r.remove(&id), Err(DeviceRegistryError::LocalDevice));
+        assert_eq!(r.devices().len(), 1);
+    }
+
+    #[test]
+    fn manual_device_starts_untrusted_and_offline() {
+        let mut r = registry();
+        let id = r
+            .add_manual(manual(
+                " NEW-PC ",
+                " 192.168.1.40 ",
+                DeviceRole::Destination,
+            ))
+            .expect("valid entry");
+        let d = r.get(&id).expect("registered");
+        assert_eq!(d.device.name, "NEW-PC");
+        assert_eq!(d.address, Some(Ipv4Addr::new(192, 168, 1, 40)));
+        assert_eq!(d.device.trust, TrustState::Untrusted);
+        assert_eq!(d.device.status, ConnectionStatus::Offline);
+        // Coming online does not make it usable: it is still unpaired.
+        r.set_status(&id, ConnectionStatus::Online).expect("known");
+        assert_eq!(r.available_destinations().count(), 0);
+    }
+
+    #[test]
+    fn invalid_entries_are_rejected() {
+        let mut r = registry();
+        assert_eq!(
+            r.add_manual(manual(" ", "10.0.0.1", DeviceRole::Source)),
+            Err(DeviceRegistryError::BlankName)
+        );
+        for address in ["", "10.0.0", "10.0.0.256", "a.b.c.d", "10.0.0.1:80", "::1"] {
+            assert_eq!(
+                r.add_manual(manual("X", address, DeviceRole::Source)),
+                Err(DeviceRegistryError::InvalidAddress),
+                "{address}"
+            );
+        }
+        assert_eq!(
+            r.add_manual(manual("X", "10.0.0.1", DeviceRole::Storage)),
+            Err(DeviceRegistryError::UnsupportedRole(DeviceRole::Storage))
+        );
+        r.add_manual(manual("A", "10.0.0.1", DeviceRole::Source))
+            .expect("first");
+        assert_eq!(
+            r.add_manual(manual("B", "10.0.0.1", DeviceRole::Destination)),
+            Err(DeviceRegistryError::DuplicateAddress(Ipv4Addr::new(
+                10, 0, 0, 1
+            )))
+        );
+        assert_eq!(r.devices().len(), 2);
+    }
+
+    #[test]
+    fn ids_are_unique_and_removal_is_explicit() {
+        let mut r = registry();
+        let a = r
+            .add_manual(manual("A", "10.0.0.1", DeviceRole::Source))
+            .expect("valid");
+        let b = r
+            .add_manual(manual("B", "10.0.0.2", DeviceRole::Source))
+            .expect("valid");
+        assert_ne!(a, b);
+        let removed = r.remove(&a).expect("known");
+        assert_eq!(removed.device.name, "A");
+        assert!(r.get(&a).is_none());
+        // A device added after a removal never reuses an id.
+        let c = r
+            .add_manual(manual("C", "10.0.0.1", DeviceRole::Source))
+            .expect("address free again");
+        assert_ne!(c, a);
+        assert_ne!(c, b);
+        assert_eq!(r.remove(&a), Err(DeviceRegistryError::NotFound(a.clone())));
+        assert_eq!(
+            r.set_status(&a, ConnectionStatus::Online),
+            Err(DeviceRegistryError::NotFound(a))
+        );
+    }
+
+    #[test]
+    fn only_online_trusted_destinations_are_available() {
+        let mut r = registry();
+        // The local device is a source, so it is never a destination.
+        assert_eq!(r.available_destinations().count(), 0);
+        let mut trusted_destination = r.devices()[0].clone();
+        trusted_destination.device.id = DeviceId::new("paired-1").expect("id");
+        trusted_destination.device.role = DeviceRole::Destination;
+        r.devices.push(trusted_destination);
+        assert_eq!(r.available_destinations().count(), 1);
+        let id = DeviceId::new("paired-1").expect("id");
+        r.set_status(&id, ConnectionStatus::Offline).expect("known");
+        assert_eq!(r.available_destinations().count(), 0);
+    }
+
+    #[test]
+    fn connection_kind_is_kept() {
+        let mut r = registry();
+        let kinds = [
+            ConnectionKind::Lan,
+            ConnectionKind::WiFi,
+            ConnectionKind::Direct,
+            ConnectionKind::NetworkDrive,
+        ];
+        for (n, kind) in kinds.into_iter().enumerate() {
+            let id = r
+                .add_manual(ManualDevice {
+                    connection: kind,
+                    ..manual("X", &format!("10.0.1.{n}"), DeviceRole::Source)
+                })
+                .expect("valid");
+            assert_eq!(r.get(&id).and_then(|d| d.connection), Some(kind));
+        }
+    }
+
+    #[test]
+    fn capabilities_are_recorded_per_device() {
+        let mut r = registry();
+        let id = r
+            .add_manual(manual("A", "10.0.0.1", DeviceRole::Source))
+            .expect("valid");
+        let caps = DeviceCapabilities {
+            os: "Windows".to_owned(),
+            os_build: None,
+            cpu: None,
+            memory_bytes: Some(16),
+            gpu: None,
+            disks: vec![],
+            agent_version: None,
+        };
+        r.record_capabilities(&id, caps.clone()).expect("known");
+        assert_eq!(r.get(&id).and_then(|d| d.capabilities.clone()), Some(caps));
+        assert_eq!(r.devices()[0].capabilities, None);
+    }
+}

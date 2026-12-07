@@ -18,6 +18,20 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: (a) yes; (b) follow the stylesheet, since it is what the approved mockups show, and update DESIGN.md §4.1 to match.
 - Answer:
 
+### Q-003 — Device pairing, discovery, and device persistence technology
+
+- Raised: 2026-12-08
+- Trigger: §4.1 (a network protocol and crates not on the allowlist) and `ARCHITECTURE.md` §14 ("Select the database technology after reviewing the data model")
+- Blocks: roadmap item 4, slices "Pairing and certificate authentication", "Automatic discovery", "Device persistence". The in-memory device registry (manual add, remove trust, remove, connection status, local device capabilities) does not depend on this and continues.
+- Context: `SPEC.md` §5 and `SECURITY.md` §5.1 require secure pairing, QR pairing where supported, certificate-based authentication, and automatic discovery. `SECURITY.md` §6 requires authenticated, encrypted network transfer. `std` covers none of these, and no allowlisted crate does certificates, TLS, or discovery. Candidates (crates.io, checked 2026-12-08; none vetted or added):
+  - TLS with certificates pinned at pairing: `rustls` 0.23.48 (github.com/rustls/rustls) and `rcgen` 0.14.12 (github.com/rustls/rcgen) for self-signed device certificates. The QR code or a short code carries the certificate fingerprint.
+  - Pairing code without certificates: `spake2` 0.4.0 (github.com/RustCrypto/PAKEs), a password-authenticated key exchange. This does not meet "certificate-based authentication" on its own.
+  - Discovery: `mdns-sd` 0.22.1 (github.com/keepsimple1/mdns-sd), multicast DNS service discovery, or a custom UDP broadcast with no crate.
+  - Persistence of device and trusted-device metadata: a JSON file through `serde_json` (pre-approved), or SQLite through `rusqlite` 0.43.0 (github.com/rusqlite/rusqlite).
+- Question: (a) Which pairing and authentication design: TLS with pinned self-signed certificates (`rustls` + `rcgen`), or another? (b) Which discovery mechanism: mDNS (`mdns-sd`) or a custom UDP broadcast? (c) Device persistence: a JSON file (`serde_json`), or SQLite (`rusqlite`), or decide later together with jobs and checkpoints?
+- Recommendation: (a) `rustls` + `rcgen` with the fingerprint shown as a QR code and a short code; it meets certificate-based authentication and `SECURITY.md` §6 in one design. (b) `mdns-sd`; it is a standard protocol, and manual connection by IP covers networks that block multicast. (c) A JSON file for now, written atomically. Settings and devices are small, and the choice can be revisited with job checkpoints (item 12).
+- Answer:
+
 ## Resolved
 
 ### Q-001 — Git remote for push
