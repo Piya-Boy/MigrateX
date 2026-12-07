@@ -57,7 +57,12 @@ impl Tracked {
 
 impl PlatformAdapter for Tracked {
     fn supports(&self, capability: PlatformCapability) -> bool {
-        capability != PlatformCapability::CollectDiagnostics
+        match capability {
+            PlatformCapability::DiscoverApplications | PlatformCapability::InspectEnvironment => {
+                true
+            }
+            PlatformCapability::CollectDiagnostics | PlatformCapability::MeasureFreeSpace => false,
+        }
     }
 
     fn area_fingerprint(&self, area: ScanArea) -> Result<Option<Fingerprint>, PlatformError> {

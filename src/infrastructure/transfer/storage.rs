@@ -53,6 +53,11 @@ pub enum TransferError {
         attempts: u32,
     },
     Cancelled,
+    /// The target's volume has less free space than the transfer may need.
+    NotEnoughSpace {
+        needed: u64,
+        free: u64,
+    },
 }
 
 impl fmt::Display for TransferError {
@@ -71,6 +76,9 @@ impl fmt::Display for TransferError {
                 path.as_str()
             ),
             Self::Cancelled => f.write_str("the transfer was cancelled"),
+            Self::NotEnoughSpace { needed, free } => {
+                write!(f, "the target needs {needed} bytes free but has {free}")
+            }
         }
     }
 }
@@ -187,14 +195,25 @@ pub fn copy_to_storage(
 /// `path` made absolute with links resolved, for a folder that may not exist yet: its
 /// nearest existing ancestor is resolved and the missing names are added back.
 fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let (mut out, missing) = nearest_existing(path)?;
+    out.extend(missing.iter().rev());
+    Ok(out)
+}
+
+/// The folder whose free space counts for `target`: `target` itself, or its nearest
+/// existing parent if it is not created yet, with links resolved.
+pub fn space_folder(target: &Path) -> io::Result<PathBuf> {
+    nearest_existing(target).map(|(existing, _)| existing)
+}
+
+/// `path`'s nearest existing ancestor (itself included), resolved, and the names below
+/// it that do not exist yet, innermost first.
+fn nearest_existing(path: &Path) -> io::Result<(PathBuf, Vec<&std::ffi::OsStr>)> {
     let mut missing = Vec::new();
     let mut existing = path;
     loop {
         match existing.canonicalize() {
-            Ok(mut out) => {
-                out.extend(missing.iter().rev());
-                return Ok(out);
-            }
+            Ok(out) => return Ok((out, missing)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let name = existing.file_name().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "target folder has no name")
@@ -205,6 +224,64 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Bytes a transfer of `entries` to `target` may need, without reading any part: the
+/// full size of each part not at the target as a plain file of the right size, plus
+/// the largest part that is, as room for rewriting one in staging if its hash is wrong.
+pub fn space_needed(target: &Path, entries: &[ManifestEntry]) -> io::Result<u64> {
+    let mut needed = 0u64;
+    let mut headroom = 0u64;
+    for entry in entries {
+        if !below_plain_dirs(target, &entry.path)? {
+            needed = needed.saturating_add(entry.size);
+            continue;
+        }
+        match fs::symlink_metadata(joined(target, &entry.path)) {
+            Ok(meta) if meta.is_file() && meta.len() == entry.size => {
+                headroom = headroom.max(entry.size);
+            }
+            Ok(_) => needed = needed.saturating_add(entry.size),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                needed = needed.saturating_add(entry.size);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(needed.saturating_add(headroom))
+}
+
+/// Whether every existing folder between `root` and the entry is a plain folder, not a
+/// link or junction, which a metadata read of the entry would follow.
+fn below_plain_dirs(root: &Path, path: &EntryPath) -> io::Result<bool> {
+    let mut current = root.to_path_buf();
+    let mut names: Vec<&str> = path.as_str().split('/').collect();
+    names.pop();
+    for name in names {
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+/// Refuse a transfer that cannot fit in `free` bytes, measured by the platform at
+/// [`space_folder`]. Advisory: space can change before the copy, which then stops with
+/// a write error and removes its staged part.
+pub fn check_space(
+    target: &Path,
+    entries: &[ManifestEntry],
+    free: u64,
+) -> Result<(), TransferError> {
+    let needed = space_needed(target, entries)?;
+    if needed > free {
+        return Err(TransferError::NotEnoughSpace { needed, free });
+    }
+    Ok(())
 }
 
 /// `base` joined with the entry path one component at a time. `EntryPath` has no `..`,
@@ -461,6 +538,63 @@ mod tests {
         assert!(matches!(result, Err(TransferError::SourceSize(_))));
         // manifest.json (2 bytes), then at most size + 1 = 2 bytes of the 17-byte part.
         assert_eq!(most, 4);
+    }
+
+    #[test]
+    fn a_transfer_needs_room_for_every_part() {
+        let (_, entries) = package();
+        let target = tempfile::tempdir().expect("temp dir");
+        let total: u64 = entries.iter().map(|e| e.size).sum();
+        assert!(check_space(target.path(), &entries, total).is_ok());
+        assert!(matches!(
+            check_space(target.path(), &entries, total - 1),
+            Err(TransferError::NotEnoughSpace { needed, free }) if needed == total && free == total - 1
+        ));
+        // A target that does not exist yet needs everything, measured at its parent.
+        let later = target.path().join("not").join("yet");
+        assert_eq!(space_needed(&later, &entries).expect("needed"), total);
+        assert_eq!(
+            space_folder(&later).expect("folder"),
+            target.path().canonicalize().expect("canonical")
+        );
+    }
+
+    #[test]
+    fn parts_already_there_need_only_room_to_rewrite_one() {
+        let (source, entries) = package();
+        let target = tempfile::tempdir().expect("temp dir");
+        copy(source.path(), target.path(), &entries).expect("copied");
+        // Same size, wrong bytes: still only headroom, since sizes are not hashed here.
+        fs::write(target.path().join("manifest.json"), b"[]").expect("write");
+        let largest = entries.iter().map(|e| e.size).max().expect("parts");
+        assert_eq!(
+            space_needed(target.path(), &entries).expect("needed"),
+            largest
+        );
+        // A part of another size needs its full size, and the headroom becomes the
+        // largest part still the right size.
+        fs::write(target.path().join("environments").join("0.json"), b"{}").expect("write");
+        assert_eq!(
+            space_needed(target.path(), &entries).expect("needed"),
+            entries[1].size + entries[2].size
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_where_a_part_goes_needs_its_full_size() {
+        let (_, entries) = package();
+        let target = tempfile::tempdir().expect("temp dir");
+        let outside = tempfile::tempdir().expect("temp dir");
+        fs::write(outside.path().join("0.json"), PARTS[1].1).expect("write");
+        fs::write(outside.path().join("1.json"), PARTS[2].1).expect("write");
+        junction(&target.path().join("environments"), outside.path());
+        let total: u64 = entries.iter().map(|e| e.size).sum();
+        // The junction is not followed, so the matching files behind it do not count.
+        assert_eq!(
+            space_needed(target.path(), &entries).expect("needed"),
+            total
+        );
     }
 
     #[test]

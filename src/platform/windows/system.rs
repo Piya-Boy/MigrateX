@@ -6,6 +6,8 @@
     reason = "Win32 system information calls through windows-sys (ADR 0003)"
 )]
 
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
@@ -48,21 +50,44 @@ pub fn is_fixed(letter: char) -> bool {
 /// `(capacity, free)` in bytes as available to the current user, so both respect
 /// per-user quotas. `None` if the query fails, for example on a locked volume.
 pub fn space(letter: char) -> Option<(u64, u64)> {
-    let root = root_path(letter);
+    space_at(&root_path(letter))
+}
+
+/// `(capacity, free)` for the volume holding `dir`, as [`space`]. `dir` must end in a
+/// NUL and hold no other, as [`root_path`] and [`dir_path`] build it; any other slice
+/// gives `None` and never reaches Windows.
+pub fn space_at(dir: &[u16]) -> Option<(u64, u64)> {
+    if dir.last() != Some(&0) || dir[..dir.len() - 1].contains(&0) {
+        return None;
+    }
     let mut free_to_caller: u64 = 0;
     let mut total_to_caller: u64 = 0;
     let mut total_free: u64 = 0;
-    // SAFETY: `root` is a NUL-terminated path that outlives the call. All three out
-    // pointers are live u64s.
+    // SAFETY: `dir` ends in its only NUL, checked above, and outlives the call. All
+    // three out pointers are live u64s.
     let ok = unsafe {
         GetDiskFreeSpaceExW(
-            root.as_ptr(),
+            dir.as_ptr(),
             &mut free_to_caller,
             &mut total_to_caller,
             &mut total_free,
         )
     };
     (ok != 0).then_some((total_to_caller, free_to_caller))
+}
+
+/// `dir` as NUL-terminated UTF-16 ending in a backslash, which a UNC share needs.
+/// `None` if the path holds a NUL: the call would stop there and measure another folder.
+pub fn dir_path(dir: &Path) -> Option<Vec<u16>> {
+    let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return None;
+    }
+    if !matches!(wide.last(), Some(&c) if c == u16::from(b'\\') || c == u16::from(b'/')) {
+        wide.push(u16::from(b'\\'));
+    }
+    wide.push(0);
+    Some(wide)
 }
 
 /// `C:\` as NUL-terminated UTF-16.
