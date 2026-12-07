@@ -1,12 +1,16 @@
 //! System diagnostics for the local Windows device (`SPEC.md` §5, §6).
 //!
-//! Detected: physical memory and fixed drives. Not yet detected, so left `None`: the
-//! OS build, CPU, and GPU (their documented user-mode sources are a follow-up).
-//! The disk kind stays `Unknown`.
+//! Detected: physical memory, fixed drives, the CPU brand string (x86-64 only), and the
+//! display adapters. Not yet detected, so left `None`: the OS build, which has no
+//! documented user-mode source without an app manifest. The disk kind stays `Unknown`.
 
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
 use crate::domain::entities::scan_snapshot::Findings;
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
+
+use windows_sys::Win32::Graphics::Gdi::{
+    DISPLAY_DEVICE_MIRRORING_DRIVER, DISPLAY_DEVICE_PRIMARY_DEVICE,
+};
 
 use super::system;
 
@@ -28,6 +32,62 @@ pub fn to_disk(letter: char, capacity_bytes: u64, free_bytes: u64) -> Disk {
         capacity_bytes,
         used_bytes: capacity_bytes.saturating_sub(free_bytes),
     }
+}
+
+/// The processor brand string from CPUID leaves `0x8000_0002` to `0x8000_0004`, as the
+/// twelve EAX, EBX, ECX, EDX values in order. Each value holds four characters, lowest
+/// byte first. The text ends at the first NUL and is trimmed; `None` when empty.
+pub fn brand_string(words: &[u32; 12]) -> Option<String> {
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let brand = String::from_utf8_lossy(&bytes[..end]).trim().to_owned();
+    (!brand.is_empty()).then_some(brand)
+}
+
+/// The processor brand string, when the processor reports one. Only read on x86-64;
+/// other architectures leave the CPU undetected.
+fn cpu_brand() -> Option<String> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{__cpuid, __get_cpuid_max};
+        const LAST_BRAND_LEAF: u32 = 0x8000_0004;
+        let (max_extended_leaf, _) = __get_cpuid_max(0x8000_0000);
+        if max_extended_leaf < LAST_BRAND_LEAF {
+            return None;
+        }
+        let mut words = [0u32; 12];
+        for (chunk, leaf) in words.chunks_exact_mut(4).zip(0x8000_0002..=LAST_BRAND_LEAF) {
+            let result = __cpuid(leaf);
+            chunk.copy_from_slice(&[result.eax, result.ebx, result.ecx, result.edx]);
+        }
+        brand_string(&words)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        None
+    }
+}
+
+/// The display adapter names, primary first, each once: an adapter is listed once per
+/// display output. Mirroring pseudo-devices and empty names are skipped. `None` when
+/// no adapter remains.
+pub fn gpu_names(adapters: &[(String, u32)]) -> Option<String> {
+    let mut real: Vec<&(String, u32)> = adapters
+        .iter()
+        .filter(|(name, flags)| {
+            flags & DISPLAY_DEVICE_MIRRORING_DRIVER == 0 && !name.trim().is_empty()
+        })
+        .collect();
+    // Stable: the primary adapter first, the rest in index order.
+    real.sort_by_key(|(_, flags)| flags & DISPLAY_DEVICE_PRIMARY_DEVICE == 0);
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in real {
+        let name = name.trim();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// Collects what this slice detects. A fixed drive whose size cannot be read, such as a
@@ -53,9 +113,9 @@ pub fn system_diagnostics() -> Result<Findings<DeviceCapabilities>, PlatformErro
     let capabilities = DeviceCapabilities {
         os: "Windows".to_owned(),
         os_build: None,
-        cpu: None,
+        cpu: cpu_brand(),
         memory_bytes: system::total_memory_bytes(),
-        gpu: None,
+        gpu: gpu_names(&system::display_adapters()),
         disks,
         agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
@@ -68,6 +128,55 @@ pub fn system_diagnostics() -> Result<Findings<DeviceCapabilities>, PlatformErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Packs `text` into CPUID words, four bytes each, lowest byte first, padded with NUL.
+    fn words(text: &str) -> [u32; 12] {
+        let mut bytes = [0u8; 48];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        let mut words = [0u32; 12];
+        for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(4)) {
+            *word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        }
+        words
+    }
+
+    #[test]
+    fn brand_string_is_trimmed_and_ends_at_nul() {
+        assert_eq!(
+            brand_string(&words("      Fixture CPU @ 2.00GHz  ")).as_deref(),
+            Some("Fixture CPU @ 2.00GHz")
+        );
+        assert_eq!(
+            brand_string(&words("Fixture\0hidden")).as_deref(),
+            Some("Fixture")
+        );
+        assert_eq!(brand_string(&[0; 12]), None);
+        assert_eq!(brand_string(&words("    ")), None);
+        // All 48 bytes used, no NUL.
+        let full = "A".repeat(48);
+        assert_eq!(brand_string(&words(&full)), Some(full));
+    }
+
+    #[test]
+    fn gpu_names_skip_mirrors_and_duplicates_primary_first() {
+        let adapter = |name: &str, flags| (name.to_owned(), flags);
+        let adapters = [
+            adapter("Fixture Discrete GPU", 0),
+            adapter("Fixture Integrated GPU", DISPLAY_DEVICE_PRIMARY_DEVICE),
+            adapter("Fixture Integrated GPU", 0),
+            adapter("Fixture Mirror", DISPLAY_DEVICE_MIRRORING_DRIVER),
+            adapter("  ", 0),
+        ];
+        assert_eq!(
+            gpu_names(&adapters).as_deref(),
+            Some("Fixture Integrated GPU, Fixture Discrete GPU")
+        );
+        assert_eq!(gpu_names(&[]), None);
+        assert_eq!(
+            gpu_names(&[adapter("Fixture Mirror", DISPLAY_DEVICE_MIRRORING_DRIVER)]),
+            None
+        );
+    }
 
     #[test]
     fn mask_bits_map_to_letters() {
@@ -100,6 +209,9 @@ mod tests {
     fn host_diagnostics_reports_memory_and_disks() {
         let findings = system_diagnostics().expect("diagnostics");
         eprintln!("{} unreadable drives", findings.unreadable.len());
+        // Model names, not user data: compared by hand with Win32_Processor.Name and
+        // Win32_VideoController.Name.
+        eprintln!("cpu {:?}; gpu {:?}", findings.found.cpu, findings.found.gpu);
         let caps = findings.found;
         assert!(caps.memory_bytes.is_some_and(|m| m > 0));
         assert!(!caps.disks.is_empty());

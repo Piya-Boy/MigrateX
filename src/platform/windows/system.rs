@@ -1,11 +1,14 @@
-//! Read-only system information through `windows-sys`: physical memory and fixed
-//! drives. One of the files allowed to contain `unsafe` code (ADR 0003, amended).
+//! Read-only system information through `windows-sys`: physical memory, fixed drives,
+//! and display adapters. One of the files allowed to contain `unsafe` code (ADR 0003, amended).
 //! Every call here only queries; none changes the system (`SPEC.md` §6).
 #![expect(
     unsafe_code,
     reason = "Win32 system information calls through windows-sys (ADR 0003)"
 )]
 
+use std::ptr;
+
+use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
 };
@@ -70,9 +73,58 @@ fn root_path(letter: char) -> Vec<u16> {
         .collect()
 }
 
+/// Most display adapter indexes read. The documented end is the first index the call
+/// fails for; the cap guards against an answer that never ends.
+const MAX_DISPLAY_ADAPTERS: u32 = 64;
+
+/// Display adapters (`EnumDisplayDevicesW` with no device name): each one's name
+/// (`DeviceString`) and state flags, in index order. One adapter can appear once per
+/// display output. Adapters that drive no display output are not listed.
+pub fn display_adapters() -> Vec<(String, u32)> {
+    let Ok(size) = u32::try_from(size_of::<DISPLAY_DEVICEW>()) else {
+        return Vec::new();
+    };
+    let mut adapters = Vec::new();
+    for index in 0..MAX_DISPLAY_ADAPTERS {
+        let mut device = DISPLAY_DEVICEW {
+            cb: size,
+            ..DISPLAY_DEVICEW::default()
+        };
+        // SAFETY: a null device name asks for display adapters, as documented. `device`
+        // is a live, writable DISPLAY_DEVICEW whose `cb` is set to its size, as the API
+        // requires. No flags are passed.
+        let ok = unsafe { EnumDisplayDevicesW(ptr::null(), index, &mut device, 0) };
+        if ok == 0 {
+            break;
+        }
+        adapters.push((until_nul(&device.DeviceString), device.StateFlags));
+    }
+    adapters
+}
+
+/// The text in a fixed UTF-16 array, up to the first NUL or the end of the array: the
+/// API does not document that it terminates the text.
+fn until_nul(units: &[u16]) -> String {
+    let end = units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_nul_does_not_trust_termination() {
+        let text: Vec<u16> = "GPU".encode_utf16().collect();
+        // A full array with no NUL keeps all of it.
+        assert_eq!(until_nul(&text), "GPU");
+        // An embedded NUL cuts the text there.
+        assert_eq!(until_nul(&[0x47, 0, 0x48]), "G");
+        assert_eq!(until_nul(&[0; 128]), "");
+    }
 
     #[test]
     fn root_path_has_trailing_backslash_and_terminator() {

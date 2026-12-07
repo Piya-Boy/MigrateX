@@ -15,6 +15,7 @@ eframe = { version = "=0.38.0", features = ["persistence"] }
 # Win32 registry and system-information reads in src/platform/windows only. Same version eframe already pulls in.
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
