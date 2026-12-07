@@ -6,6 +6,7 @@ use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::migration_item::{ItemId, MigrationMethod};
 use crate::domain::entities::migration_plan::PlanBlocker;
 use crate::domain::entities::plugin::PluginPermission;
+use crate::domain::entities::transfer_session::{TransferMethod, TransferState};
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
 
@@ -267,3 +268,38 @@ impl fmt::Display for PackageError {
 }
 
 impl std::error::Error for PackageError {}
+
+/// A transfer that cannot start, or a step it cannot take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferError {
+    /// A network transfer without an authenticated, encrypted channel.
+    InsecureChannel(TransferMethod),
+    /// The step is not allowed in this state.
+    WrongState(TransferState),
+    /// More bytes than the transfer declared.
+    MoreThanDeclared,
+    Incomplete {
+        transferred: u64,
+        total: u64,
+    },
+}
+
+impl fmt::Display for TransferError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsecureChannel(m) => {
+                write!(
+                    f,
+                    "{m:?} transfer needs an authenticated, encrypted channel"
+                )
+            }
+            Self::WrongState(s) => write!(f, "transfer step not allowed while {s:?}"),
+            Self::MoreThanDeclared => f.write_str("more bytes received than the transfer declared"),
+            Self::Incomplete { transferred, total } => {
+                write!(f, "transfer incomplete: {transferred} of {total} bytes")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TransferError {}
