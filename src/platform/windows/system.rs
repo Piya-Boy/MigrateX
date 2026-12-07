@@ -117,6 +117,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn until_nul_does_not_trust_termination() {
+        let text: Vec<u16> = "GPU".encode_utf16().collect();
+        // A full array with no NUL keeps all of it.
+        assert_eq!(until_nul(&text), "GPU");
+        // An embedded NUL cuts the text there.
+        assert_eq!(until_nul(&[0x47, 0, 0x48]), "G");
+        assert_eq!(until_nul(&[0; 128]), "");
+    }
+
+    #[test]
     fn root_path_has_trailing_backslash_and_terminator() {
         assert_eq!(root_path('C'), [0x43, 0x3A, 0x5C, 0]);
     }
