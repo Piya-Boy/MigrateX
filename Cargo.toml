@@ -1,0 +1,20 @@
+[package]
+name = "migratex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Cross-platform application and computing-environment migration platform"
+license = "UNLICENSED"
+publish = false
+
+[dependencies]
+# egui app framework; "persistence" stores window geometry and UI preferences.
+eframe = { version = "=0.38.0", features = ["persistence"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

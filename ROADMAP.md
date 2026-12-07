@@ -17,7 +17,7 @@ Statuses: `Pending`, `In Progress`, `Completed`, `Blocked`, `Deferred`.
 | Initialize git repository + `.gitignore` | Completed | Initial commit 2026-12-07. |
 | Research policy (`RESEARCH.md`) | Completed | Referenced from `CLAUDE.md`. |
 | Autonomous loop mode (`AUTONOMOUS_MODE.md`, `/autopilot` skill, `QUESTIONS.md`) | Completed | Approved 2026-12-07. Start with `/loop /autopilot`. |
-| Create Cargo project (single crate, layout per `ARCHITECTURE.md` §16) | Pending | |
+| Create Cargo project (single crate, layout per `ARCHITECTURE.md` §16) | Completed | 2026-12-07. eframe =0.38.0 (crates.io, MSRV 1.95), edition 2024. Layer skeleton with `tests/architecture.rs` enforcing UI and Windows boundaries. Min window width 960 is provisional. |
 
 ## Phase 1 — Initial Release (Windows)
 
