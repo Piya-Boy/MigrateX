@@ -1,5 +1,12 @@
 //! Domain layer: core models and rules. Must not depend on egui, OS APIs, networking, or plugin runtimes.
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used once device management (roadmap item 4) lands"
+    )
+)]
 pub mod entities;
 pub mod errors;
 pub mod models;
