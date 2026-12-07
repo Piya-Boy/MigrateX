@@ -95,6 +95,16 @@ impl MigrationPlan {
             self.dependencies
                 .iter()
                 .filter(|d| d.needs_decision())
+                // Only while an item that needs it may still be migrated.
+                .filter(|d| {
+                    d.required_by().iter().any(|id| {
+                        self.items.iter().any(|item| {
+                            item.id() == id
+                                && item.support() != SupportLevel::Unsupported
+                                && item.choice() != Some(MethodChoice::Skip)
+                        })
+                    })
+                })
                 .map(|d| PlanBlocker::DependencyUndecided(d.id().to_owned())),
         );
         blockers.extend(
@@ -402,5 +412,39 @@ mod tests {
         let mut stale = snapshot();
         stale.mark_stale(ScanArea::Applications);
         assert_eq!(plan.blockers(&stale), []);
+    }
+
+    #[test]
+    fn dependencies_of_skipped_items_need_no_decision() {
+        let mut plan = ready_plan();
+        plan.dependencies[0] = Dependency::new(
+            "runtime",
+            "Runtime",
+            vec![id("app:editor")],
+            DependencyStatus::Missing,
+            "",
+        )
+        .expect("valid");
+        assert_eq!(
+            plan.blockers(&snapshot()),
+            [PlanBlocker::DependencyUndecided("runtime".to_owned())]
+        );
+        let mut skipped = plan.clone();
+        skipped.items[0].choose(MethodChoice::Skip).expect("always");
+        assert_eq!(skipped.blockers(&snapshot()), []);
+        // An unsupported item is reported, never migrated.
+        plan.items[0] = MigrationItem::new(
+            "app:editor",
+            "Editor",
+            SupportLevel::Unsupported,
+            vec![],
+            None,
+            "fixture note",
+        )
+        .expect("valid");
+        assert_eq!(
+            plan.blockers(&snapshot()),
+            [PlanBlocker::UnsupportedItem(id("app:editor"))]
+        );
     }
 }

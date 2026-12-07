@@ -22,18 +22,26 @@ pub enum RestoreStep {
 }
 
 /// The steps for `plan`: approved dependency installs first, then the items being
-/// migrated, each in plan order. Items the user skipped, unsupported items, and items
+/// migrated, each in plan order. A dependency is installed only while an item being
+/// migrated needs it. Items the user skipped, unsupported items, and items
 /// without a method produce no step; so do dependencies already present or skipped.
 /// A dependency still undecided is not installed, and its items are at risk.
 pub fn restore_order(plan: &MigrationPlan) -> Vec<RestoreStep> {
     let installed = |status: DependencyStatus, decision: Option<DependencyDecision>| {
         status == DependencyStatus::Present || decision == Some(DependencyDecision::Install)
     };
+    let migrated = |id: &ItemId| {
+        plan.items
+            .iter()
+            .any(|item| item.id() == id && matches!(item.choice(), Some(MethodChoice::Migrate(_))))
+    };
     let installs = plan
         .dependencies
         .iter()
         // A present dependency never has a decision (`Dependency::decide`).
         .filter(|d| d.decision() == Some(DependencyDecision::Install))
+        // Approved for its items; if none of them is migrated, nothing needs it.
+        .filter(|d| d.required_by().iter().any(migrated))
         .map(|d| RestoreStep::InstallDependency(d.id().to_owned()));
     let items = plan
         .items
@@ -176,6 +184,23 @@ mod tests {
         ));
         // The editor needs a runtime that will not be installed.
         assert_eq!(steps, [restore("editor", &["runtime"])]);
+    }
+
+    #[test]
+    fn a_dependency_no_migrated_item_needs_is_not_installed() {
+        let steps = restore_order(&plan(
+            vec![
+                item("editor", Some(MethodChoice::Skip)),
+                item("viewer", COPY),
+            ],
+            vec![dep(
+                "runtime",
+                &["editor"],
+                DependencyStatus::Missing,
+                Some(DependencyDecision::Install),
+            )],
+        ));
+        assert_eq!(steps, [restore("viewer", &[])]);
     }
 
     #[test]
