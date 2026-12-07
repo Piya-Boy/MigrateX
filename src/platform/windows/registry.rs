@@ -4,7 +4,8 @@
 //! query and enumerate rights only, so nothing here can change the registry
 //! (`SPEC.md` §6). Registry data is untrusted input (`SECURITY.md` §17): sizes are
 //! capped, string data is not assumed to be terminated, and a value of an unexpected
-//! type is reported as absent rather than reinterpreted.
+//! type is reported as absent rather than reinterpreted, or returned with its type
+//! code as raw bytes.
 #![expect(
     unsafe_code,
     reason = "Win32 registry calls through windows-sys (ADR 0003)"
@@ -22,7 +23,7 @@ use windows_sys::Win32::System::Registry::{
     RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
 };
 
-/// Largest string value read, in bytes. A larger value is refused, never truncated.
+/// Largest value read, of any type, in bytes. A larger value is refused, never truncated.
 const MAX_VALUE_BYTES: u32 = 64 * 1024;
 /// Largest subkey name read, in UTF-16 units. Windows documents 255 characters.
 const MAX_NAME_UNITS: usize = 4096;
@@ -163,46 +164,66 @@ impl Key {
     /// A `REG_SZ` or `REG_EXPAND_SZ` value, unexpanded. `Ok(None)` when the value is
     /// missing or of another type. Invalid UTF-16 is replaced with U+FFFD.
     pub fn string(&self, name: &str) -> Result<Option<String>, RegistryError> {
-        self.read_string(&wide(name)?)
-    }
-
-    /// [`Key::string`] for a raw name from [`Key::value_names`].
-    pub fn string_named(&self, name: &[u16]) -> Result<Option<String>, RegistryError> {
-        self.read_string(&terminated(name)?)
-    }
-
-    /// `name` is NUL-terminated.
-    fn read_string(&self, name: &[u16]) -> Result<Option<String>, RegistryError> {
-        let Some((kind, mut size)) = self.value_info(name)? else {
+        let name = wide(name)?;
+        let Some((kind, size)) = self.value_info(&name)? else {
             return Ok(None);
         };
         if kind != REG_SZ && kind != REG_EXPAND_SZ {
             return Ok(None);
         }
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+        Ok(self
+            .read_bytes(&name, flags, size)?
+            .map(|(_, bytes)| decode(&bytes)))
+    }
+
+    /// A value of any type, as stored: its type code and data. `REG_EXPAND_SZ` is not
+    /// expanded. `Ok(None)` when the value is missing. `name` is a raw name from
+    /// [`Key::value_names`].
+    pub fn value_named(
+        &self,
+        name: &[u16],
+    ) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, RegistryError> {
+        let name = terminated(name)?;
+        let Some((_, size)) = self.value_info(&name)? else {
+            return Ok(None);
+        };
+        self.read_bytes(&name, RRF_RT_ANY | RRF_NOEXPAND, size)
+    }
+
+    /// Reads a value's data, starting from `size` bytes and growing if the value grows.
+    /// The type comes from this read, so it always matches the data. `Ok(None)` when
+    /// the value is gone. `name` is NUL-terminated.
+    fn read_bytes(
+        &self,
+        name: &[u16],
+        flags: REG_ROUTINE_FLAGS,
+        mut size: u32,
+    ) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, RegistryError> {
         for _ in 0..MAX_ATTEMPTS {
             if size > MAX_VALUE_BYTES {
                 return Err(RegistryError::TooLarge);
             }
-            // One spare unit for the terminator Windows adds when the data lacks one.
-            let mut buffer = vec![0u16; size.div_ceil(2) as usize + 1];
-            let mut written =
-                u32::try_from(buffer.len() * 2).map_err(|_| RegistryError::TooLarge)?;
+            // Two spare bytes for the terminator Windows adds to a string stored without one.
+            let mut buffer = vec![0u8; size as usize + 2];
+            let mut written = u32::try_from(buffer.len()).map_err(|_| RegistryError::TooLarge)?;
+            let mut kind: REG_VALUE_TYPE = 0;
             // SAFETY: `self.handle` is open (type invariant). `name` is NUL-terminated
-            // and outlives the call. `buffer` is valid for `written` bytes of writes and
-            // `written` is a live u32. The type pointer is null, which the API allows.
+            // and outlives the call. `buffer` is valid for `written` bytes of writes;
+            // `written` and `kind` are live out pointers.
             let status = unsafe {
                 RegGetValueW(
                     self.handle,
                     ptr::null(),
                     name.as_ptr(),
-                    RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
-                    ptr::null_mut(),
+                    flags,
+                    &mut kind,
                     buffer.as_mut_ptr().cast(),
                     &mut written,
                 )
             };
             match status {
-                ERROR_SUCCESS => return Ok(Some(decode(&buffer, written))),
+                ERROR_SUCCESS => return Ok(Some((kind, received(buffer, written)))),
                 // The value grew between calls; `written` now holds the needed size.
                 ERROR_MORE_DATA => size = written,
                 ERROR_FILE_NOT_FOUND => return Ok(None),
@@ -323,42 +344,60 @@ fn wide(text: &str) -> Result<Vec<u16>, RegistryError> {
     Ok(text.encode_utf16().chain(std::iter::once(0)).collect())
 }
 
-/// The string in `buffer` after Windows reported writing `written` bytes. The byte count
-/// is not trusted: an odd count drops the half unit, a count past the buffer is clamped,
-/// and the text ends at the first NUL whether or not one was stored.
-fn decode(buffer: &[u16], written: u32) -> String {
-    let units = (written as usize / 2).min(buffer.len());
-    let text = &buffer[..units];
-    let end = text.iter().position(|&unit| unit == 0).unwrap_or(units);
-    String::from_utf16_lossy(&text[..end])
+/// The bytes of `buffer` that Windows reported writing. The count is not trusted: a
+/// count past the buffer keeps the whole buffer.
+fn received(mut buffer: Vec<u8>, written: u32) -> Vec<u8> {
+    buffer.truncate(written as usize);
+    buffer
+}
+
+/// The string in UTF-16LE `bytes`, for display. An odd trailing byte is dropped, the
+/// text ends at the first NUL whether or not one was stored, and invalid UTF-16 is
+/// replaced.
+fn decode(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let end = units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn units(text: &str) -> Vec<u16> {
-        text.encode_utf16().collect()
+    fn bytes(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
     }
 
     #[test]
-    fn decode_does_not_trust_the_reported_size() {
-        let mut terminated = units("Editor");
-        terminated.push(0);
-        assert_eq!(decode(&terminated, 14), "Editor");
+    fn decode_does_not_trust_termination_or_length() {
+        let mut terminated = bytes("Editor");
+        terminated.extend([0, 0]);
+        assert_eq!(decode(&terminated), "Editor");
         // No terminator stored.
-        assert_eq!(decode(&units("Editor"), 12), "Editor");
+        assert_eq!(decode(&bytes("Editor")), "Editor");
         // Odd byte count: the trailing half unit is dropped.
-        assert_eq!(decode(&units("Editor"), 11), "Edito");
-        // A size past the buffer is clamped.
-        assert_eq!(decode(&units("Editor"), 4096), "Editor");
+        assert_eq!(decode(&bytes("Editor")[..11]), "Edito");
         // Text ends at the first NUL.
-        let mut embedded = units("Edit");
-        embedded.push(0);
-        embedded.extend(units("hidden"));
-        assert_eq!(decode(&embedded, 22), "Edit");
+        let mut embedded = bytes("Edit");
+        embedded.extend([0, 0]);
+        embedded.extend(bytes("hidden"));
+        assert_eq!(decode(&embedded), "Edit");
         // Invalid UTF-16 is replaced, not dropped.
-        assert_eq!(decode(&[0xD800, 0x41], 4), "\u{FFFD}A");
+        assert_eq!(decode(&[0x00, 0xD8, 0x41, 0x00]), "\u{FFFD}A");
+    }
+
+    #[test]
+    fn received_keeps_only_what_was_written() {
+        assert_eq!(received(vec![1, 2, 3, 4], 2), [1, 2]);
+        // A count past the buffer is clamped.
+        assert_eq!(received(vec![1, 2], 4096), [1, 2]);
+        assert_eq!(received(vec![1, 2], 0), [0u8; 0]);
     }
 
     #[test]

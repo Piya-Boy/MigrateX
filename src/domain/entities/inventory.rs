@@ -47,25 +47,45 @@ pub enum ComponentKind {
     PackageManager,
 }
 
-/// The value of an environment component. Its `Debug` output is always masked, so the
-/// value cannot reach logs or error messages through formatting (`SECURITY.md` §15).
+/// The value of an environment component, with what is needed to restore it as it was.
+/// Its `Debug` output is always masked, so the value cannot reach logs or error
+/// messages through formatting (`SECURITY.md` §15).
 #[derive(Clone, PartialEq, Eq)]
-pub struct ComponentValue(String);
+pub enum ComponentValue {
+    /// Text used as written.
+    Text(String),
+    /// Text whose references to other variables (`%USERPROFILE%`) are expanded when it
+    /// is read, such as a Windows `REG_EXPAND_SZ`. It must be restored as expandable,
+    /// or the references stop working.
+    Expandable(String),
+    /// Data that is not text, or text that would not read back unchanged, kept as the
+    /// platform returned it. `native_type` is the source platform's own type code:
+    /// restoring on another platform must refuse it, never reinterpret it.
+    Raw { native_type: u32, bytes: Vec<u8> },
+}
 
 impl ComponentValue {
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The raw value, for migration code that must apply it.
-    pub fn expose(&self) -> &str {
-        &self.0
+    /// The text, for showing and applying it. `None` for data that is not text.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) | Self::Expandable(text) => Some(text),
+            Self::Raw { .. } => None,
+        }
     }
 }
 
 impl fmt::Debug for ComponentValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ComponentValue(<masked>)")
+        match self {
+            Self::Text(_) => f.write_str("ComponentValue::Text(<masked>)"),
+            Self::Expandable(_) => f.write_str("ComponentValue::Expandable(<masked>)"),
+            Self::Raw { native_type, .. } => {
+                write!(
+                    f,
+                    "ComponentValue::Raw {{ native_type: {native_type}, <masked> }}"
+                )
+            }
+        }
     }
 }
 
@@ -89,7 +109,7 @@ impl EnvironmentComponent {
         if self.sensitive {
             return None;
         }
-        self.value.as_ref().map(ComponentValue::expose)
+        self.value.as_ref().and_then(ComponentValue::text)
     }
 }
 
@@ -190,12 +210,12 @@ mod tests {
         assert_eq!(Freshness::Unverified.check_use(true), Ok(()));
     }
 
-    fn variable(value: &str, sensitive: bool) -> EnvironmentComponent {
+    fn variable(value: ComponentValue, sensitive: bool) -> EnvironmentComponent {
         EnvironmentComponent {
             kind: ComponentKind::EnvironmentVariable,
             name: "FIXTURE_TOKEN".to_owned(),
             version: None,
-            value: Some(ComponentValue::new(value)),
+            value: Some(value),
             sensitive,
             freshness: Freshness::Current,
         }
@@ -204,26 +224,63 @@ mod tests {
     #[test]
     fn value_never_appears_in_debug_output() {
         let secret = "fixture-secret-value";
-        for sensitive in [true, false] {
-            let text = format!("{:?}", variable(secret, sensitive));
-            assert!(!text.contains(secret), "{text}");
-            assert!(text.contains("<masked>"), "{text}");
+        let values = [
+            ComponentValue::Text(secret.to_owned()),
+            ComponentValue::Expandable(secret.to_owned()),
+            ComponentValue::Raw {
+                native_type: 3,
+                bytes: secret.as_bytes().to_vec(),
+            },
+        ];
+        for value in values {
+            for sensitive in [true, false] {
+                let text = format!("{:?}", variable(value.clone(), sensitive));
+                assert!(!text.contains(secret), "{text}");
+                // The bytes as derived `Debug` would print them: `[102, 105, ...`.
+                assert!(!text.contains("102, 105"), "{text}");
+                assert!(text.contains("<masked>"), "{text}");
+            }
         }
+        assert_eq!(
+            format!(
+                "{:?}",
+                ComponentValue::Raw {
+                    native_type: 3,
+                    bytes: vec![1]
+                }
+            ),
+            "ComponentValue::Raw { native_type: 3, <masked> }"
+        );
     }
 
     #[test]
     fn sensitive_value_is_not_displayed() {
+        let tools = || ComponentValue::Text(r"C:\Tools".to_owned());
+        assert_eq!(variable(tools(), false).display_value(), Some(r"C:\Tools"));
+        let secret = || ComponentValue::Text("fixture-secret-value".to_owned());
+        assert_eq!(variable(secret(), true).display_value(), None);
         assert_eq!(
-            variable(r"C:\Tools", false).display_value(),
-            Some(r"C:\Tools")
-        );
-        assert_eq!(variable("fixture-secret-value", true).display_value(), None);
-        assert_eq!(
-            variable("fixture-secret-value", true)
+            variable(secret(), true)
                 .value
                 .as_ref()
-                .map(ComponentValue::expose),
+                .and_then(ComponentValue::text),
             Some("fixture-secret-value")
         );
+    }
+
+    #[test]
+    fn only_text_values_have_text() {
+        let path = ComponentValue::Expandable(r"%USERPROFILE%\bin".to_owned());
+        assert_eq!(path.text(), Some(r"%USERPROFILE%\bin"));
+        assert_eq!(
+            variable(path, false).display_value(),
+            Some(r"%USERPROFILE%\bin")
+        );
+        let raw = ComponentValue::Raw {
+            native_type: 4,
+            bytes: vec![1, 0, 0, 0],
+        };
+        assert_eq!(raw.text(), None);
+        assert_eq!(variable(raw, false).display_value(), None);
     }
 }
