@@ -352,7 +352,7 @@ mod tests {
             kind: ComponentKind::EnvironmentVariable,
             name: name.to_owned(),
             version: None,
-            value: Some(ComponentValue::new("v")),
+            value: Some(ComponentValue::Text("v".to_owned())),
             sensitive: false,
             freshness: Freshness::Current,
         }
