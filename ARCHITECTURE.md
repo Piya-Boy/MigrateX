@@ -119,6 +119,8 @@ pub trait PlatformAdapter: Send + Sync {
 
 This interface is illustrative. Refine signatures based on domain models, async requirements, and actual platform capabilities.
 
+Implemented refinement (`src/platform/abstraction/mod.rs`): each operation returns its findings plus the entries it could not read, and `area_fingerprint` reads an area's state without scanning it, so a rescan can skip an unchanged area (`SPEC.md` §6). A fingerprint must change whenever the area's findings could change; an adapter that cannot guarantee that returns none, and the area is always rescanned.
+
 Proposed layout:
 
 ```text
