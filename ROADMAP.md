@@ -85,6 +85,7 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Windows adapter: environment components | Pending | Read persisted variables from `HKEY_CURRENT_USER\Environment` and the system environment key, not the process environment. |
 | Windows adapter: system diagnostics | Pending | Fill `DeviceCapabilities`. |
 | Windows adapter: `PlatformAdapter` implementation | Pending | Once all three operations exist. |
+| Per-entry scan problems | Pending | Today one malformed or oversized uninstall value fails the whole application scan (fail-closed, since the trait cannot return partial results). Any process the user runs can write `HKEY_CURRENT_USER` uninstall entries. Replace with per-entry problems and `Unverified` findings in item 5. |
 
 ## Future Releases
 

@@ -170,11 +170,12 @@ impl Key {
         Err(RegistryError::Win32(ERROR_MORE_DATA))
     }
 
-    /// A `REG_DWORD` value. `Ok(None)` when the value is missing or of another type.
+    /// A `REG_DWORD` value. `Ok(None)` when the value is missing, of another type, or
+    /// not 4 bytes long (the registry does not enforce the length of a `REG_DWORD`).
     pub fn dword(&self, name: &str) -> Result<Option<u32>, RegistryError> {
         let name = wide(name)?;
         match self.value_info(&name)? {
-            Some((REG_DWORD, _)) => {}
+            Some((REG_DWORD, size)) if size as usize == size_of::<u32>() => {}
             _ => return Ok(None),
         }
         let mut value: u32 = 0;
