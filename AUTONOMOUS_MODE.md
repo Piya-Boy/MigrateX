@@ -103,3 +103,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 3 Platform: Windows environment review fixes | Completed slice | merge of feature/windows-environment. The RegEnumValueW unsafe block in 762f515 was reviewed (advisor) before merge (SECURITY.md 17). Added connection-string detection; deferred value-type preservation to item 5.
 2026-12-08 | 3 Platform: Windows memory and disks | Completed slice | merge of feature/windows-diagnostics
 2026-12-08 | 3 Platform: Windows diagnostics review fixes | Completed slice | merge of feature/windows-diagnostics. The four system.rs unsafe blocks in d1a725b were reviewed (advisor) before merge (SECURITY.md 17); an unsourced null-pointer claim was removed by passing a live pointer.
+2026-12-08 | 3 Platform: WindowsAdapter implements PlatformAdapter; item 3 Completed (open diagnostics fields and scan follow-ups moved to item 5) | Completed | merge of feature/windows-adapter
