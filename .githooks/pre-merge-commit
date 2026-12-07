@@ -1,0 +1,3 @@
+#!/bin/sh
+# Merge commits get the same gate as normal commits.
+exec "$(git rev-parse --show-toplevel)/.githooks/pre-commit"

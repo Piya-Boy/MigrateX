@@ -1,0 +1,32 @@
+#!/bin/sh
+# MigrateX pre-commit gate: the five required checks from CLAUDE.md must pass.
+# Enable once per clone: git config core.hooksPath .githooks
+# Never bypass with --no-verify.
+
+set -u
+
+# Checks run on the working tree, so it must equal what is being committed.
+dirty=$(git status --porcelain | grep -v '^[MADRC] ' || true)
+if [ -n "$dirty" ]; then
+    echo "pre-commit: working tree has unstaged or untracked changes." >&2
+    echo "Stage or stash them so the checks test exactly what is committed:" >&2
+    echo "$dirty" >&2
+    exit 1
+fi
+
+run() {
+    echo "pre-commit: $*"
+    if ! "$@"; then
+        echo "pre-commit: FAILED: $*" >&2
+        echo "Fix the problem and commit again. Do not use --no-verify." >&2
+        exit 1
+    fi
+}
+
+run cargo build --quiet
+run cargo test --quiet
+run cargo fmt --check
+run cargo clippy --quiet --all-targets -- -D warnings
+run cargo deny --log-level error check
+
+echo "pre-commit: all five checks passed."

@@ -69,6 +69,8 @@ cargo deny check
 
 `cargo deny` needs `cargo install --locked cargo-deny@0.22.3`.
 
+The pre-commit hook (`.githooks/`) runs all five on every commit and merge commit, and refuses a commit while the working tree has unstaged or untracked changes. Enable it once per clone with `git config core.hooksPath .githooks`. Never bypass it with `--no-verify`.
+
 ## Dependency Rules
 
 - Only crates in `dependency-allowlist.txt`, pinned exactly (`"=1.2.3"`), from crates.io. `tests/dependencies.rs` and `deny.toml` enforce this.

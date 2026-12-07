@@ -50,6 +50,7 @@ Decide everything else yourself. Record significant decisions as ADRs in `docs/a
 - Mark an item `Completed` without passing verification.
 - Merge unverified work into `main`.
 - Force push, rewrite history, or delete files you did not create.
+- Bypass the pre-commit hook (`--no-verify`) or change `core.hooksPath`. If the hook fails, fix the cause.
 - Commit secrets, build output, or temporary files.
 
 ## Stop
