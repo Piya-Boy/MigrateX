@@ -274,10 +274,24 @@ mod tests {
             .filter(|item| item.methods().contains(&MigrationMethod::FileBased))
             .count();
         assert_eq!(apps_offered_copy, 0);
+        // Every sensitive finding is offered without a recommendation.
+        let sensitive: Vec<_> = candidates(&snapshot)
+            .items
+            .into_iter()
+            .filter(|c| c.sensitive)
+            .map(|c| c.id)
+            .collect();
+        let recommended_secrets = offered
+            .iter()
+            .filter(|item| sensitive.contains(item.id()) && item.recommended().is_some())
+            .count();
+        assert_eq!(recommended_secrets, 0);
         eprintln!(
-            "{} offered items, {} applications offered file copying",
+            "{} offered items, {} applications offered file copying, {} sensitive, {} of them recommended",
             offered.len(),
-            apps_offered_copy
+            apps_offered_copy,
+            sensitive.len(),
+            recommended_secrets
         );
     }
 

@@ -4,7 +4,8 @@
 //!
 //! The registry never chooses a method; the user does. It never offers copying files
 //! for an application it does not know (`SPEC.md` §7, `DESIGN.md` §7.2): such an
-//! application gets a guided manual install (ADR 0004). Compatibility with a
+//! application gets a guided manual install (ADR 0004). A variable whose value may hold
+//! a secret is offered for export but never recommended (`SECURITY.md` §7.2). Compatibility with a
 //! destination is not checked here; that needs the destination's capabilities, which
 //! wait on pairing (Q-003).
 
@@ -22,6 +23,12 @@ const UNRECOGNIZED_COMPONENT: &str = "MigrateX has no strategy for this componen
     Install it on the destination yourself; it is not migrated.";
 
 const VARIABLE: &str = "Exported from the source and set as a user variable on the destination.";
+
+/// Shown for a variable whose value may hold a secret (`SECURITY.md` §7.2: identify
+/// sensitive items, export them only with explicit authorization). Never includes the
+/// value.
+const SENSITIVE_VARIABLE: &str = "Its value may hold a secret. It is exported only if \
+    you choose this method; otherwise skip it.";
 
 const PATH_VARIABLE: &str = "Exported from the source. On the destination its entries \
     are merged with the existing PATH, never replacing it.";
@@ -51,17 +58,20 @@ fn component_item(component: &EnvironmentComponent) -> Result<MigrationItem, Mig
     match component.kind {
         ComponentKind::EnvironmentVariable => {
             let export = MigrationMethod::ConfigurationExportImport;
-            let note = if component.name.eq_ignore_ascii_case("path") {
-                PATH_VARIABLE
+            // A secret is never recommended for export: the user must pick it.
+            let (recommended, note) = if component.sensitive {
+                (None, SENSITIVE_VARIABLE)
+            } else if component.name.eq_ignore_ascii_case("path") {
+                (Some(export), PATH_VARIABLE)
             } else {
-                VARIABLE
+                (Some(export), VARIABLE)
             };
             MigrationItem::new(
                 id.as_str(),
                 name,
                 SupportLevel::Full,
                 vec![export],
-                Some(export),
+                recommended,
                 note,
             )
         }
@@ -118,6 +128,10 @@ mod tests {
                     component(ComponentKind::EnvironmentVariable, "Path"),
                     component(ComponentKind::EnvironmentVariable, "EDITOR"),
                     component(ComponentKind::Runtime, "node"),
+                    EnvironmentComponent {
+                        sensitive: true,
+                        ..component(ComponentKind::EnvironmentVariable, "API_TOKEN")
+                    },
                 ])),
                 capabilities: AreaScan::Unsupported,
                 fingerprints: Vec::new(),
@@ -174,5 +188,19 @@ mod tests {
         assert_eq!(runtime.support(), SupportLevel::Partial);
         assert_eq!(runtime.methods(), [MigrationMethod::Manual]);
         assert_eq!(runtime.note(), UNRECOGNIZED_COMPONENT);
+    }
+
+    #[test]
+    fn secrets_are_offered_but_never_recommended() {
+        let items = offered_items(&snapshot()).expect("valid");
+        let token = &items[5];
+        assert_eq!(token.name(), "API_TOKEN");
+        assert_eq!(
+            token.methods(),
+            [MigrationMethod::ConfigurationExportImport]
+        );
+        assert_eq!(token.recommended(), None);
+        assert_eq!(token.note(), SENSITIVE_VARIABLE);
+        assert_eq!(token.choice(), None);
     }
 }
