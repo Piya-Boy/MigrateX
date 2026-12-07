@@ -26,7 +26,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | # | Item | Status |
 |---|---|---|
 | 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
-| 2 | Project foundation and domain models | Pending |
+| 2 | Project foundation and domain models | In Progress |
 | 3 | Platform abstraction and Windows adapter | Pending |
 | 4 | Device management | Pending |
 | 5 | Diagnostics and scanning | Pending |
@@ -56,6 +56,13 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | `Main.dc.html` shell | Blocked | Q-002: style values. |
 | `Dashboard.dc.html` | Blocked | Q-002: style values. |
 | Remaining pages as placeholders | Blocked | Q-002: style values. |
+
+### Item 2 progress
+
+| Slice | Status | Notes |
+|---|---|---|
+| Job lifecycle and completion states | Completed | 2026-12-08. `JobState` with explicit transitions (ADR 0002) and `CompletionState` (`SPEC.md` §18) in `src/domain/value_objects/`. |
+| Remaining domain models (`ARCHITECTURE.md` §3.3) | Pending | |
 
 ## Future Releases
 

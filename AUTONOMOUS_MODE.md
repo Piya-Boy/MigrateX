@@ -82,3 +82,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 1 UI shell: fonts and Thai shaping check | Completed slice | merge of feature/ui-fonts
 2026-12-08 | 1 UI shell: Lucide icons | Completed slice | merge of feature/ui-icons
 2026-12-08 | 1 UI shell: recover mockup stylesheet | Blocked on Q-002 | merge of docs/mockup-stylesheet
+2026-12-08 | 2 Domain: job lifecycle and completion states | Completed slice | merge of feature/domain-job-state
