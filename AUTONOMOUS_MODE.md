@@ -133,3 +133,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 10 Security: package encryption, review fix | Completed slice | stash resume steps apply only src/; keys never stored, only the salt; settings from the format version, not the file; SECURITY.md 20 answers in the commit.
 2026-12-08 | 10 Security: audit log | Completed slice | merge of feature/audit-log
 2026-12-08 | 10 Security: audit log, review fix | Completed slice | a failed write closes the log; inserted-entry test; caller hand-off for append mode and ChainEnd.
+2026-12-08 | 10 Security: sensitive data authorization | Completed slice | merge of feature/secret-consent
+2026-12-08 | 10 Security: review fix; item 10 Completed (plugin permissions Deferred to item 15, device credentials Deferred to item 4) | Completed | item 9 resume steps account for include_secrets; consent set before MigrationJob::new.

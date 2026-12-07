@@ -76,6 +76,7 @@ pub fn plan_migration(
         items,
         dependencies: Vec::new(),
         conflicts: Vec::new(),
+        include_secrets: false,
     })
 }
 
@@ -189,6 +190,8 @@ mod tests {
         let plan = plan_migration(source(), destination(), &offered(), &unchosen).expect("ok");
         // The recommended method is not applied.
         assert_eq!(plan.items[0].choice(), None);
+        // Nor is the choice to include secrets made for the user.
+        assert!(!plan.include_secrets);
     }
 
     #[test]

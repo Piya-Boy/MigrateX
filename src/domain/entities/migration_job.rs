@@ -199,6 +199,7 @@ mod tests {
             items,
             dependencies: vec![],
             conflicts: vec![],
+            include_secrets: false,
         }
     }
 
