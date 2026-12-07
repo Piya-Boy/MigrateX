@@ -9,11 +9,16 @@ Cross-platform application and computing-environment migration platform. Migrate
 
 ## Status
 
-Documentation phase. No source code yet. See `ROADMAP.md` for progress.
+Early implementation. Project skeleton only. See `ROADMAP.md` for progress.
 
 ## Getting Started
 
-Not available yet. Build instructions will be added when the Cargo project is created.
+Requires Rust 1.95 or newer (MSVC toolchain on Windows).
+
+```sh
+cargo run          # start the app
+cargo test         # run tests
+```
 
 ## Documentation
 

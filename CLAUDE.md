@@ -8,7 +8,7 @@ MigrateX is a cross-platform application and computing-environment migration pla
 
 ## Project Status
 
-- Documentation phase. SPEC, PRD, ARCHITECTURE approved. No `Cargo.toml` or source code exists yet.
+- Implementation phase. SPEC, PRD, ARCHITECTURE approved. Cargo project and layer skeleton exist; `tests/architecture.rs` enforces layer boundaries.
 - Git repository initialized. Work lands on `main` through merged branches.
 - Current progress and next tasks: `ROADMAP.md`.
 
@@ -57,7 +57,7 @@ Research must be completed before making major technical decisions or implementi
 
 ## Commands
 
-Use these once `Cargo.toml` exists. Run all four before reporting a task as done:
+Run all four before reporting a task as done:
 
 ```sh
 cargo build
