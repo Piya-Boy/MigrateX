@@ -144,3 +144,42 @@ impl From<JobTransitionError> for JobError {
         Self::Transition(e)
     }
 }
+
+/// Why a path cannot be used inside a migration package (`SECURITY.md` §8.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryPathError {
+    Empty,
+    Absolute,
+    /// `a//b` or a trailing `/`.
+    EmptyComponent,
+    /// `.` or `..`.
+    DotComponent,
+    Backslash,
+    /// A drive letter or an alternate data stream.
+    Colon,
+    ControlCharacter,
+    TrailingDotOrSpace,
+    /// One of `< > " | ? *`.
+    ReservedCharacter,
+    /// A Windows device name such as `CON` or `COM1`.
+    ReservedName,
+}
+
+impl fmt::Display for EntryPathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "package path is empty",
+            Self::Absolute => "package path is absolute",
+            Self::EmptyComponent => "package path has an empty component",
+            Self::DotComponent => "package path has a . or .. component",
+            Self::Backslash => "package path contains a backslash",
+            Self::Colon => "package path contains a colon",
+            Self::ControlCharacter => "package path contains a control character",
+            Self::TrailingDotOrSpace => "package path component ends with a dot or space",
+            Self::ReservedCharacter => "package path contains a reserved character",
+            Self::ReservedName => "package path uses a reserved device name",
+        })
+    }
+}
+
+impl std::error::Error for EntryPathError {}
