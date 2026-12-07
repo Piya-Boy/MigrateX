@@ -13,4 +13,5 @@ pub mod migration_report;
 pub mod package;
 pub mod package_manifest;
 pub mod plugin;
+pub mod scan_snapshot;
 pub mod transfer_session;

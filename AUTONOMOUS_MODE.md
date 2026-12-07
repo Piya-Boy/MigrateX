@@ -106,3 +106,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 3 Platform: WindowsAdapter implements PlatformAdapter; item 3 Completed (open diagnostics fields and scan follow-ups moved to item 5) | Completed | merge of feature/windows-adapter
 2026-12-08 | 4 Devices: raised Q-003 (pairing, discovery, persistence); in-memory device registry | Completed slice | merge of feature/device-registry
 2026-12-08 | 4 Devices: reject non-device IPv4 addresses; Q-003 crypto-provider details; item 4 Blocked on Q-003 | Completed slice | merge of feature/device-registry
+2026-12-08 | 5 Scanning: scan snapshot | Completed slice | merge of feature/scan-snapshot
