@@ -125,6 +125,7 @@ mod tests {
 
     fn app(name: &str) -> ApplicationInfo {
         ApplicationInfo {
+            key: name.to_owned(),
             name: name.to_owned(),
             version: None,
             publisher: None,

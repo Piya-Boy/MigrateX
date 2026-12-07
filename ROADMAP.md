@@ -30,7 +30,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | Blocked |
 | 5 | Diagnostics and scanning | Completed |
-| 6 | Migration planning | Pending |
+| 6 | Migration planning | In Progress |
 | 7 | Migration strategy registry | Pending |
 | 8 | Dependency management | Pending |
 | 9 | Package management | Pending |
@@ -110,6 +110,17 @@ Completed 2026-12-08, except two Deferred slices: OS build and disk kind (reason
 | Per-entry scan problems | Completed | 2026-12-08. Adapter operations return `Findings` (what was read plus unreadable entries); only failing to open or list a whole area is an error. Windows reports unreadable uninstall entries, user variables, and fixed-drive sizes (a locked drive is no longer left out silently). `AreaScan` (Scanned, Failed, Unsupported) replaces `AreaResult`; the snapshot records entry problems and unsupported areas, which are empty and need no rescan. `scan_device` use case (`src/application/use_cases/scan_device.rs`) scans each area on its own and maps `PlatformError::Unsupported` and `supports() == false` to Unsupported (`ARCHITECTURE.md` §4). After a scan with unreadable entries, previous findings missing from the new list are kept as Unverified (applications by name, variables by case-insensitive name); without unreadable entries, missing means removed. For the Scanner and Diagnostics UI (item 16): `AreaScan` may need an elevation variant, since `ElevationRequired` currently becomes a failure message. |
 | Environment value types | Completed | 2026-12-08. `ComponentValue` keeps how a value is stored: `Text` (`REG_SZ`), `Expandable` (`REG_EXPAND_SZ`, so `%USERPROFILE%\bin` is restored expandable), or `Raw` (any other type, and any string that would not read back unchanged, such as invalid UTF-16 or text after an embedded NUL; kept as `RegGetValueW` returned it, with its native type code, which restore on another platform must refuse). Raw values are treated as sensitive, since they cannot be checked for secrets. `Key::value_named` reads any type in one call that returns the type with the data; `Key::string` shares the same byte reader. Host: 15 variables, 10 text and 5 expandable, matching `GetValueKind`; no raw values on this host, so the raw path is covered by fixtures only. |
 
+### Item 6 progress
+
+Item 6 owns candidate listing, selection, the freshness gate, and plan validation. Support levels, methods, recommendations, and notes per item come from the strategy registry (item 7) as data; planning never picks a default method.
+
+| Slice | Status | Notes |
+|---|---|---|
+| Application key | Completed | 2026-12-08. Names are not unique: this host has 174 uninstall entries with 172 distinct names, and 173 distinct name, version, and publisher combinations (PowerShell). `ApplicationInfo::key` is the root label (`HKLM64`, `HKLM32`, `HKCU`) and the uninstall subkey name, unique by construction; a subkey name that is not valid UTF-16 is reported as unreadable. Partial-scan carry-over matches applications by key, and duplicate removal ignores the key so one key read through both views is still merged. Host: 174 distinct keys. |
+| Candidates from a snapshot | Pending | One candidate per application (by key) and per variable (case-insensitive name), with freshness and `sensitive`; areas that were unsupported or failed are listed, never shown as empty. |
+| Freshness gate in plan validation | Pending | Map plan items back to snapshot findings; Stale blocks, Unverified needs per-item approval tied to the snapshot; items missing from the snapshot and snapshots of another device block. |
+| Planning use case | Pending | Selection, caller-supplied items (fixtures until item 7), method choices, and the plan with every blocker in one call. |
+
 ## Future Releases
 
 From `PRD.md` §12. Not scheduled.
@@ -126,4 +137,4 @@ From `PRD.md` §12. Not scheduled.
 ## Blockers
 
 - Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
-- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues.
+- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed.
