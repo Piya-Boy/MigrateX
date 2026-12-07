@@ -8,6 +8,7 @@ mod system;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
+use crate::domain::entities::scan_snapshot::Findings;
 use crate::platform::abstraction::{PlatformAdapter, PlatformCapability, PlatformError};
 
 use registry::RegistryError;
@@ -28,34 +29,45 @@ impl PlatformAdapter for WindowsAdapter {
         }
     }
 
-    fn discover_applications(&self) -> Result<Vec<ApplicationInfo>, PlatformError> {
+    fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
         applications::installed_applications()
     }
 
-    fn inspect_environment(&self) -> Result<Vec<EnvironmentComponent>, PlatformError> {
+    fn inspect_environment(&self) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError> {
         environment::user_environment()
     }
 
-    fn collect_system_diagnostics(&self) -> Result<DeviceCapabilities, PlatformError> {
+    fn collect_system_diagnostics(&self) -> Result<Findings<DeviceCapabilities>, PlatformError> {
         diagnostics::system_diagnostics()
     }
 }
 
-/// The message carries only the error code: no key names or values (`SECURITY.md` §15).
+/// `ERROR_ACCESS_DENIED` (winerror.h).
+const ACCESS_DENIED: u32 = 5;
+
+/// An operation-level failure. The message carries only the error code: no key names
+/// or values (`SECURITY.md` §15).
 fn platform_error(capability: PlatformCapability, error: RegistryError) -> PlatformError {
-    /// `ERROR_ACCESS_DENIED` (winerror.h).
-    const ACCESS_DENIED: u32 = 5;
-    let message = match error {
-        RegistryError::Win32(ACCESS_DENIED) => {
-            return PlatformError::ElevationRequired(capability);
-        }
+    if error == RegistryError::Win32(ACCESS_DENIED) {
+        return PlatformError::ElevationRequired(capability);
+    }
+    PlatformError::Failed {
+        capability,
+        message: describe(error),
+    }
+}
+
+/// An entry-level problem: `what` could not be read, and why, without names or values.
+fn entry_problem(what: &str, error: RegistryError) -> String {
+    format!("{what} could not be read: {}", describe(error))
+}
+
+fn describe(error: RegistryError) -> String {
+    match error {
+        RegistryError::Win32(ACCESS_DENIED) => "access denied".to_owned(),
         RegistryError::Win32(code) => format!("registry read failed with Windows error {code}"),
         RegistryError::TooLarge => "a registry name or value is too large".to_owned(),
         RegistryError::InvalidName => "a registry name cannot be read as written".to_owned(),
-    };
-    PlatformError::Failed {
-        capability,
-        message,
     }
 }
 
@@ -87,6 +99,14 @@ mod tests {
         assert_eq!(
             platform_error(c, RegistryError::Win32(1015)).to_string(),
             "InspectEnvironment failed: registry read failed with Windows error 1015"
+        );
+        assert_eq!(
+            entry_problem("an uninstall entry", RegistryError::Win32(5)),
+            "an uninstall entry could not be read: access denied"
+        );
+        assert_eq!(
+            entry_problem("a user variable", RegistryError::TooLarge),
+            "a user variable could not be read: a registry name or value is too large"
         );
     }
 }

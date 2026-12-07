@@ -5,6 +5,7 @@
 //! The disk kind stays `Unknown`.
 
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
+use crate::domain::entities::scan_snapshot::Findings;
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
 use super::system;
@@ -29,23 +30,27 @@ pub fn to_disk(letter: char, capacity_bytes: u64, free_bytes: u64) -> Disk {
     }
 }
 
-/// Collects what this slice detects. Fixed drives whose size cannot be read, such as
-/// locked BitLocker volumes, are left out: they cannot hold migrated data now.
+/// Collects what this slice detects. A fixed drive whose size cannot be read, such as a
+/// locked BitLocker volume, is left out of the disks and reported as unreadable.
 /// Network, removable, and optical drives are not queried, so a slow share cannot
 /// stall diagnostics.
-pub fn system_diagnostics() -> Result<DeviceCapabilities, PlatformError> {
+pub fn system_diagnostics() -> Result<Findings<DeviceCapabilities>, PlatformError> {
     let mask = system::logical_drive_mask().ok_or_else(|| PlatformError::Failed {
         capability: PlatformCapability::CollectDiagnostics,
         message: "Windows reported no logical drives".to_owned(),
     })?;
-    let disks = drive_letters(mask)
-        .into_iter()
-        .filter(|&letter| system::is_fixed(letter))
-        .filter_map(|letter| {
-            system::space(letter).map(|(capacity, free)| to_disk(letter, capacity, free))
-        })
-        .collect();
-    Ok(DeviceCapabilities {
+    let mut disks = Vec::new();
+    let mut unreadable = Vec::new();
+    for letter in drive_letters(mask) {
+        if !system::is_fixed(letter) {
+            continue;
+        }
+        match system::space(letter) {
+            Some((capacity, free)) => disks.push(to_disk(letter, capacity, free)),
+            None => unreadable.push(format!("the size of drive {letter}: could not be read")),
+        }
+    }
+    let capabilities = DeviceCapabilities {
         os: "Windows".to_owned(),
         os_build: None,
         cpu: None,
@@ -53,6 +58,10 @@ pub fn system_diagnostics() -> Result<DeviceCapabilities, PlatformError> {
         gpu: None,
         disks,
         agent_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+    };
+    Ok(Findings {
+        found: capabilities,
+        unreadable,
     })
 }
 
@@ -89,7 +98,9 @@ mod tests {
     #[test]
     #[ignore = "queries the host system"]
     fn host_diagnostics_reports_memory_and_disks() {
-        let caps = system_diagnostics().expect("diagnostics");
+        let findings = system_diagnostics().expect("diagnostics");
+        eprintln!("{} unreadable drives", findings.unreadable.len());
+        let caps = findings.found;
         assert!(caps.memory_bytes.is_some_and(|m| m > 0));
         assert!(!caps.disks.is_empty());
         assert!(caps.disks.iter().all(|d| d.used_bytes <= d.capacity_bytes));
