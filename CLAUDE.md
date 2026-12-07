@@ -32,6 +32,7 @@ Read only the documents relevant to the current task. Search for the section bef
 | `TOKEN_EFFICIENCY.md` | Context and tool-use efficiency |
 | `AUTONOMOUS_MODE.md` | Autonomous loop mode: iteration steps, pre-approved decisions, escalation triggers |
 | `QUESTIONS.md` | Open questions raised by the autonomous loop |
+| `prompt.md` | Entry prompt for the autonomous loop |
 | `DOCUMENTATION_GUIDELINES.md` | When and how to write or update docs |
 | `RESEARCH.md` | Research and version-verification policy, research report format §10 |
 
