@@ -1,6 +1,6 @@
 # UI Port Prompt: HTML Mockups to Rust + egui
 
-Use this prompt for roadmap item 2 (UI shell) and for every later UI screen. Start with: `Read design/UI_PORT_PROMPT.md and follow it for <Screen>.dc.html.`
+Use this prompt for roadmap item 1 (UI shell) and for every later UI screen. Start with: `Read design/UI_PORT_PROMPT.md and follow it for <Screen>.dc.html.`
 
 ## Goal
 
