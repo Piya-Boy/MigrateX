@@ -7,10 +7,11 @@
 //! WOW64").
 
 use crate::domain::entities::inventory::{ApplicationInfo, Freshness};
+use crate::domain::entities::scan_snapshot::Findings;
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
-use super::platform_error;
 use super::registry::{Hive, Key, RegistryError, View};
+use super::{entry_problem, platform_error};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
@@ -50,9 +51,10 @@ pub fn without_exact_duplicates(applications: Vec<ApplicationInfo>) -> Vec<Appli
     unique
 }
 
-/// Reads every uninstall entry. Any read failure fails the whole scan, so a partial
-/// list is never reported as complete.
-pub fn installed_applications() -> Result<Vec<ApplicationInfo>, PlatformError> {
+/// Reads every uninstall entry. Failing to open or list an uninstall key fails the
+/// whole scan. An entry that cannot be read is reported as unreadable, so the list is
+/// never shown as complete when it is not.
+pub fn installed_applications() -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
     let sources = [
         (Hive::LocalMachine, View::Bits64),
         (Hive::LocalMachine, View::Bits32),
@@ -60,20 +62,28 @@ pub fn installed_applications() -> Result<Vec<ApplicationInfo>, PlatformError> {
     ];
     let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
     let mut applications = Vec::new();
+    let mut unreadable = Vec::new();
     for (hive, view) in sources {
         let Some(root) = Key::open(hive, UNINSTALL, view).map_err(error)? else {
             continue;
         };
         for name in root.subkey_names().map_err(error)? {
-            // A key removed since it was listed is no longer installed.
-            let Some(key) = root.open_subkey(&name).map_err(error)? else {
-                continue;
+            let entry = match root.open_subkey(&name) {
+                Ok(Some(key)) => read_entry(&key),
+                // A key removed since it was listed is no longer installed.
+                Ok(None) => continue,
+                Err(e) => Err(e),
             };
-            let entry = read_entry(&key).map_err(error)?;
-            applications.extend(to_application(entry));
+            match entry {
+                Ok(entry) => applications.extend(to_application(entry)),
+                Err(e) => unreadable.push(entry_problem("an uninstall entry", e)),
+            }
         }
     }
-    Ok(without_exact_duplicates(applications))
+    Ok(Findings {
+        found: without_exact_duplicates(applications),
+        unreadable,
+    })
 }
 
 fn read_entry(key: &Key) -> Result<UninstallEntry, RegistryError> {
@@ -158,13 +168,15 @@ mod tests {
     #[test]
     #[ignore = "reads the host registry"]
     fn host_registry_lists_applications() {
-        let apps = installed_applications().expect("read uninstall keys");
+        let findings = installed_applications().expect("read uninstall keys");
+        let apps = findings.found;
         assert!(!apps.is_empty());
         assert!(apps.iter().all(|app| !app.name.trim().is_empty()));
         assert_eq!(without_exact_duplicates(apps.clone()).len(), apps.len());
         eprintln!(
-            "{} applications, {} with a version, {} with a size",
+            "{} applications, {} unreadable, {} with a version, {} with a size",
             apps.len(),
+            findings.unreadable.len(),
             apps.iter().filter(|app| app.version.is_some()).count(),
             apps.iter().filter(|app| app.size_bytes.is_some()).count()
         );

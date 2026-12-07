@@ -5,6 +5,10 @@
 //! `Unverified`, and the failure is recorded: prior results survive a partial failure,
 //! and the user must approve before unverified findings are used. Findings in an area
 //! where a device change was detected are marked `Stale` and must be rescanned.
+//!
+//! A scan that reads an area but cannot read some of its entries reports them, so
+//! an incomplete area is never shown as complete. An area the platform cannot scan at
+//! all is unsupported, which is not a failure and needs no rescan.
 
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
@@ -17,22 +21,55 @@ pub enum ScanArea {
     SystemCapabilities,
 }
 
-/// The outcome of scanning one area. The failure message is shown to the user, so the
-/// scanner must keep secrets out of it (`SECURITY.md` §15).
-pub type AreaResult<T> = Result<T, String>;
+/// What a scan of one area read, and the entries it could not read. Messages are
+/// shown to the user, so the scanner keeps secrets out of them (`SECURITY.md` §15).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Findings<T> {
+    pub found: T,
+    pub unreadable: Vec<String>,
+}
+
+impl<T> Findings<T> {
+    /// Findings with no unreadable entries.
+    pub fn complete(found: T) -> Self {
+        Self {
+            found,
+            unreadable: Vec::new(),
+        }
+    }
+}
+
+/// The outcome of scanning one area.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AreaScan<T> {
+    Scanned(Findings<T>),
+    /// The area could not be read. The message is shown to the user.
+    Failed(String),
+    /// The platform cannot scan this area (`ARCHITECTURE.md` §4).
+    Unsupported,
+}
 
 /// One scan of every area.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanResults {
-    pub applications: AreaResult<Vec<ApplicationInfo>>,
-    pub environment: AreaResult<Vec<EnvironmentComponent>>,
-    pub capabilities: AreaResult<DeviceCapabilities>,
+    pub applications: AreaScan<Vec<ApplicationInfo>>,
+    pub environment: AreaScan<Vec<EnvironmentComponent>>,
+    pub capabilities: AreaScan<DeviceCapabilities>,
 }
 
-/// An area whose last scan failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProblemScope {
+    /// The whole area failed; its findings are from an earlier scan.
+    Area,
+    /// One entry could not be read; it is missing from the findings.
+    Entry,
+}
+
+/// Something the last scan could not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanProblem {
     pub area: ScanArea,
+    pub scope: ProblemScope,
     pub message: String,
 }
 
@@ -43,6 +80,7 @@ pub struct ScanSnapshot {
     environment: Vec<EnvironmentComponent>,
     capabilities: Option<(DeviceCapabilities, Freshness)>,
     problems: Vec<ScanProblem>,
+    unsupported: Vec<ScanArea>,
 }
 
 impl ScanSnapshot {
@@ -54,51 +92,40 @@ impl ScanSnapshot {
             environment: Vec::new(),
             capabilities: None,
             problems: Vec::new(),
+            unsupported: Vec::new(),
         };
         empty.refresh(results)
     }
 
-    /// A new snapshot from a rescan. Areas that scanned replace their findings; areas
-    /// that failed keep the previous findings, downgraded so none reads as current.
+    /// A new snapshot from a rescan. Areas that scanned replace their findings and
+    /// report unreadable entries; areas that failed keep the previous findings,
+    /// downgraded so none reads as current; unsupported areas are empty.
     pub fn refresh(&self, results: ScanResults) -> Self {
-        let mut problems = Vec::new();
-        let mut fail = |area, message| problems.push(ScanProblem { area, message });
-
-        let applications = match results.applications {
-            Ok(found) => found,
-            Err(message) => {
-                fail(ScanArea::Applications, message);
-                let mut kept = self.applications.clone();
-                kept.iter_mut()
-                    .for_each(|a| a.freshness = downgraded(a.freshness));
-                kept
-            }
-        };
-        let environment = match results.environment {
-            Ok(found) => found,
-            Err(message) => {
-                fail(ScanArea::Environment, message);
-                let mut kept = self.environment.clone();
-                kept.iter_mut()
-                    .for_each(|c| c.freshness = downgraded(c.freshness));
-                kept
-            }
-        };
-        let capabilities = match results.capabilities {
-            Ok(found) => Some((found, Freshness::Current)),
-            Err(message) => {
-                fail(ScanArea::SystemCapabilities, message);
+        let mut outcome = Outcome::default();
+        let applications = outcome.merge(ScanArea::Applications, results.applications, || {
+            downgraded_all(self.applications.clone(), |a| &mut a.freshness)
+        });
+        let environment = outcome.merge(ScanArea::Environment, results.environment, || {
+            downgraded_all(self.environment.clone(), |c| &mut c.freshness)
+        });
+        let capabilities = outcome.merge(
+            ScanArea::SystemCapabilities,
+            results
+                .capabilities
+                .map_found(|caps| Some((caps, Freshness::Current))),
+            || {
                 self.capabilities
                     .clone()
                     .map(|(caps, freshness)| (caps, downgraded(freshness)))
-            }
-        };
+            },
+        );
         Self {
             device: self.device.clone(),
             applications,
             environment,
             capabilities,
-            problems,
+            problems: outcome.problems,
+            unsupported: outcome.unsupported,
         }
     }
 
@@ -167,10 +194,78 @@ impl ScanSnapshot {
             .map(|(caps, freshness)| (caps, *freshness))
     }
 
-    /// Areas whose last scan failed.
+    /// What the last scan could not read: failed areas and unreadable entries.
     pub fn problems(&self) -> &[ScanProblem] {
         &self.problems
     }
+
+    /// Areas the platform cannot scan.
+    pub fn unsupported(&self) -> &[ScanArea] {
+        &self.unsupported
+    }
+}
+
+impl<T> AreaScan<T> {
+    fn map_found<U>(self, f: impl FnOnce(T) -> U) -> AreaScan<U> {
+        match self {
+            Self::Scanned(findings) => AreaScan::Scanned(Findings {
+                found: f(findings.found),
+                unreadable: findings.unreadable,
+            }),
+            Self::Failed(message) => AreaScan::Failed(message),
+            Self::Unsupported => AreaScan::Unsupported,
+        }
+    }
+}
+
+/// Problems and unsupported areas collected while merging one rescan.
+#[derive(Default)]
+struct Outcome {
+    problems: Vec<ScanProblem>,
+    unsupported: Vec<ScanArea>,
+}
+
+impl Outcome {
+    /// The area's findings after a rescan: the new ones, the previous ones from `kept`
+    /// when the area failed, or empty when it is unsupported.
+    fn merge<T: Default>(
+        &mut self,
+        area: ScanArea,
+        result: AreaScan<T>,
+        kept: impl FnOnce() -> T,
+    ) -> T {
+        match result {
+            AreaScan::Scanned(findings) => {
+                self.problems
+                    .extend(findings.unreadable.into_iter().map(|message| ScanProblem {
+                        area,
+                        scope: ProblemScope::Entry,
+                        message,
+                    }));
+                findings.found
+            }
+            AreaScan::Failed(message) => {
+                self.problems.push(ScanProblem {
+                    area,
+                    scope: ProblemScope::Area,
+                    message,
+                });
+                kept()
+            }
+            AreaScan::Unsupported => {
+                self.unsupported.push(area);
+                T::default()
+            }
+        }
+    }
+}
+
+fn downgraded_all<T>(mut items: Vec<T>, freshness: impl Fn(&mut T) -> &mut Freshness) -> Vec<T> {
+    for item in &mut items {
+        let f = freshness(item);
+        *f = downgraded(*f);
+    }
+    items
 }
 
 /// Freshness after a failed rescan. Current findings become unverified; stale findings
@@ -223,9 +318,9 @@ mod tests {
 
     fn ok() -> ScanResults {
         ScanResults {
-            applications: Ok(vec![app("Editor")]),
-            environment: Ok(vec![var("Path")]),
-            capabilities: Ok(caps()),
+            applications: AreaScan::Scanned(Findings::complete(vec![app("Editor")])),
+            environment: AreaScan::Scanned(Findings::complete(vec![var("Path")])),
+            capabilities: AreaScan::Scanned(Findings::complete(caps())),
         }
     }
 
@@ -246,9 +341,9 @@ mod tests {
     #[test]
     fn failed_area_keeps_prior_findings_as_unverified() {
         let s = snapshot().refresh(ScanResults {
-            applications: Err("registry read failed".to_owned()),
-            environment: Ok(vec![var("Path"), var("TEMP")]),
-            capabilities: Err("diagnostics failed".to_owned()),
+            applications: AreaScan::Failed("registry read failed".to_owned()),
+            environment: AreaScan::Scanned(Findings::complete(vec![var("Path"), var("TEMP")])),
+            capabilities: AreaScan::Failed("diagnostics failed".to_owned()),
         });
         assert_eq!(s.applications().len(), 1);
         assert_eq!(s.applications()[0].freshness, Freshness::Unverified);
@@ -264,10 +359,12 @@ mod tests {
             [
                 ScanProblem {
                     area: ScanArea::Applications,
+                    scope: ProblemScope::Area,
                     message: "registry read failed".to_owned()
                 },
                 ScanProblem {
                     area: ScanArea::SystemCapabilities,
+                    scope: ProblemScope::Area,
                     message: "diagnostics failed".to_owned()
                 },
             ]
@@ -283,7 +380,7 @@ mod tests {
     #[test]
     fn successful_rescan_restores_current_and_clears_problems() {
         let failed = snapshot().refresh(ScanResults {
-            applications: Err("x".to_owned()),
+            applications: AreaScan::Failed("x".to_owned()),
             ..ok()
         });
         let again = failed.refresh(ok());
@@ -296,7 +393,7 @@ mod tests {
         let s = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
-                capabilities: Err("x".to_owned()),
+                capabilities: AreaScan::Failed("x".to_owned()),
                 ..ok()
             },
         );
@@ -320,8 +417,8 @@ mod tests {
         );
         // A failed rescan does not turn stale into merely unverified.
         let failed = s.refresh(ScanResults {
-            environment: Err("x".to_owned()),
-            capabilities: Err("x".to_owned()),
+            environment: AreaScan::Failed("x".to_owned()),
+            capabilities: AreaScan::Failed("x".to_owned()),
             ..ok()
         });
         assert_eq!(failed.environment()[0].freshness, Freshness::Stale);
@@ -339,11 +436,61 @@ mod tests {
     #[test]
     fn failed_environment_rescan_downgrades_current_findings() {
         let s = snapshot().refresh(ScanResults {
-            environment: Err("x".to_owned()),
+            environment: AreaScan::Failed("x".to_owned()),
             ..ok()
         });
         assert_eq!(s.environment()[0].freshness, Freshness::Unverified);
         assert_eq!(s.areas_needing_attention(), [ScanArea::Environment]);
+    }
+
+    #[test]
+    fn unreadable_entries_are_reported_and_need_attention() {
+        let s = snapshot().refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings {
+                found: vec![app("Editor"), app("Viewer")],
+                unreadable: vec!["an uninstall entry could not be read".to_owned()],
+            }),
+            ..ok()
+        });
+        assert_eq!(s.applications().len(), 2);
+        assert!(
+            s.applications()
+                .iter()
+                .all(|a| a.freshness == Freshness::Current)
+        );
+        assert_eq!(
+            s.problems(),
+            [ScanProblem {
+                area: ScanArea::Applications,
+                scope: ProblemScope::Entry,
+                message: "an uninstall entry could not be read".to_owned(),
+            }]
+        );
+        assert_eq!(s.areas_needing_attention(), [ScanArea::Applications]);
+    }
+
+    #[test]
+    fn unsupported_area_is_empty_explicit_and_not_a_failure() {
+        let s = snapshot().refresh(ScanResults {
+            environment: AreaScan::Unsupported,
+            ..ok()
+        });
+        assert!(s.environment().is_empty());
+        assert_eq!(s.unsupported(), [ScanArea::Environment]);
+        assert!(s.problems().is_empty());
+        assert!(s.areas_needing_attention().is_empty());
+        // Supported again on a later scan.
+        assert!(s.refresh(ok()).unsupported().is_empty());
+    }
+
+    #[test]
+    fn unsupported_capabilities_clear_earlier_values() {
+        let s = snapshot().refresh(ScanResults {
+            capabilities: AreaScan::Unsupported,
+            ..ok()
+        });
+        assert_eq!(s.capabilities(), None);
+        assert_eq!(s.unsupported(), [ScanArea::SystemCapabilities]);
     }
 
     #[test]

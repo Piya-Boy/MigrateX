@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
+use crate::domain::entities::scan_snapshot::Findings;
 
 /// Something an adapter may or may not be able to do on its OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,11 +56,14 @@ pub trait PlatformAdapter: Send + Sync {
     /// Whether the adapter can perform `capability` on this OS.
     fn supports(&self, capability: PlatformCapability) -> bool;
 
-    fn discover_applications(&self) -> Result<Vec<ApplicationInfo>, PlatformError>;
+    // Each operation returns what it read plus the entries it could not read. `Err` means
+    // the whole operation failed or is unsupported.
 
-    fn inspect_environment(&self) -> Result<Vec<EnvironmentComponent>, PlatformError>;
+    fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError>;
 
-    fn collect_system_diagnostics(&self) -> Result<DeviceCapabilities, PlatformError>;
+    fn inspect_environment(&self) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError>;
+
+    fn collect_system_diagnostics(&self) -> Result<Findings<DeviceCapabilities>, PlatformError>;
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.
@@ -69,9 +73,9 @@ pub mod fixture {
 
     #[derive(Clone, Debug, Default)]
     pub struct FixtureAdapter {
-        pub applications: Option<Vec<ApplicationInfo>>,
-        pub environment: Option<Vec<EnvironmentComponent>>,
-        pub diagnostics: Option<DeviceCapabilities>,
+        pub applications: Option<Findings<Vec<ApplicationInfo>>>,
+        pub environment: Option<Findings<Vec<EnvironmentComponent>>>,
+        pub diagnostics: Option<Findings<DeviceCapabilities>>,
     }
 
     impl FixtureAdapter {
@@ -92,15 +96,19 @@ pub mod fixture {
             }
         }
 
-        fn discover_applications(&self) -> Result<Vec<ApplicationInfo>, PlatformError> {
+        fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
             Self::result(&self.applications, PlatformCapability::DiscoverApplications)
         }
 
-        fn inspect_environment(&self) -> Result<Vec<EnvironmentComponent>, PlatformError> {
+        fn inspect_environment(
+            &self,
+        ) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError> {
             Self::result(&self.environment, PlatformCapability::InspectEnvironment)
         }
 
-        fn collect_system_diagnostics(&self) -> Result<DeviceCapabilities, PlatformError> {
+        fn collect_system_diagnostics(
+            &self,
+        ) -> Result<Findings<DeviceCapabilities>, PlatformError> {
             Self::result(&self.diagnostics, PlatformCapability::CollectDiagnostics)
         }
     }
@@ -129,10 +137,13 @@ mod tests {
         fn assert_send_sync<T: Send + Sync + ?Sized>() {}
         assert_send_sync::<dyn PlatformAdapter>();
         let adapter: Box<dyn PlatformAdapter> = Box::new(FixtureAdapter {
-            applications: Some(vec![app()]),
+            applications: Some(Findings::complete(vec![app()])),
             ..FixtureAdapter::default()
         });
-        assert_eq!(adapter.discover_applications(), Ok(vec![app()]));
+        assert_eq!(
+            adapter.discover_applications(),
+            Ok(Findings::complete(vec![app()]))
+        );
     }
 
     #[test]
@@ -164,11 +175,14 @@ mod tests {
     #[test]
     fn unsupported_is_explicit_not_empty() {
         let adapter = FixtureAdapter {
-            applications: Some(vec![]),
+            applications: Some(Findings::complete(vec![])),
             ..FixtureAdapter::default()
         };
         assert!(adapter.supports(PlatformCapability::DiscoverApplications));
-        assert_eq!(adapter.discover_applications(), Ok(vec![]));
+        assert_eq!(
+            adapter.discover_applications(),
+            Ok(Findings::complete(vec![]))
+        );
         assert!(!adapter.supports(PlatformCapability::InspectEnvironment));
         assert_eq!(
             adapter.inspect_environment(),

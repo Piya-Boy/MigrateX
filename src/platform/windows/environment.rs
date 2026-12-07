@@ -8,10 +8,11 @@
 use crate::domain::entities::inventory::{
     ComponentKind, ComponentValue, EnvironmentComponent, Freshness, may_hold_secret,
 };
+use crate::domain::entities::scan_snapshot::Findings;
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
-use super::platform_error;
 use super::registry::{Hive, Key, RegistryError, View};
+use super::{entry_problem, platform_error};
 
 const USER_ENVIRONMENT: &str = "Environment";
 
@@ -28,26 +29,35 @@ pub fn to_component(name: String, value: Option<String>) -> EnvironmentComponent
     }
 }
 
-/// Reads every user variable, unexpanded (`%USERPROFILE%` stays as written). Any read
-/// failure fails the whole read, so a partial list is never reported as complete.
-pub fn user_environment() -> Result<Vec<EnvironmentComponent>, PlatformError> {
+/// Reads every user variable, unexpanded (`%USERPROFILE%` stays as written). Failing to
+/// open or list the key fails the whole read; a variable that cannot be read is
+/// reported as unreadable.
+pub fn user_environment() -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError> {
     let error = |e| platform_error(PlatformCapability::InspectEnvironment, e);
     let Some(key) = Key::open(Hive::CurrentUser, USER_ENVIRONMENT, View::Bits64).map_err(error)?
     else {
-        return Ok(Vec::new());
+        return Ok(Findings::complete(Vec::new()));
     };
     let mut components = Vec::new();
+    let mut unreadable = Vec::new();
     for raw in key.value_names().map_err(error)? {
         // The unnamed default value is not a variable.
         if raw.is_empty() {
             continue;
         }
         // A name that is not valid UTF-16 cannot be recreated as written.
-        let name = String::from_utf16(&raw).map_err(|_| error(RegistryError::InvalidName))?;
-        let value = key.string_named(&raw).map_err(error)?;
-        components.push(to_component(name, value));
+        let read = String::from_utf16(&raw)
+            .map_err(|_| RegistryError::InvalidName)
+            .and_then(|name| Ok((name, key.string_named(&raw)?)));
+        match read {
+            Ok((name, value)) => components.push(to_component(name, value)),
+            Err(e) => unreadable.push(entry_problem("a user variable", e)),
+        }
     }
-    Ok(components)
+    Ok(Findings {
+        found: components,
+        unreadable,
+    })
 }
 
 #[cfg(test)]
@@ -85,7 +95,9 @@ mod tests {
     #[test]
     #[ignore = "reads the host registry"]
     fn host_environment_lists_user_variables() {
-        let variables = user_environment().expect("read user environment");
+        let findings = user_environment().expect("read user environment");
+        assert!(findings.unreadable.is_empty());
+        let variables = findings.found;
         assert!(variables.iter().all(|v| !v.name.is_empty()));
         eprintln!(
             "{} user variables, {} masked, {} without a string value",

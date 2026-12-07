@@ -108,3 +108,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 4 Devices: reject non-device IPv4 addresses; Q-003 crypto-provider details; item 4 Blocked on Q-003 | Completed slice | merge of feature/device-registry
 2026-12-08 | 5 Scanning: scan snapshot | Completed slice | merge of feature/scan-snapshot
 2026-12-08 | 5 Scanning: snapshot review fixes | Completed slice | merge of feature/scan-snapshot. d66f104's 9 mutations missed two gaps found in review (advisor): a failed environment rescan not downgrading Current findings, and the environment attention check; both mutants survived before the fix and fail now. Failed areas now count as needing attention.
+2026-12-08 | 5 Scanning: per-entry scan problems, unsupported areas, scan_device use case | Completed slice | merge of feature/scan-entry-problems
