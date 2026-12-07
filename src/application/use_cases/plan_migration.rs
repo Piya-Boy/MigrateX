@@ -123,6 +123,7 @@ mod tests {
                 SupportLevel::Full,
                 vec![MigrationMethod::FileBased],
                 Some(MigrationMethod::FileBased),
+                "",
             )
             .expect("valid"),
         ]
@@ -168,6 +169,7 @@ mod tests {
                 SupportLevel::Full,
                 vec![MigrationMethod::FileBased],
                 None,
+                "",
             )
             .expect("valid"),
         );

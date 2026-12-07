@@ -37,6 +37,8 @@ pub enum MigrationItemError {
     MethodNotAvailable(MigrationMethod),
     /// Unsupported items cannot be migrated or skipped; they are reported.
     Unsupported,
+    /// An item MigrateX cannot fully migrate must say what is left out.
+    MissingNote,
 }
 
 impl fmt::Display for MigrationItemError {
@@ -49,6 +51,9 @@ impl fmt::Display for MigrationItemError {
             }
             Self::MethodNotAvailable(m) => write!(f, "method {m:?} is not available for this item"),
             Self::Unsupported => f.write_str("migration item is unsupported"),
+            Self::MissingNote => {
+                f.write_str("migration item that is not fully supported has no note")
+            }
         }
     }
 }

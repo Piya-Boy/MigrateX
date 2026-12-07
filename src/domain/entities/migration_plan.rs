@@ -167,6 +167,7 @@ mod tests {
             SupportLevel::Full,
             vec![MigrationMethod::FileBased],
             None,
+            "",
         )
         .expect("valid item")
     }
@@ -274,6 +275,7 @@ mod tests {
             SupportLevel::Unsupported,
             vec![],
             None,
+            "fixture note",
         )
         .expect("valid item");
         plan.items = vec![item("app:editor"), item("app:editor"), unsupported];
