@@ -1,7 +1,7 @@
 //! Type scale (`DESIGN.md` §4.2). Sizes are in egui points, which egui scales by the display DPI.
 //!
-//! Inter and Noto Sans Thai are not vendored yet, so text renders with egui's default fonts.
-//! Monospace keeps egui's default size: `DESIGN.md` §4.2 gives no size for it.
+//! Font faces come from `fonts.rs`. Monospace keeps egui's default size: `DESIGN.md` §4.2
+//! gives no size for it.
 
 use eframe::egui::{FontFamily, FontId, Style, TextStyle};
 

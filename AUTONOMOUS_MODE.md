@@ -79,3 +79,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 
 <!-- Append entries below this line. -->
 2026-12-08 | 1 UI shell: theme tokens and themes | Completed slice | merge of feature/ui-theme-tokens
+2026-12-08 | 1 UI shell: fonts and Thai shaping check | Completed slice | merge of feature/ui-fonts

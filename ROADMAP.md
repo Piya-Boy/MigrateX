@@ -49,8 +49,9 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Slice | Status | Notes |
 |---|---|---|
 | Theme tokens and Light/Dark/System themes | Completed | 2026-12-08. `src/ui/theme/`: colors, type scale, spacing from `DESIGN.md` §4. Theme preference load/save through eframe storage key `theme` (unit-tested with in-memory storage); default Light (mockup initial state). Surface, text, border, and button radius use tokens; widget fills, hover, and selection colors stay egui defaults until the components slice. Visual check waits for the theme menu (shell slice). |
-| Fonts (Inter, Noto Sans Thai, JetBrains Mono) and Thai shaping check | Pending | Vendor with licenses. |
+| Fonts (Inter, Noto Sans Thai, JetBrains Mono) and Thai shaping check | Completed | 2026-12-08. Variable fonts vendored in `assets/fonts/` with OFL licenses and SHA-256. egui 0.38 shapes text with harfrust: Thai marks position and stack correctly (unit test plus app screenshot). Weight via `RichText::variation("wght", …)`. |
 | Lucide icons | Pending | SVG rendering path needs research. |
+| Font license notice in the shipped app | Pending | OFL 1.1: fonts are embedded in the exe, so show the license texts in About or Settings, or ship them with the installer. |
 | Shared components | Pending | |
 | `Main.dc.html` shell | Pending | |
 | `Dashboard.dc.html` | Pending | |
