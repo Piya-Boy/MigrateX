@@ -53,8 +53,9 @@ pub fn space(letter: char) -> Option<(u64, u64)> {
     space_at(&root_path(letter))
 }
 
-/// `(capacity, free)` for the volume holding `dir`, as [`space`]. `dir` must be a
-/// NUL-terminated path from [`root_path`] or [`dir_path`]; anything else gives `None`.
+/// `(capacity, free)` for the volume holding `dir`, as [`space`]. `dir` must end in a
+/// NUL and hold no other, as [`root_path`] and [`dir_path`] build it; any other slice
+/// gives `None` and never reaches Windows.
 pub fn space_at(dir: &[u16]) -> Option<(u64, u64)> {
     if dir.last() != Some(&0) || dir[..dir.len() - 1].contains(&0) {
         return None;
