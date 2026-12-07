@@ -101,3 +101,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 3 Platform: Windows applications review fixes | Completed slice | merge of feature/windows-registry-apps. Corrections to df76156: 11 mutations ran, not 12; its "no duplicates" check cannot detect a broken 32-bit view (results are deduplicated first). Independent oracle (PowerShell, 64-bit): named entries HKLM 64-bit 58, WOW6432Node 103, HKCU 13; sum 174 matches the adapter's 174.
 2026-12-08 | 3 Platform: Windows user environment variables | Completed slice | merge of feature/windows-environment
 2026-12-08 | 3 Platform: Windows environment review fixes | Completed slice | merge of feature/windows-environment. The RegEnumValueW unsafe block in 762f515 was reviewed (advisor) before merge (SECURITY.md 17). Added connection-string detection; deferred value-type preservation to item 5.
+2026-12-08 | 3 Platform: Windows memory and disks | Completed slice | merge of feature/windows-diagnostics
