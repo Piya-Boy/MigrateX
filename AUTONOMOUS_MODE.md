@@ -138,3 +138,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 11 Transfer: storage folder; network slices Blocked (Q-003); cloud Deferred | Blocked | merge of feature/storage-transfer
 2026-12-08 | 11 Transfer: storage folder, review fix | Blocked | junctions above a part refused in source and target before a part is trusted; staging name and duplicate paths compared ignoring case; restore re-hash hand-off.
 2026-12-08 | 11 Transfer: destination storage validation | Blocked | merge of feature/transfer-space. SECURITY.md 17 review of the path-based GetDiskFreeSpaceExW block (advisor, after 48b263d): passed. Review fixes: the space_at doc states the real NUL rule; the Tracked test adapter no longer claims MeasureFreeSpace.
+2026-12-08 | 12 Jobs: queue and job control; persistence Blocked (Q-003 c) | Blocked | merge of feature/job-queue
+2026-12-08 | 12 Jobs: queue review fix | Blocked | run takes only a prepared job and resume only a paused one, so a paused job cannot bypass the limit; a retry checks the current devices and refuses other ones; worker slot hand-off.
