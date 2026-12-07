@@ -28,7 +28,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
 | 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Completed |
-| 4 | Device management | Pending |
+| 4 | Device management | Blocked |
 | 5 | Diagnostics and scanning | Pending |
 | 6 | Migration planning | Pending |
 | 7 | Migration strategy registry | Pending |
@@ -86,6 +86,16 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Windows adapter: memory and disks | Completed | 2026-12-08. `src/platform/windows/diagnostics.rs` with FFI in `system.rs` (ADR 0003 amendment): physical memory and fixed drives (capacity and used space as available to the user, so quotas apply). Locked or unreadable fixed drives are left out; network, removable, and optical drives are not queried. Disk kind stays `Unknown`. `agent_version` is this build's version. Known limitation, unverified: a `subst` drive letter may appear as a second fixed disk with the same space; fix by deduplicating on volume identity. |
 | Windows adapter: `PlatformAdapter` implementation | Completed | 2026-12-08. `WindowsAdapter` in `src/platform/windows/mod.rs` delegates to the three read-only operations; `supports()` is true for all three (undetected diagnostics fields stay `None`, which is not unsupported). |
 
+### Item 4 progress
+
+| Slice | Status | Notes |
+|---|---|---|
+| Device registry (in memory) | Completed | 2026-12-08. `DeviceRegistry` in `src/application/services/device_registry.rs`: this computer is always registered (trusted, online source, not removable); manual add (name, IPv4, connection kind, source or destination role) starts untrusted and offline, which deviates from the Devices mockup (adds trusted and online) per `SECURITY.md` §5.2; loopback, unspecified, broadcast, and multicast addresses are rejected (link-local is allowed for direct cables); no duplicate addresses; ids are never reused; removal is explicit and doubles as "Remove trust"; connection status and capabilities are recorded per device; available destinations are online, trusted destinations only. |
+| Pairing and certificate authentication | Blocked | Q-003. Trust is set only by pairing. Pairing must refuse the local device's own identity: the registry rejects loopback addresses, but this computer's LAN address cannot be detected without enumerating interfaces. |
+| Automatic discovery | Blocked | Q-003. |
+| Device persistence | Blocked | Q-003. |
+| Connection status monitoring | Pending | Needs a transport to probe devices; depends on Q-003. |
+
 ### Item 5 progress
 
 | Slice | Status | Notes |
@@ -110,3 +120,4 @@ From `PRD.md` §12. Not scheduled.
 ## Blockers
 
 - Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
+- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues.
