@@ -136,3 +136,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 10 Security: sensitive data authorization | Completed slice | merge of feature/secret-consent
 2026-12-08 | 10 Security: review fix; item 10 Completed (plugin permissions Deferred to item 15, device credentials Deferred to item 4) | Completed | item 9 resume steps account for include_secrets; consent set before MigrationJob::new.
 2026-12-08 | 11 Transfer: storage folder; network slices Blocked (Q-003); cloud Deferred | Blocked | merge of feature/storage-transfer
+2026-12-08 | 11 Transfer: storage folder, review fix | Blocked | junctions above a part refused in source and target before a part is trusted; staging name and duplicate paths compared ignoring case; restore re-hash hand-off.

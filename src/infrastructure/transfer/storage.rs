@@ -8,6 +8,7 @@
 //! a part at its final path is always complete. Pause is cancel, then a later run.
 //! Nothing is written under the source folder (`SECURITY.md` §7.1).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -38,6 +39,8 @@ pub enum TransferError {
     Overlap,
     /// The entry's path starts with [`STAGING_DIR`].
     ReservedPath(EntryPath),
+    /// Two entries name the same file, ignoring case; the second would replace the first.
+    DuplicatePath(EntryPath),
     MissingPart(EntryPath),
     /// A link, folder, or other non-file where a part is read or written; links are
     /// never followed (`SECURITY.md` §8.3, §12).
@@ -58,6 +61,7 @@ impl fmt::Display for TransferError {
             Self::Io(e) => write!(f, "the transfer could not read or write a file: {e}"),
             Self::Overlap => f.write_str("the target folder overlaps the package folder"),
             Self::ReservedPath(p) => write!(f, "{} uses a reserved folder name", p.as_str()),
+            Self::DuplicatePath(p) => write!(f, "{} is listed twice", p.as_str()),
             Self::MissingPart(p) => write!(f, "{} is missing from the package", p.as_str()),
             Self::UnexpectedFile(p) => write!(f, "{} is not a plain file", p.as_str()),
             Self::SourceSize(p) => write!(f, "{} changed after it was packaged", p.as_str()),
@@ -95,11 +99,16 @@ pub fn copy_to_storage(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<TransferOutcome, TransferError> {
-    if let Some(entry) = entries
-        .iter()
-        .find(|e| e.path.as_str().split('/').next() == Some(STAGING_DIR))
-    {
-        return Err(TransferError::ReservedPath(entry.path.clone()));
+    // Windows folders ignore case, so names are compared folded, as the manifest does.
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let first = entry.path.as_str().split('/').next().unwrap_or_default();
+        if first.eq_ignore_ascii_case(STAGING_DIR) {
+            return Err(TransferError::ReservedPath(entry.path.clone()));
+        }
+        if !seen.insert(entry.path.as_str().to_lowercase()) {
+            return Err(TransferError::DuplicatePath(entry.path.clone()));
+        }
     }
     // Compared before the target is created, so a refused target leaves no folder
     // under the source.
@@ -115,6 +124,14 @@ pub fn copy_to_storage(
     for (index, entry) in entries.iter().enumerate() {
         let from = joined(&source, &entry.path);
         let to = joined(&target, &entry.path);
+        // Folders are checked first: a junction above a part would make a file outside
+        // the target look already copied.
+        if let Some(parent) = to.parent() {
+            plain_dirs(parent, &target, &entry.path, Create::Yes)?;
+        }
+        if let Some(parent) = from.parent() {
+            plain_dirs(parent, &source, &entry.path, Create::No)?;
+        }
         if is_verified(&to, entry)? {
             done = done.saturating_add(entry.size);
             progress(Progress { done, total });
@@ -129,7 +146,7 @@ pub fn copy_to_storage(
             }
             Err(e) => return Err(e.into()),
         }
-        ensure_plain_dir(&staging, &target, &entry.path)?;
+        plain_dirs(&staging, &target, &entry.path, Create::Yes)?;
         let temp = staging.join(format!("{index}.part"));
         let mut attempts = 0;
         loop {
@@ -158,9 +175,6 @@ pub fn copy_to_storage(
                     attempts,
                 });
             }
-        }
-        if let Some(parent) = to.parent() {
-            ensure_plain_dir(parent, &target, &entry.path)?;
         }
         fs::rename(&temp, &to)?;
         done = done.saturating_add(entry.size);
@@ -213,9 +227,21 @@ fn is_verified(to: &Path, entry: &ManifestEntry) -> Result<bool, TransferError> 
     }
 }
 
-/// Create `dir` and its parents below `root`, refusing any that is a link, so a write
-/// never lands outside the target folder.
-fn ensure_plain_dir(dir: &Path, root: &Path, path: &EntryPath) -> Result<(), TransferError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Create {
+    Yes,
+    No,
+}
+
+/// Check `dir` and its parents below `root` are plain folders, refusing any link or
+/// junction, so no read or write leaves `root`. Missing folders are created, or, for
+/// the source, reported as a missing part.
+fn plain_dirs(
+    dir: &Path,
+    root: &Path,
+    path: &EntryPath,
+    create: Create,
+) -> Result<(), TransferError> {
     let below = dir.strip_prefix(root).map_err(|_| TransferError::Overlap)?;
     let mut current = root.to_path_buf();
     for component in below.components() {
@@ -224,7 +250,10 @@ fn ensure_plain_dir(dir: &Path, root: &Path, path: &EntryPath) -> Result<(), Tra
             // `is_dir` is false for a link or junction: `symlink_metadata` does not follow it.
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Err(TransferError::UnexpectedFile(path.clone())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&current)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match create {
+                Create::Yes => fs::create_dir(&current)?,
+                Create::No => return Err(TransferError::MissingPart(path.clone())),
+            },
             Err(e) => return Err(e.into()),
         }
     }
@@ -443,6 +472,14 @@ mod tests {
             copy(source.path(), target.path(), &entries),
             Err(TransferError::MissingPart(p)) if p.as_str() == "environments/2.json"
         ));
+        // A missing folder in the package is reported, never created in the source.
+        entries.pop();
+        entries.push(entry("absent/2.json", b"x"));
+        assert!(matches!(
+            copy(source.path(), target.path(), &entries),
+            Err(TransferError::MissingPart(p)) if p.as_str() == "absent/2.json"
+        ));
+        assert!(!source.path().join("absent").exists());
     }
 
     #[test]
@@ -475,7 +512,8 @@ mod tests {
     #[test]
     fn the_staging_folder_name_is_reserved() {
         let (source, mut entries) = package();
-        entries.push(entry(&format!("{STAGING_DIR}/0.part"), b"x"));
+        // Windows folders ignore case.
+        entries.push(entry(".MIGRATEX-STAGING/0.part", b"x"));
         let target = tempfile::tempdir().expect("temp dir");
         assert!(matches!(
             copy(source.path(), target.path(), &entries),
@@ -510,25 +548,65 @@ mod tests {
         ));
     }
 
-    /// A junction in the target pointing elsewhere is never written through.
+    #[cfg(windows)]
+    fn junction(link: &Path, to: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(to)
+            .output()
+            .expect("cmd runs");
+        assert!(made.status.success(), "mklink /J failed");
+    }
+
+    /// A junction in the target is never written through, nor trusted as holding a
+    /// part, even when the folder it points to has a matching file.
     #[cfg(windows)]
     #[test]
     fn a_junction_in_the_target_is_refused() {
         let (source, entries) = package();
         let target = tempfile::tempdir().expect("temp dir");
         let outside = tempfile::tempdir().expect("temp dir");
-        let link = target.path().join("environments");
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(outside.path())
-            .output()
-            .expect("cmd runs");
-        assert!(made.status.success(), "mklink /J failed");
+        fs::write(outside.path().join("0.json"), PARTS[1].1).expect("write");
+        let before = contents(outside.path());
+        junction(&target.path().join("environments"), outside.path());
         assert!(matches!(
             copy(source.path(), target.path(), &entries),
             Err(TransferError::UnexpectedFile(p)) if p.as_str() == "environments/0.json"
         ));
-        assert_eq!(fs::read_dir(outside.path()).expect("dir").count(), 0);
+        assert_eq!(contents(outside.path()), before);
+    }
+
+    /// A junction inside the package is never read through.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_in_the_source_is_refused() {
+        let (source, entries) = package();
+        let outside = tempfile::tempdir().expect("temp dir");
+        let moved = source.path().join("environments");
+        for (name, bytes) in [("0.json", PARTS[1].1), ("1.json", PARTS[2].1)] {
+            fs::write(outside.path().join(name), bytes).expect("write");
+        }
+        fs::remove_dir_all(&moved).expect("remove");
+        junction(&moved, outside.path());
+        let target = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            copy(source.path(), target.path(), &entries),
+            Err(TransferError::UnexpectedFile(p)) if p.as_str() == "environments/0.json"
+        ));
+    }
+
+    #[test]
+    fn duplicate_paths_are_refused_before_writing() {
+        let (source, mut entries) = package();
+        let mut upper = entries[1].clone();
+        upper.path = EntryPath::new("ENVIRONMENTS/0.json").expect("path");
+        entries.push(upper);
+        let target = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            copy(source.path(), target.path(), &entries),
+            Err(TransferError::DuplicatePath(p)) if p.as_str() == "ENVIRONMENTS/0.json"
+        ));
+        assert_eq!(fs::read_dir(target.path()).expect("dir").count(), 0);
     }
 }
