@@ -16,8 +16,10 @@ Early implementation. Project skeleton only. See `ROADMAP.md` for progress.
 Requires Rust 1.95 or newer (MSVC toolchain on Windows).
 
 ```sh
-cargo run          # start the app
-cargo test         # run tests
+git config core.hooksPath .githooks          # enable the pre-commit checks (once per clone)
+cargo install --locked cargo-deny@0.22.3     # needed by the pre-commit checks
+cargo run                                    # start the app
+cargo test                                   # run tests
 ```
 
 ## Documentation

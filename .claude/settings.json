@@ -31,7 +31,23 @@
       "PowerShell(git checkout -- *)",
       "PowerShell(git restore *)",
       "PowerShell(rm -rf *)",
-      "PowerShell(Remove-Item * -Recurse*)"
+      "PowerShell(Remove-Item * -Recurse*)",
+      "Bash(git commit --no-verify*)",
+      "Bash(git commit * --no-verify*)",
+      "Bash(git commit -n*)",
+      "Bash(git commit * -n *)",
+      "Bash(git merge --no-verify*)",
+      "Bash(git merge * --no-verify*)",
+      "Bash(git config core.hooksPath*)",
+      "Bash(git -c core.hooksPath*)",
+      "PowerShell(git commit --no-verify*)",
+      "PowerShell(git commit * --no-verify*)",
+      "PowerShell(git commit -n*)",
+      "PowerShell(git commit * -n *)",
+      "PowerShell(git merge --no-verify*)",
+      "PowerShell(git merge * --no-verify*)",
+      "PowerShell(git config core.hooksPath*)",
+      "PowerShell(git -c core.hooksPath*)"
     ]
   }
 }
