@@ -16,6 +16,7 @@ Statuses: `Pending`, `In Progress`, `Completed`, `Blocked`, `Deferred`.
 | Security documentation (`SECURITY.md`) | Completed | Referenced from `CLAUDE.md`. |
 | Initialize git repository + `.gitignore` | Completed | No commits yet. |
 | Research policy (`RESEARCH.md`) | Completed | Referenced from `CLAUDE.md`. |
+| Autonomous loop mode (`AUTONOMOUS_MODE.md`, `/autopilot` skill, `QUESTIONS.md`) | Completed | Approved 2026-12-07. Start with `/loop /autopilot`. |
 | Create Cargo project (single crate, layout per `ARCHITECTURE.md` §16) | Pending | |
 
 ## Phase 1 — Initial Release (Windows)
@@ -55,4 +56,4 @@ From `PRD.md` §12. Not scheduled.
 
 ## Blockers
 
-None.
+None. Open questions: `QUESTIONS.md` (Q-001: no git remote, push only).

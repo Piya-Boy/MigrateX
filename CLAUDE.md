@@ -30,6 +30,8 @@ Read only the documents relevant to the current task. Search for the section bef
 | `GIT_WORKFLOW.md` | Branch prefixes, commit rules, git safety |
 | `COMMUNICATION.md` | When to ask, completion report format |
 | `TOKEN_EFFICIENCY.md` | Context and tool-use efficiency |
+| `AUTONOMOUS_MODE.md` | Autonomous loop mode: iteration steps, pre-approved decisions, escalation triggers |
+| `QUESTIONS.md` | Open questions raised by the autonomous loop |
 | `DOCUMENTATION_GUIDELINES.md` | When and how to write or update docs |
 | `RESEARCH.md` | Research and version-verification policy, research report format §10 |
 
@@ -71,7 +73,7 @@ Follow the proposed layout in `ARCHITECTURE.md` §16: a single crate with `src/u
 - Domain logic does not depend on egui.
 - Core migration logic does not depend on one OS. OS-specific code goes only in `src/platform/<os>/` behind the abstraction.
 - Long-running tasks never block rendering.
-- No new language, UI framework, plugin runtime/protocol, or major dependency without approval.
+- No new language, UI framework, plugin runtime/protocol, or major dependency without approval. Pre-approved crates: `AUTONOMOUS_MODE.md` §2.
 - Do not redesign the architecture to implement a small feature.
 
 ## Migration Safety Rules
@@ -110,4 +112,8 @@ A task is done only when:
 3. `ROADMAP.md` is updated per `ROADMAP_GUIDELINES.md`.
 4. A report is given in the `COMMUNICATION.md` format.
 
-Do not commit unless the user asks. Follow `GIT_WORKFLOW.md`.
+Do not commit unless the user asks, except in autonomous loop mode (`AUTONOMOUS_MODE.md` §2). Follow `GIT_WORKFLOW.md`.
+
+## Autonomous Loop Mode
+
+Start with `/loop /autopilot`. Claude works through `ROADMAP.md` without waiting for replies. It asks only about the escalation triggers in `AUTONOMOUS_MODE.md` §4, by writing to `QUESTIONS.md`, and continues with other work meanwhile.

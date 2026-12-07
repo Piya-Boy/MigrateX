@@ -1,0 +1,75 @@
+# Autonomous Loop Mode
+
+Approved by the project owner on 2026-12-07.
+
+In this mode Claude works through `ROADMAP.md` continuously without waiting for user replies. It asks only about the escalation triggers in §4. Everything else it decides, records, and continues.
+
+Start: `/loop /autopilot` (self-paced). Stop: interrupt the session, or run `/loop` stop.
+
+All other project rules still apply (`CLAUDE.md`, `SECURITY.md`, `CODING_STANDARDS.md`, Migration Safety Rules). This document overrides only the rules it names.
+
+## 1. One Iteration
+
+Each iteration completes one roadmap item, or one verifiable slice of a large item.
+
+1. **Sync.** Read `QUESTIONS.md` for answered questions. Apply each answer, move the entry to `Resolved`, and unblock the related roadmap item.
+2. **Pick.** Take the first roadmap item that is `In Progress`, else the first `Pending` item whose dependencies are met. Follow the build order in `ARCHITECTURE.md` §21. Skip `Blocked` and `Deferred` items.
+3. **Branch.** Create a branch from `main` named per `GIT_WORKFLOW.md` (for example `feature/domain-models`). Set the item to `In Progress`.
+4. **Research.** If the item needs a library, API, or tool decision, follow `RESEARCH.md` first.
+5. **Implement.** Stay inside the item's scope (`WORKFLOW.md` §4). Write tests with fixtures only.
+6. **Verify.** Run `cargo build`, `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`. All four must pass.
+7. **Review.** Review the diff. Run the `SECURITY.md` §20 questions. Remove debug code.
+8. **Document.** Update affected docs and `ROADMAP.md`. Set the item to `Completed` only after step 6 passes.
+9. **Commit.** Commit with a Conventional Commits message. Merge into `main` with `git merge --no-ff`. Delete the merged branch with `git branch -d`.
+10. **Push.** Push `main` if a remote exists. If none exists, record one open question in `QUESTIONS.md` and keep working locally.
+11. **Log.** Append one line to the iteration log in §6.
+12. **Next.** Schedule the next iteration. Stop the loop under §5.
+
+## 2. Pre-Approved Decisions
+
+These decisions need no question. Record each one.
+
+- **Dependencies.** Crates named in the project docs: `egui`, `eframe`, `aes-gcm`, `argon2`. Foundational crates: `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `uuid`, `zeroize`, `rand_core`/`getrandom` (for CSPRNG and nonces), `tempfile` (tests only). Platform bindings: Microsoft's `windows` or `windows-sys` crate, used only in `src/platform/windows/`. Each new crate still needs research per `RESEARCH.md`, a pinned version, and a note in the commit message.
+- **Routine technical choices.** Names, module internals, data structures, error types, test layout, and similar details inside the approved architecture.
+- **Git.** Commit, merge into `main` locally, and push to an existing remote. This overrides `CLAUDE.md` "Do not commit unless the user asks" for this mode only.
+
+## 3. Decision Records
+
+Record a significant decision as an ADR in `docs/adr/NNNN-short-title.md` with context, decision, alternatives, consequences, and status (`ARCHITECTURE.md` §22). Record minor decisions in the commit message.
+
+## 4. Escalation Triggers
+
+Write a question to `QUESTIONS.md` when any of these is true:
+
+1. A new language, UI framework, async runtime, database, network protocol, plugin runtime, or any crate not listed in §2.
+2. A change to the approved architecture, layer boundaries, or source layout.
+3. A security requirement in `SECURITY.md` cannot be met.
+4. Project documents conflict and the approved decision is unclear.
+5. A change to product scope in `PRD.md` §12 or to an approved UI screen in `DESIGN.md`.
+6. An action that is hard to reverse outside the repository: force push, history rewrite, deleting user files, touching real user data, adding a remote, or publishing anything.
+7. Verification fails three times on the same item for a reason Claude cannot resolve.
+
+Then:
+
+- Set the affected item to `Blocked` in `ROADMAP.md` and list it under `Blockers`.
+- Leave its work on its branch. Do not merge unverified work into `main`.
+- Continue with the next item that does not depend on the blocked one.
+
+Never guess past a trigger. Never weaken a security rule to keep the loop moving.
+
+## 5. Stop Conditions
+
+Stop the loop and send a summary notification when:
+
+- Every Phase 1 item is `Completed`.
+- Every remaining item is `Blocked` or depends on a blocked item.
+- A secret or credential appears in the working tree or in a commit.
+- The working tree contains changes Claude did not make and cannot explain.
+
+The summary lists completed items, open questions, and verification results.
+
+## 6. Iteration Log
+
+Format: `YYYY-MM-DD | item | result | commit`.
+
+<!-- Append entries below this line. -->
