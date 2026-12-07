@@ -6,6 +6,8 @@ mod environment;
 mod registry;
 mod system;
 
+use std::path::Path;
+
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
@@ -25,7 +27,8 @@ impl PlatformAdapter for WindowsAdapter {
         match capability {
             PlatformCapability::DiscoverApplications
             | PlatformCapability::InspectEnvironment
-            | PlatformCapability::CollectDiagnostics => true,
+            | PlatformCapability::CollectDiagnostics
+            | PlatformCapability::MeasureFreeSpace => true,
         }
     }
 
@@ -50,6 +53,18 @@ impl PlatformAdapter for WindowsAdapter {
             ScanArea::Environment => environment::fingerprint().map(Some),
             ScanArea::SystemCapabilities => Ok(None),
         }
+    }
+
+    fn free_space(&self, dir: &Path) -> Result<u64, PlatformError> {
+        let failed = |message: &str| PlatformError::Failed {
+            capability: PlatformCapability::MeasureFreeSpace,
+            message: message.to_owned(),
+        };
+        let wide = system::dir_path(dir)
+            .ok_or_else(|| failed("the folder path contains a NUL character"))?;
+        system::space_at(&wide)
+            .map(|(_, free)| free)
+            .ok_or_else(|| failed("Windows could not report the folder's free space"))
     }
 }
 
@@ -192,9 +207,51 @@ mod tests {
             PlatformCapability::DiscoverApplications,
             PlatformCapability::InspectEnvironment,
             PlatformCapability::CollectDiagnostics,
+            PlatformCapability::MeasureFreeSpace,
         ] {
             assert!(adapter.supports(capability), "{capability:?}");
         }
+    }
+
+    #[test]
+    fn free_space_refuses_a_path_with_a_nul() {
+        let result = WindowsAdapter.free_space(Path::new("C:\\Windows\u{0}\\Temp"));
+        assert_eq!(
+            result.map_err(|e| e.to_string()),
+            Err("MeasureFreeSpace failed: the folder path contains a NUL character".to_owned())
+        );
+    }
+
+    #[test]
+    fn folder_paths_end_in_one_backslash() {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        assert_eq!(
+            system::dir_path(Path::new(r"\\nas\share")),
+            Some(wide(r"\\nas\share\"))
+        );
+        assert_eq!(system::dir_path(Path::new(r"C:\")), Some(wide(r"C:\")));
+        // A buffer without its final NUL is never passed to Windows.
+        assert_eq!(system::space_at(&wide(r"C:\")[..3]), None);
+    }
+
+    /// The temp folder's free space reads the same in plain and canonical (`\\?\`) form,
+    /// the form a transfer measures. Reads only.
+    #[test]
+    #[ignore = "reads the host's free space"]
+    fn host_free_space_accepts_canonical_paths() {
+        let dir = std::env::temp_dir();
+        let plain = WindowsAdapter.free_space(&dir).expect("plain");
+        let canonical = dir.canonicalize().expect("canonical");
+        let verbatim = WindowsAdapter.free_space(&canonical).expect("canonical");
+        assert!(
+            plain.abs_diff(verbatim) < 64 * 1024 * 1024,
+            "{plain} vs {verbatim}"
+        );
+        eprintln!(
+            "{} and {} both measured",
+            dir.display(),
+            canonical.display()
+        );
     }
 
     #[test]

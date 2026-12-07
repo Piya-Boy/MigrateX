@@ -4,6 +4,7 @@
 //! (`SPEC.md` §6). The trait therefore has no method that changes the system.
 
 use std::fmt;
+use std::path::Path;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
@@ -15,6 +16,8 @@ pub enum PlatformCapability {
     DiscoverApplications,
     InspectEnvironment,
     CollectDiagnostics,
+    /// Free space in a folder, for a transfer target (`SPEC.md` §10).
+    MeasureFreeSpace,
 }
 
 /// Why a platform operation did not produce a result.
@@ -73,6 +76,15 @@ pub trait PlatformAdapter: Send + Sync {
         let _ = area;
         Ok(None)
     }
+
+    /// Bytes the current user can still write in the existing folder `dir`, after
+    /// quotas. Read-only.
+    fn free_space(&self, dir: &Path) -> Result<u64, PlatformError> {
+        let _ = dir;
+        Err(PlatformError::Unsupported(
+            PlatformCapability::MeasureFreeSpace,
+        ))
+    }
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.
@@ -102,6 +114,8 @@ pub mod fixture {
                 PlatformCapability::DiscoverApplications => self.applications.is_some(),
                 PlatformCapability::InspectEnvironment => self.environment.is_some(),
                 PlatformCapability::CollectDiagnostics => self.diagnostics.is_some(),
+                // Uses the trait's default, which reports it unsupported.
+                PlatformCapability::MeasureFreeSpace => false,
             }
         }
 
@@ -180,6 +194,18 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn free_space_is_unsupported_unless_an_adapter_measures_it() {
+        let adapter = FixtureAdapter::default();
+        assert!(!adapter.supports(PlatformCapability::MeasureFreeSpace));
+        assert_eq!(
+            adapter.free_space(std::path::Path::new("anywhere")),
+            Err(PlatformError::Unsupported(
+                PlatformCapability::MeasureFreeSpace
+            ))
+        );
     }
 
     #[test]
