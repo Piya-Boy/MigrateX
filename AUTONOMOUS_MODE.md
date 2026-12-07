@@ -122,3 +122,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 6 Planning: candidates review fix | Completed slice | the case-insensitive variable key moved from the domain to the Windows adapter (`EnvironmentComponent::key`). Correction to b9413f6: 12 distinct mutations ran, not 13 (two re-ran after a test was strengthened).
 2026-12-08 | 6 Planning: freshness gate in plan validation | Completed slice | merge of feature/plan-freshness-gate
 2026-12-08 | 6 Planning: freshness gate review fix | Completed slice | the planning use case row now orders revalidate, approve, create job (a refresh drops approvals) and states the outcomes of a detected change correctly. One more mutation, approve accepts stale, failed a test: 11 in total for 104884b.
+2026-12-08 | 6 Planning: planning use case; item 6 Completed (ready plans on real devices wait on Q-003 pairing) | Completed | merge of feature/plan-use-case
