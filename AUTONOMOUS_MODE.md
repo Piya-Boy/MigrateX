@@ -4,7 +4,7 @@ Approved by the project owner on 2026-12-07.
 
 In this mode Claude works through `ROADMAP.md` continuously without waiting for user replies. It asks only about the escalation triggers in §4. Everything else it decides, records, and continues.
 
-Start: `/loop /autopilot` (self-paced), in bypass or auto permission mode so routine edits do not prompt. The deny rules in `.claude/settings.json` block destructive git and delete commands in every mode. Stop: interrupt the session (Esc).
+Start: `/loop /autopilot` or `/loop Read prompt.md and follow it.` (self-paced), in bypass or auto permission mode so routine edits do not prompt. The deny rules in `.claude/settings.json` block destructive git and delete commands in every mode. Stop: interrupt the session (Esc).
 
 All other project rules still apply (`CLAUDE.md`, `SECURITY.md`, `CODING_STANDARDS.md`, Migration Safety Rules). This document overrides only the rules it names.
 
