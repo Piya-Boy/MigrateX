@@ -19,13 +19,15 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
     KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_ROUTINE_FLAGS, REG_SAM_FLAGS,
     REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
 };
 
 /// Largest string value read, in bytes. A larger value is refused, never truncated.
 const MAX_VALUE_BYTES: u32 = 64 * 1024;
 /// Largest subkey name read, in UTF-16 units. Windows documents 255 characters.
 const MAX_NAME_UNITS: usize = 4096;
+/// Longest value name Windows allows (16,383 characters) plus the terminator.
+const MAX_VALUE_NAME_UNITS: usize = 16_384;
 /// Reads of a value that keeps growing between calls before giving up.
 const MAX_ATTEMPTS: usize = 4;
 
@@ -80,12 +82,7 @@ impl Key {
 
     /// Opens a subkey by a name from [`Key::subkey_names`], in the same view.
     pub fn open_subkey(&self, name: &[u16]) -> Result<Option<Self>, RegistryError> {
-        if name.contains(&0) {
-            return Err(RegistryError::InvalidName);
-        }
-        let mut name = name.to_vec();
-        name.push(0);
-        open(self.handle, &name, self.view)
+        open(self.handle, &terminated(name)?, self.view)
     }
 
     /// Names of the direct subkeys, as UTF-16 without a terminator. Names are kept
@@ -127,11 +124,56 @@ impl Key {
         }
     }
 
+    /// Names of the values in this key, as UTF-16 without a terminator, kept raw like
+    /// [`Key::subkey_names`]. The unnamed default value appears as an empty name.
+    pub fn value_names(&self) -> Result<Vec<Vec<u16>>, RegistryError> {
+        let mut names = Vec::new();
+        // Room for the longest value name Windows allows, plus the terminator.
+        let mut buffer = vec![0u16; MAX_VALUE_NAME_UNITS];
+        let mut index: u32 = 0;
+        loop {
+            let mut len = u32::try_from(buffer.len()).map_err(|_| RegistryError::TooLarge)?;
+            // SAFETY: `self.handle` is open (type invariant). `buffer` is valid for `len`
+            // u16 writes and `len` is a live u32. Reserved, type, data, and data-size
+            // pointers are null: the API allows a null data size when data is null.
+            let status = unsafe {
+                RegEnumValueW(
+                    self.handle,
+                    index,
+                    buffer.as_mut_ptr(),
+                    &mut len,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            match status {
+                ERROR_SUCCESS => {
+                    let len = (len as usize).min(buffer.len());
+                    names.push(buffer[..len].to_vec());
+                    index = index.checked_add(1).ok_or(RegistryError::TooLarge)?;
+                }
+                ERROR_NO_MORE_ITEMS => return Ok(names),
+                code => return Err(RegistryError::Win32(code)),
+            }
+        }
+    }
+
     /// A `REG_SZ` or `REG_EXPAND_SZ` value, unexpanded. `Ok(None)` when the value is
     /// missing or of another type. Invalid UTF-16 is replaced with U+FFFD.
     pub fn string(&self, name: &str) -> Result<Option<String>, RegistryError> {
-        let name = wide(name)?;
-        let Some((kind, mut size)) = self.value_info(&name)? else {
+        self.read_string(&wide(name)?)
+    }
+
+    /// [`Key::string`] for a raw name from [`Key::value_names`].
+    pub fn string_named(&self, name: &[u16]) -> Result<Option<String>, RegistryError> {
+        self.read_string(&terminated(name)?)
+    }
+
+    /// `name` is NUL-terminated.
+    fn read_string(&self, name: &[u16]) -> Result<Option<String>, RegistryError> {
+        let Some((kind, mut size)) = self.value_info(name)? else {
             return Ok(None);
         };
         if kind != REG_SZ && kind != REG_EXPAND_SZ {
@@ -262,6 +304,17 @@ fn open(parent: HKEY, path: &[u16], view: REG_SAM_FLAGS) -> Result<Option<Key>, 
     }
 }
 
+/// A raw name with a terminator added. A name that already contains NUL is refused:
+/// the API would stop reading it there.
+fn terminated(name: &[u16]) -> Result<Vec<u16>, RegistryError> {
+    if name.contains(&0) {
+        return Err(RegistryError::InvalidName);
+    }
+    let mut name = name.to_vec();
+    name.push(0);
+    Ok(name)
+}
+
 /// `text` as NUL-terminated UTF-16.
 fn wide(text: &str) -> Result<Vec<u16>, RegistryError> {
     if text.contains('\0') {
@@ -312,5 +365,10 @@ mod tests {
     fn names_with_nul_are_refused() {
         assert_eq!(wide("a\0b"), Err(RegistryError::InvalidName));
         assert_eq!(wide("ab"), Ok(vec![0x61, 0x62, 0]));
+        assert_eq!(
+            terminated(&[0x61, 0, 0x62]),
+            Err(RegistryError::InvalidName)
+        );
+        assert_eq!(terminated(&[0x61, 0x62]), Ok(vec![0x61, 0x62, 0]));
     }
 }

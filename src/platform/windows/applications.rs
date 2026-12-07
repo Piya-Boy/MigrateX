@@ -9,6 +9,7 @@
 use crate::domain::entities::inventory::{ApplicationInfo, Freshness};
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
+use super::platform_error;
 use super::registry::{Hive, Key, RegistryError, View};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -57,17 +58,18 @@ pub fn installed_applications() -> Result<Vec<ApplicationInfo>, PlatformError> {
         (Hive::LocalMachine, View::Bits32),
         (Hive::CurrentUser, View::Bits64),
     ];
+    let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
     let mut applications = Vec::new();
     for (hive, view) in sources {
-        let Some(root) = Key::open(hive, UNINSTALL, view).map_err(platform_error)? else {
+        let Some(root) = Key::open(hive, UNINSTALL, view).map_err(error)? else {
             continue;
         };
-        for name in root.subkey_names().map_err(platform_error)? {
+        for name in root.subkey_names().map_err(error)? {
             // A key removed since it was listed is no longer installed.
-            let Some(key) = root.open_subkey(&name).map_err(platform_error)? else {
+            let Some(key) = root.open_subkey(&name).map_err(error)? else {
                 continue;
             };
-            let entry = read_entry(&key).map_err(platform_error)?;
+            let entry = read_entry(&key).map_err(error)?;
             applications.extend(to_application(entry));
         }
     }
@@ -88,25 +90,6 @@ fn clean(value: Option<String>) -> Option<String> {
     value
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
-}
-
-/// The message carries only the error code: no key names or values (`SECURITY.md` §15).
-fn platform_error(error: RegistryError) -> PlatformError {
-    /// `ERROR_ACCESS_DENIED` (winerror.h).
-    const ACCESS_DENIED: u32 = 5;
-    let capability = PlatformCapability::DiscoverApplications;
-    let message = match error {
-        RegistryError::Win32(ACCESS_DENIED) => {
-            return PlatformError::ElevationRequired(capability);
-        }
-        RegistryError::Win32(code) => format!("registry read failed with Windows error {code}"),
-        RegistryError::TooLarge => "a registry name or value is too large".to_owned(),
-        RegistryError::InvalidName => "a registry name contains a NUL character".to_owned(),
-    };
-    PlatformError::Failed {
-        capability,
-        message,
-    }
 }
 
 #[cfg(test)]
@@ -168,18 +151,6 @@ mod tests {
         other_version.version = Some("2".to_owned());
         let list = without_exact_duplicates(vec![a.clone(), other_version.clone(), a.clone()]);
         assert_eq!(list, [a, other_version]);
-    }
-
-    #[test]
-    fn errors_map_without_registry_contents() {
-        assert_eq!(
-            platform_error(RegistryError::Win32(5)),
-            PlatformError::ElevationRequired(PlatformCapability::DiscoverApplications)
-        );
-        assert_eq!(
-            platform_error(RegistryError::Win32(1015)).to_string(),
-            "DiscoverApplications failed: registry read failed with Windows error 1015"
-        );
     }
 
     /// Reads the real registry, so it never runs by default. Run by hand:

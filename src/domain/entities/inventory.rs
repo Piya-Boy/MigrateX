@@ -93,9 +93,74 @@ impl EnvironmentComponent {
     }
 }
 
+/// Parts of a variable name that suggest a secret (`SECURITY.md` §7.2: passwords,
+/// tokens, API and private keys, certificates, credentials). Matched anywhere in the
+/// upper-cased name, so it masks more than it misses: `KEYBOARD` also matches.
+const SECRET_NAME_PARTS: &[&str] = &[
+    "PASS",
+    "PWD",
+    "SECRET",
+    "TOKEN",
+    "CRED",
+    "AUTH",
+    "KEY",
+    "PRIVATE",
+    "CERT",
+    "SESSION",
+    "COOKIE",
+    "SIGNATURE",
+    "CONN",
+];
+
+/// Whether an environment variable may hold a secret, from its name or value
+/// (`SECURITY.md` §7.2: detect sensitive information where technically possible).
+///
+/// A heuristic that errs toward masking: a false positive hides a harmless value,
+/// a false negative shows a secret. Values flagged: a URL with credentials before
+/// the host (`scheme://user:pass@host`) and PEM blocks (`-----BEGIN`).
+pub fn may_hold_secret(name: &str, value: &str) -> bool {
+    let name = name.to_uppercase();
+    if SECRET_NAME_PARTS.iter().any(|part| name.contains(part)) {
+        return true;
+    }
+    let url_with_credentials = value.match_indices("://").any(|(start, _)| {
+        let rest = &value[start + 3..];
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        authority.contains('@')
+    });
+    url_with_credentials || value.contains("-----BEGIN")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_heuristic_masks_names_and_values() {
+        for name in [
+            "GITHUB_TOKEN",
+            "aws_secret_access_key",
+            "DB_PASSWORD",
+            "npm_config__auth",
+            "OPENAI_API_KEY",
+            "SSL_CERT_FILE",
+            "DATABASE_CONN",
+            "PGPASSWORD",
+        ] {
+            assert!(may_hold_secret(name, "x"), "{name}");
+        }
+        for name in ["Path", "TEMP", "OneDrive", "JAVA_HOME", "GOPATH"] {
+            assert!(!may_hold_secret(name, r"C:\Tools"), "{name}");
+        }
+        assert!(may_hold_secret(
+            "DATABASE_URL",
+            "postgres://u:p@db:5432/app"
+        ));
+        assert!(may_hold_secret("X", "https://u@host/a@b"));
+        assert!(!may_hold_secret("HOMEPAGE", "https://example.com/@user"));
+        assert!(!may_hold_secret("MAILTO", "someone@example.com"));
+        assert!(may_hold_secret("X", "-----BEGIN PRIVATE KEY-----"));
+    }
 
     #[test]
     fn stale_never_usable_unverified_needs_approval() {

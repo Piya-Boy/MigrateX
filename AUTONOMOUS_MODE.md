@@ -99,3 +99,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 3 Platform: adapter trait | Completed slice | merge of feature/platform-adapter-trait. Corrections: 30525ca says 82 tests (81 ran); dfe8c1e says 87 (85 ran). Counts are now summed from cargo output.
 2026-12-08 | 3 Platform: Windows installed applications (windows-sys, ADR 0003) | Completed slice | merge of feature/windows-registry-apps
 2026-12-08 | 3 Platform: Windows applications review fixes | Completed slice | merge of feature/windows-registry-apps. Corrections to df76156: 11 mutations ran, not 12; its "no duplicates" check cannot detect a broken 32-bit view (results are deduplicated first). Independent oracle (PowerShell, 64-bit): named entries HKLM 64-bit 58, WOW6432Node 103, HKCU 13; sum 174 matches the adapter's 174.
+2026-12-08 | 3 Platform: Windows user environment variables | Completed slice | merge of feature/windows-environment
