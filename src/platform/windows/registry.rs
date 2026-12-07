@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Registry::{
     RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
 };
 
-/// Largest string value read, in bytes. A larger value is refused, never truncated.
+/// Largest value read, of any type, in bytes. A larger value is refused, never truncated.
 const MAX_VALUE_BYTES: u32 = 64 * 1024;
 /// Largest subkey name read, in UTF-16 units. Windows documents 255 characters.
 const MAX_NAME_UNITS: usize = 4096;
@@ -351,9 +351,10 @@ fn received(mut buffer: Vec<u8>, written: u32) -> Vec<u8> {
     buffer
 }
 
-/// The string in UTF-16LE `bytes`. An odd trailing byte is dropped, and the text ends
-/// at the first NUL whether or not one was stored.
-pub fn decode(bytes: &[u8]) -> String {
+/// The string in UTF-16LE `bytes`, for display. An odd trailing byte is dropped, the
+/// text ends at the first NUL whether or not one was stored, and invalid UTF-16 is
+/// replaced.
+fn decode(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))

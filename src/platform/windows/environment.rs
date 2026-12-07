@@ -13,7 +13,7 @@ use crate::platform::abstraction::{PlatformCapability, PlatformError};
 
 use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
 
-use super::registry::{Hive, Key, RegistryError, View, decode};
+use super::registry::{Hive, Key, RegistryError, View};
 use super::{entry_problem, platform_error};
 
 const USER_ENVIRONMENT: &str = "Environment";
@@ -36,13 +36,38 @@ pub fn to_component(name: String, value: ComponentValue) -> EnvironmentComponent
 }
 
 /// A stored value with its registry type kept, so it can be restored as it was:
-/// `REG_EXPAND_SZ` stays expandable, and other types stay as raw data.
+/// `REG_EXPAND_SZ` stays expandable. A string that would not read back unchanged, and
+/// any other type, stays as raw data.
 pub fn to_value(kind: REG_VALUE_TYPE, bytes: Vec<u8>) -> ComponentValue {
-    match kind {
-        REG_SZ => ComponentValue::Text(decode(&bytes)),
-        REG_EXPAND_SZ => ComponentValue::Expandable(decode(&bytes)),
-        native_type => ComponentValue::Raw { native_type, bytes },
+    let text = match kind {
+        REG_SZ | REG_EXPAND_SZ => exact_text(&bytes),
+        _ => None,
+    };
+    match (kind, text) {
+        (REG_SZ, Some(text)) => ComponentValue::Text(text),
+        (REG_EXPAND_SZ, Some(text)) => ComponentValue::Expandable(text),
+        (native_type, _) => ComponentValue::Raw { native_type, bytes },
     }
+}
+
+/// The text in UTF-16LE `bytes`, only when writing it back gives the same string: an
+/// even byte count, no NUL before the trailing terminators, and valid UTF-16. Anything
+/// else would lose data if read as text.
+fn exact_text(bytes: &[u8]) -> Option<String> {
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    while units.last() == Some(&0) {
+        units.pop();
+    }
+    if units.contains(&0) {
+        return None;
+    }
+    String::from_utf16(&units).ok()
 }
 
 /// Reads every user variable, unexpanded (`%USERPROFILE%` stays as written), with its
@@ -126,6 +151,32 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn strings_that_would_not_read_back_unchanged_stay_raw() {
+        let raw = |kind, bytes: Vec<u8>| ComponentValue::Raw {
+            native_type: kind,
+            bytes,
+        };
+        // A normal value with its terminator is text.
+        let mut terminated = utf16(r"C:\Tools");
+        terminated.extend([0, 0]);
+        assert_eq!(to_value(REG_SZ, terminated), text(r"C:\Tools"));
+        // A lone surrogate is not valid UTF-16.
+        let surrogate = vec![0x00, 0xD8, 0x41, 0x00];
+        assert_eq!(to_value(REG_SZ, surrogate.clone()), raw(REG_SZ, surrogate));
+        // Text after an embedded NUL would be cut off.
+        let mut embedded = utf16("a");
+        embedded.extend([0, 0]);
+        embedded.extend(utf16("hidden"));
+        assert_eq!(
+            to_value(REG_EXPAND_SZ, embedded.clone()),
+            raw(REG_EXPAND_SZ, embedded)
+        );
+        // An odd byte count would drop the last byte.
+        let odd = vec![0x41, 0x00, 0x42];
+        assert_eq!(to_value(REG_SZ, odd.clone()), raw(REG_SZ, odd));
     }
 
     #[test]

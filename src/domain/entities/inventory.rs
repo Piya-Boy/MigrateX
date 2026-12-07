@@ -58,9 +58,9 @@ pub enum ComponentValue {
     /// is read, such as a Windows `REG_EXPAND_SZ`. It must be restored as expandable,
     /// or the references stop working.
     Expandable(String),
-    /// Data that is not text, kept byte for byte. `native_type` is the source
-    /// platform's own type code: restoring on another platform must refuse it, never
-    /// reinterpret it.
+    /// Data that is not text, or text that would not read back unchanged, kept as the
+    /// platform returned it. `native_type` is the source platform's own type code:
+    /// restoring on another platform must refuse it, never reinterpret it.
     Raw { native_type: u32, bytes: Vec<u8> },
 }
 
