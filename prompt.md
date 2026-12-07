@@ -23,7 +23,7 @@ Do one roadmap item, or one verifiable slice of a large item:
 
 1. Branch from `main`.
 2. Research per `RESEARCH.md` when the item needs a library, API, or tool.
-3. Implement within scope. Use fixtures in tests. Never touch real user data.
+3. Implement within scope. Use fixtures in tests. Never touch real user data. For UI work, follow `design/UI_PORT_PROMPT.md`.
 4. Verify. All four must pass:
    `cargo build`, `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`.
 5. Review the diff and run the `SECURITY.md` §20 questions.
