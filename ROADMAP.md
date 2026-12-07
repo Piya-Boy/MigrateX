@@ -56,4 +56,4 @@ From `PRD.md` §12. Not scheduled.
 
 ## Blockers
 
-None. Open questions: `QUESTIONS.md` (Q-001: no git remote, push only).
+None.

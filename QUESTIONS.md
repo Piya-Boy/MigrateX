@@ -6,14 +6,13 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+None.
+
+## Resolved
+
 ### Q-001 — Git remote for push
 
 - Raised: 2026-12-07
 - Trigger: §4.6 (adding a remote)
-- Blocks: pushing only. Work continues and commits stay local.
 - Question: The repository has no remote. Which remote URL should `main` push to?
-- Answer:
-
-## Resolved
-
-None.
+- Answer: `https://github.com/Piya-Boy/MigrateX.git` (public). Added as `origin` on 2026-12-07.
