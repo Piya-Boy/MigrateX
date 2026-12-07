@@ -48,14 +48,15 @@ pub fn space(letter: char) -> Option<(u64, u64)> {
     let root = root_path(letter);
     let mut free_to_caller: u64 = 0;
     let mut total_to_caller: u64 = 0;
-    // SAFETY: `root` is a NUL-terminated path that outlives the call. The two out
-    // pointers are live u64s; the third is null, which the API allows.
+    let mut total_free: u64 = 0;
+    // SAFETY: `root` is a NUL-terminated path that outlives the call. All three out
+    // pointers are live u64s.
     let ok = unsafe {
         GetDiskFreeSpaceExW(
             root.as_ptr(),
             &mut free_to_caller,
             &mut total_to_caller,
-            std::ptr::null_mut(),
+            &mut total_free,
         )
     };
     (ok != 0).then_some((total_to_caller, free_to_caller))
