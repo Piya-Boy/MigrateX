@@ -81,7 +81,11 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Slice | Status | Notes |
 |---|---|---|
 | `PlatformAdapter` trait | Completed | 2026-12-08. `src/platform/abstraction/mod.rs`: read-only trait over the domain types (`ApplicationInfo`, `EnvironmentComponent`, `DeviceCapabilities`), `supports()` plus explicit `Unsupported` errors (`ARCHITECTURE.md` §4), `ElevationRequired` and `Failed`. Test-only `FixtureAdapter`. The environment snapshot type comes with item 5. |
-| Windows adapter | Pending | Needs the `windows` or `windows-sys` crate (pre-approved, `AUTONOMOUS_MODE.md` §2); vet before adding. |
+| Windows adapter: installed applications | Completed | 2026-12-08. `src/platform/windows/applications.rs` reads the uninstall keys (HKLM 64-bit and 32-bit views, HKCU) through a read-only registry module (`registry.rs`, the only `unsafe` code, ADR 0003) using `windows-sys` 0.61.2. Entries without a display name are skipped; only exact duplicates are merged; any read failure fails the scan. `EstimatedSize` is read as kilobytes. Filtering by `SystemComponent` is not done: no Microsoft source confirms the value name. |
+| Windows adapter: environment components | Pending | Read persisted variables from `HKEY_CURRENT_USER\Environment` and the system environment key, not the process environment. |
+| Windows adapter: system diagnostics | Pending | Fill `DeviceCapabilities`. |
+| Windows adapter: `PlatformAdapter` implementation | Pending | Once all three operations exist. |
+| Per-entry scan problems | Pending | Today one malformed or oversized uninstall value fails the whole application scan (fail-closed, since the trait cannot return partial results). Any process the user runs can write `HKEY_CURRENT_USER` uninstall entries. Replace with per-entry problems and `Unverified` findings in item 5. |
 
 ## Future Releases
 

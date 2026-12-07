@@ -25,6 +25,9 @@ const UI_CRATES: &[&str] = &["egui", "eframe"];
 /// Identifiers that mark a dependency on Windows APIs.
 const WINDOWS_CRATES: &[&str] = &["windows::", "windows_sys::", "winapi::"];
 
+/// `unsafe` code and overrides of the `unsafe_code` lint (`SECURITY.md` §17, ADR 0003).
+const UNSAFE: &[&str] = &["unsafe", "unsafe_code"];
+
 fn rust_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
@@ -62,9 +65,18 @@ fn mentions_crate(line: &str, krate: &str) -> bool {
     })
 }
 
-fn violations(dir: &Path, needles: &[&str], exact_ident: bool) -> Vec<String> {
+/// Lines under `dir` that mention a needle, skipping files under `allowed`.
+fn violations(
+    dir: &Path,
+    needles: &[&str],
+    exact_ident: bool,
+    allowed: Option<&Path>,
+) -> Vec<String> {
     let mut found = Vec::new();
     for file in rust_files(dir) {
+        if allowed.is_some_and(|allowed| file.starts_with(allowed)) {
+            continue;
+        }
         for (number, line) in code_lines(&file) {
             for needle in needles {
                 let hit = if exact_ident {
@@ -85,7 +97,12 @@ fn violations(dir: &Path, needles: &[&str], exact_ident: bool) -> Vec<String> {
 fn non_ui_layers_do_not_depend_on_ui_framework() {
     let mut found = Vec::new();
     for layer in UI_FREE_LAYERS {
-        found.extend(violations(&Path::new(SRC).join(layer), UI_CRATES, true));
+        found.extend(violations(
+            &Path::new(SRC).join(layer),
+            UI_CRATES,
+            true,
+            None,
+        ));
     }
     assert!(
         found.is_empty(),
@@ -97,15 +114,21 @@ fn non_ui_layers_do_not_depend_on_ui_framework() {
 #[test]
 fn windows_apis_only_in_windows_adapter() {
     let windows_dir = Path::new(SRC).join("platform").join("windows");
-    let found: Vec<String> = violations(Path::new(SRC), WINDOWS_CRATES, false)
-        .into_iter()
-        .filter(|hit| {
-            !Path::new(hit.split(':').next().unwrap_or_default()).starts_with(&windows_dir)
-        })
-        .collect();
+    let found = violations(Path::new(SRC), WINDOWS_CRATES, false, Some(&windows_dir));
     assert!(
         found.is_empty(),
         "Windows APIs used outside src/platform/windows:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn unsafe_code_only_in_windows_adapter() {
+    let windows_dir = Path::new(SRC).join("platform").join("windows");
+    let found = violations(Path::new(SRC), UNSAFE, true, Some(&windows_dir));
+    assert!(
+        found.is_empty(),
+        "unsafe code outside src/platform/windows:\n{}",
         found.join("\n")
     );
 }
