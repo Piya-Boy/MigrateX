@@ -1,0 +1,58 @@
+# ROADMAP.md
+# MigrateX — Roadmap
+
+Tracking rules: `ROADMAP_GUIDELINES.md`.
+Statuses: `Pending`, `In Progress`, `Completed`, `Blocked`, `Deferred`.
+
+## Phase 0 — Project Setup
+
+| Item | Status | Notes |
+|---|---|---|
+| Project documentation (SPEC, PRD, ARCHITECTURE, DESIGN, SECURITY, guidelines) | Completed | SPEC, PRD, ARCHITECTURE approved 2026-12-07. |
+| Resolve doc conflicts | Completed | Status set follows `SPEC.md` §18 (DESIGN updated). "Dashboard first" applies to UI screens only; core order follows `ARCHITECTURE.md` §21. |
+| `README.md` | Completed | |
+| Remove duplicated security sections (SPEC §17, ARCHITECTURE §9 point to `SECURITY.md`) | Completed | |
+| `CLAUDE.md` aligned with existing docs | Completed | Fixed references to missing files, added commands and source layout. |
+| Security documentation (`SECURITY.md`) | Completed | Referenced from `CLAUDE.md`. |
+| Initialize git repository + `.gitignore` | Completed | No commits yet. |
+| Research policy (`RESEARCH.md`) | Completed | Referenced from `CLAUDE.md`. |
+| Create Cargo project (single crate, layout per `ARCHITECTURE.md` §16) | Pending | |
+
+## Phase 1 — Initial Release (Windows)
+
+Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Project foundation and domain models | Pending |
+| 2 | Platform abstraction and Windows adapter | Pending |
+| 3 | Device management | Pending |
+| 4 | Diagnostics and scanning | Pending |
+| 5 | Migration planning | Pending |
+| 6 | Migration strategy registry | Pending |
+| 7 | Dependency management | Pending |
+| 8 | Package management | Pending |
+| 9 | Security services | Pending |
+| 10 | Transfer providers | Pending |
+| 11 | Job management | Pending |
+| 12 | Restore engine | Pending |
+| 13 | Verification and reporting | Pending |
+| 14 | Plugin infrastructure | Pending |
+| 15 | UI integration and refinement | Pending |
+
+## Future Releases
+
+From `PRD.md` §12. Not scheduled.
+
+| Item | Status |
+|---|---|
+| Linux support | Deferred |
+| macOS support | Deferred |
+| Additional platform adapters | Deferred |
+| Expanded migration plugins | Deferred |
+| Optional cloud services | Deferred |
+| Additional automation capabilities | Deferred |
+
+## Blockers
+
+None.
