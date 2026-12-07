@@ -135,3 +135,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 10 Security: audit log, review fix | Completed slice | a failed write closes the log; inserted-entry test; caller hand-off for append mode and ChainEnd.
 2026-12-08 | 10 Security: sensitive data authorization | Completed slice | merge of feature/secret-consent
 2026-12-08 | 10 Security: review fix; item 10 Completed (plugin permissions Deferred to item 15, device credentials Deferred to item 4) | Completed | item 9 resume steps account for include_secrets; consent set before MigrationJob::new.
+2026-12-08 | 11 Transfer: storage folder; network slices Blocked (Q-003); cloud Deferred | Blocked | merge of feature/storage-transfer
