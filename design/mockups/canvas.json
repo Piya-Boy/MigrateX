@@ -1,0 +1,268 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-06T16:44:52Z"
+ },
+ "title": "MigrateX Desktop UI",
+ "launch": {
+  "view": "focused",
+  "file": "Main.dc.html"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1440,
+   "h": 900,
+   "title": "MigrateX app (play this)",
+   "expand": "fill",
+   "is_interactive": true
+  },
+  "Icon.dc.html": {
+   "x": 0,
+   "y": 1340,
+   "w": 80,
+   "h": 80
+  },
+  "Dashboard.dc.html": {
+   "x": 160,
+   "y": 1340,
+   "w": 1200,
+   "h": 1300
+  },
+  "NewMigration.dc.html": {
+   "x": 0,
+   "y": 3120,
+   "w": 1120,
+   "h": 780
+  },
+  "Diagnostics.dc.html": {
+   "x": 1200,
+   "y": 3120,
+   "w": 1120,
+   "h": 780
+  },
+  "Scanner.dc.html": {
+   "x": 2400,
+   "y": 3120,
+   "w": 1120,
+   "h": 780
+  },
+  "Items.dc.html": {
+   "x": 3600,
+   "y": 3120,
+   "w": 1120,
+   "h": 780
+  },
+  "Methods.dc.html": {
+   "x": 0,
+   "y": 4020,
+   "w": 1120,
+   "h": 780
+  },
+  "Deps.dc.html": {
+   "x": 1200,
+   "y": 4020,
+   "w": 1120,
+   "h": 780
+  },
+  "PackageCfg.dc.html": {
+   "x": 0,
+   "y": 5280,
+   "w": 1120,
+   "h": 780
+  },
+  "BackupCfg.dc.html": {
+   "x": 1200,
+   "y": 5280,
+   "w": 1120,
+   "h": 780
+  },
+  "TransferCfg.dc.html": {
+   "x": 2400,
+   "y": 5280,
+   "w": 1120,
+   "h": 780
+  },
+  "Validation.dc.html": {
+   "x": 3600,
+   "y": 5280,
+   "w": 1120,
+   "h": 780
+  },
+  "Preview.dc.html": {
+   "x": 0,
+   "y": 6180,
+   "w": 1120,
+   "h": 780
+  },
+  "Conflicts.dc.html": {
+   "x": 1200,
+   "y": 6180,
+   "w": 1120,
+   "h": 780
+  },
+  "Confirm.dc.html": {
+   "x": 2400,
+   "y": 6180,
+   "w": 1120,
+   "h": 780
+  },
+  "Progress.dc.html": {
+   "x": 0,
+   "y": 7440,
+   "w": 1120,
+   "h": 780
+  },
+  "Recovery.dc.html": {
+   "x": 1200,
+   "y": 7440,
+   "w": 1120,
+   "h": 780
+  },
+  "Verification.dc.html": {
+   "x": 2400,
+   "y": 7440,
+   "w": 1120,
+   "h": 780
+  },
+  "Results.dc.html": {
+   "x": 3600,
+   "y": 7440,
+   "w": 1120,
+   "h": 780
+  },
+  "Devices.dc.html": {
+   "x": 0,
+   "y": 8700,
+   "w": 1120,
+   "h": 780
+  },
+  "Discovery.dc.html": {
+   "x": 1200,
+   "y": 8700,
+   "w": 1120,
+   "h": 780
+  },
+  "DeviceDetails.dc.html": {
+   "x": 2400,
+   "y": 8700,
+   "w": 1120,
+   "h": 780
+  },
+  "Jobs.dc.html": {
+   "x": 0,
+   "y": 9960,
+   "w": 1120,
+   "h": 780
+  },
+  "Packages.dc.html": {
+   "x": 1200,
+   "y": 9960,
+   "w": 1120,
+   "h": 780
+  },
+  "Notifications.dc.html": {
+   "x": 2400,
+   "y": 9960,
+   "w": 1120,
+   "h": 780
+  },
+  "Reports.dc.html": {
+   "x": 3600,
+   "y": 9960,
+   "w": 1120,
+   "h": 780
+  },
+  "Plugins.dc.html": {
+   "x": 0,
+   "y": 10860,
+   "w": 1120,
+   "h": 780
+  },
+  "Settings.dc.html": {
+   "x": 1200,
+   "y": 10860,
+   "w": 1120,
+   "h": 780
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Icon.dc.html",
+  "Dashboard.dc.html",
+  "NewMigration.dc.html",
+  "Diagnostics.dc.html",
+  "Scanner.dc.html",
+  "Items.dc.html",
+  "Methods.dc.html",
+  "Deps.dc.html",
+  "PackageCfg.dc.html",
+  "BackupCfg.dc.html",
+  "TransferCfg.dc.html",
+  "Validation.dc.html",
+  "Preview.dc.html",
+  "Conflicts.dc.html",
+  "Confirm.dc.html",
+  "Progress.dc.html",
+  "Recovery.dc.html",
+  "Verification.dc.html",
+  "Results.dc.html",
+  "Devices.dc.html",
+  "Discovery.dc.html",
+  "DeviceDetails.dc.html",
+  "Jobs.dc.html",
+  "Packages.dc.html",
+  "Notifications.dc.html",
+  "Reports.dc.html",
+  "Plugins.dc.html",
+  "Settings.dc.html"
+ ],
+ "notes": {
+  "t1": {
+   "x": 0,
+   "y": 1060,
+   "text": "Foundation: design tokens and dashboard",
+   "kind": "title1",
+   "maxW": 4720
+  },
+  "t2": {
+   "x": 0,
+   "y": 2840,
+   "text": "Migration workflow 1 of 3: setup and selection",
+   "kind": "title1",
+   "maxW": 4720
+  },
+  "t3": {
+   "x": 0,
+   "y": 5000,
+   "text": "Migration workflow 2 of 3: package and review",
+   "kind": "title1",
+   "maxW": 4720
+  },
+  "t4": {
+   "x": 0,
+   "y": 7160,
+   "text": "Migration workflow 3 of 3: run, recover, verify",
+   "kind": "title1",
+   "maxW": 4720
+  },
+  "t5": {
+   "x": 0,
+   "y": 8420,
+   "text": "Devices",
+   "kind": "title1",
+   "maxW": 4720
+  },
+  "t6": {
+   "x": 0,
+   "y": 9680,
+   "text": "Operations",
+   "kind": "title1",
+   "maxW": 4720
+  }
+ },
+ "designSystems": []
+}
