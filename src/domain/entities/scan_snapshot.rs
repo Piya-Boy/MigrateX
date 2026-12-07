@@ -12,6 +12,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::Hash;
 
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
@@ -148,7 +149,6 @@ impl ScanSnapshot {
             || downgraded_all(self.applications.clone(), |a| &mut a.freshness),
             || self.applications.clone(),
         );
-        // Windows variable names are case-insensitive.
         let environment = outcome.merge(
             ScanArea::Environment,
             results.environment,
@@ -156,7 +156,7 @@ impl ScanSnapshot {
                 carry_missing(
                     found,
                     &self.environment,
-                    |c| c.name.to_lowercase(),
+                    EnvironmentComponent::identity,
                     |c| &mut c.freshness,
                 )
             },
@@ -386,13 +386,13 @@ impl<'a> Outcome<'a> {
 /// one of them, so it is kept, downgraded, rather than read as uninstalled
 /// (`SPEC.md` §6: preserve prior results after partial failures). Findings are matched
 /// by `key`.
-fn carry_missing<T: Clone>(
+fn carry_missing<T: Clone, K: Eq + Hash>(
     mut found: Vec<T>,
     previous: &[T],
-    key: impl Fn(&T) -> String,
+    key: impl Fn(&T) -> K,
     freshness: impl Fn(&mut T) -> &mut Freshness,
 ) -> Vec<T> {
-    let present: HashSet<String> = found.iter().map(&key).collect();
+    let present: HashSet<K> = found.iter().map(&key).collect();
     for old in previous {
         if !present.contains(&key(old)) {
             let mut item = old.clone();
@@ -441,6 +441,7 @@ mod tests {
     fn var(name: &str) -> EnvironmentComponent {
         EnvironmentComponent {
             kind: ComponentKind::EnvironmentVariable,
+            key: name.to_owned(),
             name: name.to_owned(),
             version: None,
             value: Some(ComponentValue::Text("v".to_owned())),
@@ -718,7 +719,11 @@ mod tests {
                 unreadable: vec!["an uninstall entry could not be read".to_owned()],
             }),
             environment: AreaScan::Scanned(Findings {
-                found: vec![var("PATH")],
+                // Renamed in case only; the adapter gives it the same key.
+                found: vec![EnvironmentComponent {
+                    key: "Path".to_owned(),
+                    ..var("PATH")
+                }],
                 unreadable: vec!["a user variable could not be read".to_owned()],
             }),
             ..ok()
@@ -734,7 +739,8 @@ mod tests {
         assert_eq!(freshness("New"), Some(Freshness::Current));
         assert_eq!(freshness("Foo"), Some(Freshness::Unverified));
         assert_eq!(after.applications().len(), 3);
-        // `Path` and `PATH` are the same variable; only `TOKEN` is carried.
+        // `Path` and `PATH` share a key, so they are one finding; only `TOKEN` is
+        // carried.
         let names: Vec<_> = after
             .environment()
             .iter()
@@ -745,6 +751,43 @@ mod tests {
             [
                 ("PATH", Freshness::Current),
                 ("TOKEN", Freshness::Unverified)
+            ]
+        );
+    }
+
+    #[test]
+    fn components_of_another_kind_are_not_the_same_finding() {
+        let runtime = EnvironmentComponent {
+            kind: ComponentKind::Runtime,
+            ..var("Path")
+        };
+        let before = ScanSnapshot::first(
+            DeviceId::new("local").expect("id"),
+            ScanResults {
+                environment: AreaScan::Scanned(Findings::complete(vec![
+                    var("Path"),
+                    runtime.clone(),
+                ])),
+                ..ok()
+            },
+        );
+        let after = before.refresh(ScanResults {
+            environment: AreaScan::Scanned(Findings {
+                found: vec![var("Path")],
+                unreadable: vec!["x".to_owned()],
+            }),
+            ..ok()
+        });
+        let kept: Vec<_> = after
+            .environment()
+            .iter()
+            .map(|c| (c.kind, c.freshness))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (ComponentKind::EnvironmentVariable, Freshness::Current),
+                (ComponentKind::Runtime, Freshness::Unverified)
             ]
         );
     }

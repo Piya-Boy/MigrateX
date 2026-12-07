@@ -6,6 +6,7 @@ pub mod dependency;
 pub mod device;
 pub mod device_capabilities;
 pub mod inventory;
+pub mod migration_candidate;
 pub mod migration_item;
 pub mod migration_job;
 pub mod migration_plan;
