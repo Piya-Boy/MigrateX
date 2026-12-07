@@ -115,3 +115,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 5 Scanning: CPU and GPU diagnostics | Completed slice | merge of feature/cpu-gpu-diagnostics. SECURITY.md 17 review of the new EnumDisplayDevicesW unsafe block (advisor, after e562da2): passed. Review fix: until_nul had no test.
 2026-12-08 | 5 Scanning: disk kind researched, deferred with OS build | Deferred | merge of docs/disk-kind-deferred
 2026-12-08 | 5 Scanning: change detection (domain and use case) | Completed slice | merge of feature/change-detection
+2026-12-08 | 5 Scanning: change detection review fixes | Completed slice | merge of feature/change-detection. Advisor review: no logic bug; the needs_rescan mutation that hides a change (any two fingerprints match) fails 3 tests. A snapshot of another device is no longer reused. ARCHITECTURE.md 4 notes the implemented adapter refinement.

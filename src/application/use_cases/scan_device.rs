@@ -27,13 +27,14 @@ pub fn scan(adapter: &dyn PlatformAdapter) -> ScanResults {
 }
 
 /// The first snapshot of a device, or a refresh of its previous one that rescans only
-/// the areas that may have changed.
+/// the areas that may have changed. A previous snapshot of another device is ignored:
+/// its findings must never be kept for this one.
 pub fn scan_snapshot(
     adapter: &dyn PlatformAdapter,
     device: DeviceId,
     previous: Option<&ScanSnapshot>,
 ) -> ScanSnapshot {
-    let Some(snapshot) = previous else {
+    let Some(snapshot) = previous.filter(|s| s.device() == &device) else {
         return ScanSnapshot::first(device, scan(adapter));
     };
     let mut marked = snapshot.clone();
@@ -364,6 +365,15 @@ mod tests {
         let after = again(&adapter, &before);
         assert_eq!(adapter.scans(), (1, 1));
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn snapshot_of_another_device_is_not_reused() {
+        let adapter = Tracked::new(device());
+        let other = scan_snapshot(&adapter, DeviceId::new("other").expect("id"), None);
+        let local = again(&adapter, &other);
+        assert_eq!(adapter.scans(), (2, 2));
+        assert_eq!(local.device(), &DeviceId::new("local").expect("id"));
     }
 
     #[test]
