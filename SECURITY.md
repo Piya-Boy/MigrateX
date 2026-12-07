@@ -323,6 +323,12 @@ Runtime-specific requirements:
 
 Use appropriate Rust ecosystem tools, including Cargo auditing and dependency analysis where available.
 
+Enforcement in this repository:
+
+- `dependency-allowlist.txt` lists every permitted crate with its expected repository. `tests/dependencies.rs` fails on any crate not listed, in the wrong section, not pinned exactly, or sourced from git or a path.
+- `scripts/vet_crate.py` checks a crate on crates.io before adding it: it must exist, its repository must match, and it must meet minimum download, age, and not-yanked thresholds. This guards against hallucinated and typo-squatted crate names.
+- `deny.toml` (`cargo deny check`) allows crates.io only, fails on RustSec vulnerabilities, unsound, unmaintained, or yanked crates, wildcard versions, and unapproved licenses.
+
 ## 11. Privilege and Permission Management
 
 MigrateX must follow the principle of least privilege.

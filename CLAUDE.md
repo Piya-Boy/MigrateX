@@ -57,14 +57,23 @@ Research must be completed before making major technical decisions or implementi
 
 ## Commands
 
-Run all four before reporting a task as done:
+Run all five before reporting a task as done:
 
 ```sh
 cargo build
 cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+cargo deny check
 ```
+
+`cargo deny` needs `cargo install --locked cargo-deny@0.22.3`.
+
+## Dependency Rules
+
+- Only crates in `dependency-allowlist.txt`, pinned exactly (`"=1.2.3"`), from crates.io. `tests/dependencies.rs` and `deny.toml` enforce this.
+- Before adding a crate: confirm it exists and is the real one with `python scripts/vet_crate.py <crate> <version> <expected-repository>`. Never add a crate from memory alone.
+- Adding a crate to the allowlist needs owner approval unless `AUTONOMOUS_MODE.md` §2 pre-approves it.
 
 ## Source Layout
 

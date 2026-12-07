@@ -17,7 +17,7 @@ Each iteration completes one roadmap item, or one verifiable slice of a large it
 3. **Branch.** Create a branch from `main` named per `GIT_WORKFLOW.md` (for example `feature/domain-models`). Set the item to `In Progress`.
 4. **Research.** If the item needs a library, API, or tool decision, follow `RESEARCH.md` first.
 5. **Implement.** Stay inside the item's scope (`WORKFLOW.md` §4). Write tests with fixtures only.
-6. **Verify.** Run `cargo build`, `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`. All four must pass.
+6. **Verify.** Run `cargo build`, `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check`. All five must pass.
 7. **Review.** Review the diff. Run the `SECURITY.md` §20 questions. Remove debug code.
 8. **Document.** Update affected docs and `ROADMAP.md`. Set the item to `Completed` only after step 6 passes.
 9. **Commit.** Commit with a Conventional Commits message. Merge into `main` with `git merge --no-ff`. Delete the merged branch with `git branch -d`.
@@ -29,7 +29,11 @@ Each iteration completes one roadmap item, or one verifiable slice of a large it
 
 These decisions need no question. Record each one.
 
-- **Dependencies.** Crates named in the project docs: `egui`, `eframe`, `egui_extras` (same project as egui), `aes-gcm`, `argon2`. UI assets named in `DESIGN.md` §2 and `design/mockups/README.md`: Lucide icons and the fonts Inter, Noto Sans Thai, and JetBrains Mono, vendored with their license files. Foundational crates: `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `uuid`, `zeroize`, `sha2` (SHA-256 package hashes, `SECURITY.md` §8), `rand_core`/`getrandom` (for CSPRNG and nonces), `tempfile` (tests only). Platform bindings: Microsoft's `windows` or `windows-sys` crate, used only in `src/platform/windows/`. Each new crate still needs research per `RESEARCH.md`, a pinned version, and a note in the commit message.
+- **Dependencies.** Crates named in the project docs: `egui`, `eframe`, `egui_extras` (same project as egui), `aes-gcm`, `argon2`. UI assets named in `DESIGN.md` §2 and `design/mockups/README.md`: Lucide icons and the fonts Inter, Noto Sans Thai, and JetBrains Mono, vendored with their license files. Foundational crates: `serde`, `serde_json`, `thiserror`, `tracing`, `tracing-subscriber`, `uuid`, `zeroize`, `sha2` (SHA-256 package hashes, `SECURITY.md` §8), `rand_core`/`getrandom` (for CSPRNG and nonces), `tempfile` (tests only). Platform bindings: Microsoft's `windows` or `windows-sys` crate, used only in `src/platform/windows/`. The list with expected repositories lives in `dependency-allowlist.txt`. Before adding any of them to `Cargo.toml`:
+  1. Research per `RESEARCH.md`.
+  2. Run `python scripts/vet_crate.py <crate> <version> <expected-repository>`. Every check must pass. A failure is an escalation (§4.1), never a reason to pick a similar-named crate.
+  3. Pin the exact version (`"=1.2.3"`) and note the vetting result in the commit message.
+  A crate not in `dependency-allowlist.txt` is never added by the loop. `tests/dependencies.rs` fails if it is.
 - **Routine technical choices.** Names, module internals, data structures, error types, test layout, and similar details inside the approved architecture.
 - **Git.** Commit, merge into `main` locally, and push to an existing remote. This overrides `CLAUDE.md` "Do not commit unless the user asks" for this mode only.
 

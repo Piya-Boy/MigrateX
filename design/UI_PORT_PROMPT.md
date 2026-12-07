@@ -57,7 +57,7 @@ Do not paper over these. Research per `RESEARCH.md`. If a gap blocks an exact ma
 
 ## Verification for Each Screen
 
-1. All four commands from `CLAUDE.md` pass.
+1. All five commands from `CLAUDE.md` pass.
 2. Run the app. Visit the screen in Light and Dark themes at the mockup's board size from `canvas.json`.
 3. Walk every `sc-if` state and every handler. Each one must be reachable and must behave as the script does.
 4. Compare against the mockup region by region, using the six areas under Goal. Fix each difference, or record it as an approved approximation.
