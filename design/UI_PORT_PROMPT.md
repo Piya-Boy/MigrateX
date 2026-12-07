@@ -34,7 +34,7 @@ Port each mockup in `design/mockups/` to Rust + egui so that it matches the mock
 | `sc-if value="{{x}}"` | `if x { ... }` |
 | `sc-for list="{{xs}}" as="x"` | `for x in &xs { ... }` |
 | `onClick="{{handler}}"` | `if response.clicked() { ... }`. The handler sends an intent to the application layer, or changes view state only. |
-| `dc-import name="Icon" n="plus" size="14"` | `icon(ui, Icon::Plus, 14.0)`, drawn from vendored Lucide SVGs. |
+| `dc-import name="Icon" n="plus" size="14"` | `icon(ui, Icon::Plus, 14.0)` (`src/ui/theme/icons/`), drawn from the Lucide path data in `Icon.dc.html`. |
 | `DCLogic` `this.state` | The screen's view state struct. |
 | JSON in `this.props.s` and `renderVals()` | Fixture data behind an application-layer trait (ADR 0001). |
 

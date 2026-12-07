@@ -3,6 +3,8 @@
 #[expect(dead_code, reason = "tokens are consumed as components are ported")]
 pub mod colors;
 pub mod fonts;
+#[expect(dead_code, reason = "icons are drawn once the shell is ported")]
+pub mod icons;
 #[expect(dead_code, reason = "tokens are consumed as components are ported")]
 pub mod spacing;
 pub mod typography;
