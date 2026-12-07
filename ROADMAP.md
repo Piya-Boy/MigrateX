@@ -28,7 +28,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
 | 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Completed |
-| 4 | Device management | In Progress |
+| 4 | Device management | Blocked |
 | 5 | Diagnostics and scanning | Pending |
 | 6 | Migration planning | Pending |
 | 7 | Migration strategy registry | Pending |
@@ -90,8 +90,8 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 
 | Slice | Status | Notes |
 |---|---|---|
-| Device registry (in memory) | Completed | 2026-12-08. `DeviceRegistry` in `src/application/services/device_registry.rs`: this computer is always registered (trusted, online source, not removable); manual add (name, IPv4, connection kind, source or destination role) starts untrusted and offline, which deviates from the Devices mockup (adds trusted and online) per `SECURITY.md` §5.2; no duplicate addresses; ids are never reused; removal is explicit and doubles as "Remove trust"; connection status and capabilities are recorded per device; available destinations are online, trusted destinations only. |
-| Pairing and certificate authentication | Blocked | Q-003. Trust is set only by pairing. |
+| Device registry (in memory) | Completed | 2026-12-08. `DeviceRegistry` in `src/application/services/device_registry.rs`: this computer is always registered (trusted, online source, not removable); manual add (name, IPv4, connection kind, source or destination role) starts untrusted and offline, which deviates from the Devices mockup (adds trusted and online) per `SECURITY.md` §5.2; loopback, unspecified, broadcast, and multicast addresses are rejected (link-local is allowed for direct cables); no duplicate addresses; ids are never reused; removal is explicit and doubles as "Remove trust"; connection status and capabilities are recorded per device; available destinations are online, trusted destinations only. |
+| Pairing and certificate authentication | Blocked | Q-003. Trust is set only by pairing. Pairing must refuse the local device's own identity: the registry rejects loopback addresses, but this computer's LAN address cannot be detected without enumerating interfaces. |
 | Automatic discovery | Blocked | Q-003. |
 | Device persistence | Blocked | Q-003. |
 | Connection status monitoring | Pending | Needs a transport to probe devices; depends on Q-003. |

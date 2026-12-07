@@ -113,6 +113,16 @@ impl DeviceRegistry {
             .trim()
             .parse()
             .map_err(|_| DeviceRegistryError::InvalidAddress)?;
+        // Addresses that cannot be another device. Loopback is this computer under a
+        // second id, which would slip past the plan's same-device check and make the
+        // source a restore target. Link-local stays allowed: direct cables use it.
+        if address.is_loopback()
+            || address.is_unspecified()
+            || address.is_broadcast()
+            || address.is_multicast()
+        {
+            return Err(DeviceRegistryError::InvalidAddress);
+        }
         if !matches!(entry.role, DeviceRole::Source | DeviceRole::Destination) {
             return Err(DeviceRegistryError::UnsupportedRole(entry.role));
         }
@@ -253,7 +263,19 @@ mod tests {
             r.add_manual(manual(" ", "10.0.0.1", DeviceRole::Source)),
             Err(DeviceRegistryError::BlankName)
         );
-        for address in ["", "10.0.0", "10.0.0.256", "a.b.c.d", "10.0.0.1:80", "::1"] {
+        for address in [
+            "",
+            "10.0.0",
+            "10.0.0.256",
+            "a.b.c.d",
+            "10.0.0.1:80",
+            "::1",
+            "127.0.0.1",
+            "127.8.9.10",
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.251",
+        ] {
             assert_eq!(
                 r.add_manual(manual("X", address, DeviceRole::Source)),
                 Err(DeviceRegistryError::InvalidAddress),
@@ -266,13 +288,15 @@ mod tests {
         );
         r.add_manual(manual("A", "10.0.0.1", DeviceRole::Source))
             .expect("first");
+        r.add_manual(manual("Cable", "169.254.10.2", DeviceRole::Destination))
+            .expect("link-local is a direct cable");
         assert_eq!(
             r.add_manual(manual("B", "10.0.0.1", DeviceRole::Destination)),
             Err(DeviceRegistryError::DuplicateAddress(Ipv4Addr::new(
                 10, 0, 0, 1
             )))
         );
-        assert_eq!(r.devices().len(), 2);
+        assert_eq!(r.devices().len(), 3);
     }
 
     #[test]

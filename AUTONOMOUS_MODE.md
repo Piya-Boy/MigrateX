@@ -105,3 +105,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 3 Platform: Windows diagnostics review fixes | Completed slice | merge of feature/windows-diagnostics. The four system.rs unsafe blocks in d1a725b were reviewed (advisor) before merge (SECURITY.md 17); an unsourced null-pointer claim was removed by passing a live pointer.
 2026-12-08 | 3 Platform: WindowsAdapter implements PlatformAdapter; item 3 Completed (open diagnostics fields and scan follow-ups moved to item 5) | Completed | merge of feature/windows-adapter
 2026-12-08 | 4 Devices: raised Q-003 (pairing, discovery, persistence); in-memory device registry | Completed slice | merge of feature/device-registry
+2026-12-08 | 4 Devices: reject non-device IPv4 addresses; Q-003 crypto-provider details; item 4 Blocked on Q-003 | Completed slice | merge of feature/device-registry
