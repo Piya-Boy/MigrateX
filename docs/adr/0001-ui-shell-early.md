@@ -15,7 +15,7 @@ Insert "UI shell with fixture data" as step 2, right after domain models. The sh
 - design tokens
 - Light, Dark, and System themes
 - navigation and the collapsible sidebar
-- the Dashboard (`DESIGN.md` §6)
+- the Dashboard (`DESIGN.md` §6, `design/mockups/Dashboard.dc.html`)
 - the other pages as clearly labeled placeholders
 
 The shell reads data through application-layer traits backed by fixtures. The final step becomes "UI integration with real data and refinement".

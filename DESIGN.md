@@ -5,7 +5,8 @@
 > Platform: Windows Desktop  
 > UI Framework: Rust + egui  
 > Design Direction: Enterprise Professional, Linear-inspired  
-> Status: Design specification
+> Status: Design specification  
+> Mockups: `design/mockups/` (layout and content reference; tokens come from §4)
 
 ---
 

@@ -22,6 +22,7 @@ Read only the documents relevant to the current task. Search for the section bef
 | `PRD.md` | Product scope, user journey, release scope §12 |
 | `ARCHITECTURE.md` | Layers, adapters, engine, source layout §16, constraints §20, build order §21 |
 | `DESIGN.md` | Slate Gray design system, tokens, pages, egui guidance §10, UI checklist §11 |
+| `design/mockups/` | Approved screen mockups. Read `design/mockups/README.md` first |
 | `UI_UX_GUIDELINES.md` | General UI rules and required interaction states |
 | `SECURITY.md` | Security spec: threat model, crypto §6, packages §8, plugins §9, logging §15, dev review §20, release checklist §21 |
 | `ROADMAP.md` | Progress tracking. Rules: `ROADMAP_GUIDELINES.md` |

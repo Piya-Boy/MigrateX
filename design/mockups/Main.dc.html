@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MigrateX Desktop UI</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/481e2c95a8e13334effbde3bb59824e5">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+Thai:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>body{margin:0}</style>
+</helmet>
+<div class="mx {{themeCls}}" style="display:flex;height:100vh;min-height:640px;overflow:hidden;background:var(--bg);color:var(--text)">
+  <nav class="sb {{sbCls}}" style="width:{{sbW}}px" aria-label="Primary navigation">
+    <div class="sb-brand">
+      <img src="/_blob/142d91e71307dd2acfe0c1a7a80faa8f" alt="MigrateX" width="28" height="28" style="width:28px;height:28px;flex:none;display:block">
+      <sc-if value="{{expanded}}"><span>MigrateX</span></sc-if>
+    </div>
+    <sc-for list="{{nav}}" as="n" hint-placeholder-count="9">
+      <button class="nav tip {{n.cls}}" data-tip="{{n.tip}}" onClick="{{n.go}}" aria-label="{{n.label}}">
+        <dc-import name="Icon" n="{{n.icon}}" size="18" hint-size="18px,18px"></dc-import>
+        <sc-if value="{{n.showLabel}}"><span class="nl">{{n.label}}</span></sc-if>
+        <sc-if value="{{n.hasBadge}}"><span class="count">{{n.badge}}</span></sc-if>
+      </button>
+    </sc-for>
+    <div class="sp"></div>
+    <sc-if value="{{expanded}}"><div class="t-cap" style="padding:8px">MigrateX 0.9.2 · UI prototype</div></sc-if>
+  </nav>
+
+  <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <header class="top">
+      <button class="icon-btn tip tip-b" data-tip="{{sbTip}}" onClick="{{a.toggleSb}}" aria-label="Toggle sidebar"><dc-import name="Icon" n="panel" size="18" hint-size="18px,18px"></dc-import></button>
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <sc-for list="{{crumbs}}" as="c" hint-placeholder-count="3">
+          <sc-if value="{{c.link}}"><button class="lnk faint" style="text-decoration:none" onClick="{{c.go}}">{{c.label}}</button></sc-if>
+          <sc-if value="{{c.last}}"><b>{{c.label}}</b></sc-if>
+          <sc-if value="{{c.sep}}"><dc-import name="Icon" n="chevR" size="12" hint-size="12px,12px"></dc-import></sc-if>
+        </sc-for>
+      </nav>
+      <div style="position:relative;flex:1;max-width:400px;margin-left:16px;min-width:120px">
+        <div class="search"><span class="si"><dc-import name="Icon" n="search" size="14" hint-size="14px,14px"></dc-import></span><input id="gsearch" class="input" type="search" placeholder="Search screens, devices, packages, jobs" value="{{q}}" onInput="{{a.setQ}}" onFocus="{{a.openSearch}}" onKeyDown="{{a.searchKey}}" aria-label="Global search"></div>
+        <sc-if value="{{searchOpen}}">
+          <div class="menu" style="top:38px;left:0;right:0;max-height:420px;overflow:auto" role="listbox" aria-label="Search results">
+            <sc-if value="{{noResults}}"><div class="mi faint" style="height:auto;padding:12px 10px">No results for “{{q}}”. Try a device, package, job or screen name.</div></sc-if>
+            <sc-for list="{{results}}" as="r" hint-placeholder-count="5">
+              <sc-if value="{{r.head}}"><div class="mh">{{r.label}}</div></sc-if>
+              <sc-if value="{{r.item}}"><button onClick="{{r.go}}"><dc-import name="Icon" n="{{r.icon}}" size="15" hint-size="15px,15px"></dc-import><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{r.label}}</span><span class="t-cap">{{r.sub}}</span></button></sc-if>
+            </sc-for>
+          </div>
+        </sc-if>
+      </div>
+      <div class="row" style="margin-left:auto;gap:8px">
+        <span class="badge b-sim tip tip-b" data-tip="Prototype: no real PC operations run" style="cursor:default"><dc-import name="Icon" n="shield" size="12" hint-size="12px,12px"></dc-import>Simulated</span>
+        <button class="pill ct-hide" onClick="{{a.goDevices}}" aria-label="Connection status: {{conn.label}}"><span class="dot {{conn.cls}}"></span><span>{{conn.label}}</span></button>
+        <sc-if value="{{jobPill.on}}"><button class="pill" onClick="{{a.goProgress}}" aria-label="Active job {{jobPill.label}}"><dc-import name="Icon" n="{{jobPill.icon}}" size="13" hint-size="13px,13px"></dc-import><span>{{jobPill.label}}</span></button></sc-if>
+        <div style="position:relative">
+          <button class="icon-btn" onClick="{{a.menuNotif}}" aria-label="Notifications, {{unread}} unread"><dc-import name="Icon" n="bell" size="18" hint-size="18px,18px"></dc-import><sc-if value="{{hasUnread}}"><span class="count" style="position:absolute;top:0;right:0;min-width:16px;height:16px;font-size:10px">{{unread}}</span></sc-if></button>
+          <sc-if value="{{m.notif}}">
+            <div class="menu" style="right:0;top:38px;width:340px">
+              <div class="mh">Recent notifications</div>
+              <sc-for list="{{recentNotifs}}" as="n" hint-placeholder-count="4">
+                <button style="height:auto;padding:8px 10px;align-items:flex-start" onClick="{{n.go}}"><span class="dot {{n.dot}}" style="margin-top:6px"></span><span style="flex:1;min-width:0"><span style="display:block;font-weight:{{n.fw}}">{{n.title}}</span><span class="t-cap">{{n.time}}</span></span></button>
+              </sc-for>
+              <div class="sep"></div>
+              <button onClick="{{a.goNotifs}}">View all notifications</button>
+              <button onClick="{{a.notifAllRead}}">Mark all as read</button>
+            </div>
+          </sc-if>
+        </div>
+        <div style="position:relative">
+          <button class="icon-btn tip tip-b" data-tip="Theme" onClick="{{a.menuTheme}}" aria-label="Theme: {{themeLabel}}"><dc-import name="Icon" n="{{themeIcon}}" size="18" hint-size="18px,18px"></dc-import></button>
+          <sc-if value="{{m.theme}}">
+            <div class="menu" style="right:0;top:38px">
+              <div class="mh">Theme</div>
+              <sc-for list="{{themeOpts}}" as="o" hint-placeholder-count="3">
+                <button onClick="{{o.pick}}"><dc-import name="Icon" n="{{o.icon}}" size="15" hint-size="15px,15px"></dc-import><span style="flex:1">{{o.label}}</span><sc-if value="{{o.on}}"><dc-import name="Icon" n="check" size="14" hint-size="14px,14px"></dc-import></sc-if></button>
+              </sc-for>
+            </div>
+          </sc-if>
+        </div>
+        <div style="position:relative">
+          <button class="icon-btn" onClick="{{a.menuUser}}" aria-label="Application menu"><span class="logo" style="border-radius:50%;width:26px;height:26px;font-size:11px;font-weight:600">AC</span></button>
+          <sc-if value="{{m.user}}">
+            <div class="menu" style="right:0;top:38px;width:230px">
+              <div class="mh">Local workspace</div>
+              <button onClick="{{a.goSettings}}"><dc-import name="Icon" n="settings" size="15" hint-size="15px,15px"></dc-import>Settings</button>
+              <button onClick="{{a.goDiagnostics}}"><dc-import name="Icon" n="activity" size="15" hint-size="15px,15px"></dc-import>System diagnostics</button>
+              <button onClick="{{a.about}}"><dc-import name="Icon" n="info" size="15" hint-size="15px,15px"></dc-import>About MigrateX</button>
+              <div class="sep"></div>
+              <button onClick="{{a.quit}}"><dc-import name="Icon" n="logout" size="15" hint-size="15px,15px"></dc-import>Quit MigrateX</button>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+    </header>
+    <sc-if value="{{anyMenu}}"><div style="position:fixed;inset:0;z-index:20" onClick="{{a.closeMenus}}"></div></sc-if>
+
+    <main class="content" id="mx-content">
+      <div class="page" style="max-width:1440px;margin:0 auto">
+        <sc-if value="{{wiz.on}}">
+          <div class="stepper" role="navigation" aria-label="Migration steps">
+            <sc-for list="{{wiz.groups}}" as="g" hint-placeholder-count="5">
+              <div class="sg"><span class="sg-l">{{g.label}}</span>
+                <div class="sg-s">
+                  <sc-for list="{{g.steps}}" as="st" hint-placeholder-count="3">
+                    <button class="st {{st.cls}}" onClick="{{st.go}}" disabled="{{st.locked}}" title="{{st.title}}" aria-current="{{st.aria}}"><span class="n">{{st.n}}</span>{{st.label}}</button>
+                  </sc-for>
+                </div>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+        <sc-if value="{{devTabs.on}}">
+          <div class="tabs" role="tablist">
+            <sc-for list="{{devTabs.list}}" as="t" hint-placeholder-count="4"><button class="tab {{t.cls}}" role="tab" onClick="{{t.go}}"><dc-import name="Icon" n="{{t.icon}}" size="14" hint-size="14px,14px"></dc-import>{{t.label}}</button></sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{v.dashboard}}"><dc-import name="Dashboard" s="{{s}}" a="{{a}}" hint-size="100%,820px"></dc-import></sc-if>
+        <sc-if value="{{v.start}}"><dc-import name="NewMigration" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.diag}}"><dc-import name="Diagnostics" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.scan}}"><dc-import name="Scanner" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.items}}"><dc-import name="Items" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.methods}}"><dc-import name="Methods" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.deps}}"><dc-import name="Deps" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.package}}"><dc-import name="PackageCfg" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.backup}}"><dc-import name="BackupCfg" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.transfer}}"><dc-import name="TransferCfg" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.validate}}"><dc-import name="Validation" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.preview}}"><dc-import name="Preview" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.conflicts}}"><dc-import name="Conflicts" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.confirm}}"><dc-import name="Confirm" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.progress}}"><dc-import name="Progress" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.recovery}}"><dc-import name="Recovery" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.verify}}"><dc-import name="Verification" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.results}}"><dc-import name="Results" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.dev_manager}}"><dc-import name="Devices" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.dev_discovery}}"><dc-import name="Discovery" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.dev_details}}"><dc-import name="DeviceDetails" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.jobs}}"><dc-import name="Jobs" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.packages}}"><dc-import name="Packages" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.notifications}}"><dc-import name="Notifications" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.reports}}"><dc-import name="Reports" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.plugins}}"><dc-import name="Plugins" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+        <sc-if value="{{v.settings}}"><dc-import name="Settings" s="{{s}}" a="{{a}}" hint-size="100%,640px"></dc-import></sc-if>
+      </div>
+    </main>
+
+    <sc-if value="{{wiz.footer}}">
+      <footer class="foot">
+        <button class="btn" onClick="{{a.back}}" disabled="{{wiz.noBack}}"><dc-import name="Icon" n="arrowL" size="14" hint-size="14px,14px"></dc-import>Back</button>
+        <div class="row grow faint" style="font-size:12px;justify-content:center;gap:6px"><sc-if value="{{wiz.blocked}}"><dc-import name="Icon" n="info" size="14" hint-size="14px,14px"></dc-import></sc-if><span>{{wiz.reason}}</span></div>
+        <button class="btn btn-g" onClick="{{a.saveDraft}}">Save draft</button>
+        <button class="btn btn-p" onClick="{{a.next}}" disabled="{{wiz.blocked}}">{{wiz.nextLabel}}<dc-import name="Icon" n="arrowR" size="14" hint-size="14px,14px"></dc-import></button>
+      </footer>
+    </sc-if>
+  </div>
+
+  <sc-if value="{{dlg.on}}">
+    <div class="scrim" role="dialog" aria-modal="true" aria-label="{{dlg.title}}" onClick="{{a.dlgNo}}">
+      <div class="modal" onClick="{{a.stop}}">
+        <div class="modal-h"><span class="ico {{dlg.cls}}"><dc-import name="Icon" n="{{dlg.icon}}" size="16" hint-size="16px,16px"></dc-import></span><h2 class="t-sec">{{dlg.title}}</h2></div>
+        <div class="modal-b"><span style="white-space:pre-line">{{dlg.body}}</span></div>
+        <div class="modal-f">
+          <sc-if value="{{dlg.two}}"><button class="btn" onClick="{{a.dlgNo}}">Cancel</button></sc-if>
+          <button class="btn {{dlg.btn}}" onClick="{{a.dlgYes}}">{{dlg.label}}</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <div class="toasts" aria-live="polite">
+    <sc-for list="{{toasts}}" as="t" hint-placeholder-count="0">
+      <div class="toast"><span class="ico {{t.cls}}" style="width:24px;height:24px"><dc-import name="Icon" n="{{t.icon}}" size="14" hint-size="14px,14px"></dc-import></span><span style="flex:1;padding-top:3px">{{t.msg}}</span><button class="icon-btn" style="width:24px;height:24px" onClick="{{t.close}}" aria-label="Dismiss"><dc-import name="Icon" n="x" size="14" hint-size="14px,14px"></dc-import></button></div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.D = this.data();
+    this.state = this.initState();
+    this.A = this.makeActions();
+    this._id = 5000;
+  }
+
+  /* ---------- seed data (all simulated) ---------- */
+  data() {
+    const M = { reinstall: 'Reinstall + restore settings', export: 'Export / import configuration', copy: 'Copy files', dump: 'Dump & restore data', guided: 'Guided manual install', skip: 'Skip this item' };
+    const catalog = [
+      { id: 'vscode', name: 'Visual Studio Code', ver: '1.92.2', cat: 'Application', size: 412, pub: 'Microsoft', sup: 'full', methods: ['reinstall', 'export', 'copy', 'skip'], rec: 'reinstall', note: 'Reinstall with winget, then restore settings.json, keybindings and the extension list.', out: 'ok' },
+      { id: 'git', name: 'Git for Windows', ver: '2.46.0', cat: 'Application', size: 310, pub: 'Git for Windows', sup: 'full', methods: ['reinstall', 'export', 'skip'], rec: 'reinstall', note: 'Global .gitconfig restored. Stored credentials are never exported.', out: 'ok' },
+      { id: 'node', name: 'Node.js (nvm-windows)', ver: '20.16.0 LTS', cat: 'Dev environment', size: 960, pub: 'OpenJS', sup: 'full', methods: ['reinstall', 'export', 'copy', 'skip'], rec: 'reinstall', note: 'Reinstall nvm-windows and the pinned Node versions. Global packages are re-resolved from the lockfile.', out: 'fail', failOn: 'reinstall', failMsg: 'winget source unreachable and the installer is not in the local package cache.' },
+      { id: 'rust', name: 'Rust toolchain (rustup)', ver: '1.80.1 stable', cat: 'Dev environment', size: 1900, pub: 'Rust Foundation', sup: 'full', methods: ['reinstall', 'export', 'skip'], rec: 'reinstall', note: 'Reinstall rustup and toolchains, restore ~/.cargo/config.toml. target/ build output is excluded.', out: 'ok' },
+      { id: 'python', name: 'Python 3.12 + virtualenvs', ver: '3.12.4', cat: 'Dev environment', size: 2300, pub: 'PSF', sup: 'partial', methods: ['reinstall', 'export', 'skip'], rec: 'export', note: 'Virtualenvs are not relocatable. They are recreated from requirements.txt on the destination.', out: 'warn', warnMsg: '2 virtualenvs have no requirements.txt and were not recreated.' },
+      { id: 'docker', name: 'Docker Desktop', ver: '4.33.1', cat: 'Application', size: 1400, pub: 'Docker Inc.', sup: 'partial', methods: ['reinstall', 'guided', 'skip'], rec: 'reinstall', note: 'Needs WSL 2. Images and volumes are not migrated unless exported separately.', out: 'warn', warnMsg: 'WSL kernel update is pending on the destination. Restart required.' },
+      { id: 'pg', name: 'PostgreSQL 16', ver: '16.3', cat: 'Database', size: 18400, pub: 'PostgreSQL Global Dev. Group', sup: 'partial', methods: ['dump', 'guided', 'skip'], rec: 'dump', note: 'Copying the data directory is unsafe. Uses pg_dump / pg_restore from a consistent snapshot.', out: 'warn', warnMsg: 'PostGIS extension missing on destination. 1 database restored without spatial indexes.' },
+      { id: 'ps', name: 'Adobe Photoshop 2024', ver: '25.9', cat: 'Application', size: 5200, pub: 'Adobe', sup: 'partial', methods: ['guided', 'skip'], rec: 'guided', note: 'Licensed software. Install from Creative Cloud and sign in to activate. Files cannot be copied.', out: 'ok' },
+      { id: 'office', name: 'Microsoft 365 Apps', ver: '16.0.17928', cat: 'Application', size: 4300, pub: 'Microsoft', sup: 'partial', methods: ['guided', 'skip'], rec: 'guided', note: 'Account-based licence. Reinstall with the Office Deployment Tool and sign in.', out: 'ok' },
+      { id: 'chrome', name: 'Google Chrome profile', ver: '127.0', cat: 'Browser data', size: 1100, pub: 'Google', sup: 'partial', methods: ['export', 'copy', 'skip'], rec: 'export', note: 'Bookmarks, extensions and settings. Saved passwords are not exported unless you opt in on the Package step.', out: 'warn', warnMsg: '9 extensions need you to sign in again.' },
+      { id: 'terminal', name: 'Windows Terminal settings', ver: '1.20', cat: 'Settings', size: 2, pub: 'Microsoft', sup: 'full', methods: ['export', 'copy', 'skip'], rec: 'export', note: 'settings.json and custom colour schemes.', out: 'ok' },
+      { id: 'psprofile', name: 'PowerShell profile + environment variables', ver: '38 variables', cat: 'Environment', size: 1, pub: 'System', sup: 'full', methods: ['export', 'skip'], rec: 'export', note: 'PATH entries are merged, never replaced. System variables are not touched.', out: 'ok' },
+      { id: 'ssh', name: 'SSH keys and known_hosts', ver: '4 keys', cat: 'Secrets', size: 1, pub: 'OpenSSH', sup: 'partial', methods: ['export', 'skip'], rec: 'skip', note: 'Private keys are never exported silently. Exporting needs explicit opt-in and a passphrase-protected package.', out: 'ok' },
+      { id: 'docs', name: 'Documents (เอกสารงาน)', ver: '12,480 files', cat: 'User data', size: 38400, pub: 'User folder', sup: 'full', methods: ['copy', 'skip'], rec: 'copy', note: 'Plain file copy with SHA-256 per file. Thai file names are preserved (UTF-16).', out: 'ok' },
+      { id: 'projects', name: 'Projects (D:\\Dev)', ver: '86 repositories', cat: 'User data', size: 112000, pub: 'User folder', sup: 'full', methods: ['copy', 'skip'], rec: 'copy', note: 'node_modules and target/ are excluded by default. Git history is copied as is.', out: 'ok' },
+      { id: 'legacy', name: 'LegacyERP Client 7.1', ver: '7.1.4', cat: 'Application', size: 640, pub: 'Unknown vendor', sup: 'none', methods: [], rec: '', note: 'Needs a hardware licence key and an installer that is no longer available. Cannot be migrated automatically.', out: 'ok' },
+      { id: 'nvidia', name: 'NVIDIA Graphics Driver', ver: '556.12', cat: 'Drivers', size: 880, pub: 'NVIDIA', sup: 'none', methods: [], rec: '', note: 'Drivers are hardware specific. Install the driver that matches the destination GPU.', out: 'ok' }
+    ];
+    const deps = [
+      { id: 'wsl2', name: 'Windows Subsystem for Linux 2', needs: ['docker'], dest: 'missing', info: 'Windows feature plus 240 MB kernel. Restart required.' },
+      { id: 'virt', name: 'Virtualization platform (Hyper-V)', needs: ['docker'], dest: 'present', info: 'Enabled in firmware and Windows.' },
+      { id: 'vsbuild', name: 'Visual Studio Build Tools 2022 (MSVC)', needs: ['rust'], dest: 'missing', info: 'About 3.2 GB download. Needed to link Rust binaries.' },
+      { id: 'vcredist', name: 'Visual C++ Redistributable 2015–2022', needs: ['rust', 'python'], dest: 'outdated', info: 'Destination has 14.38, source uses 14.40.' },
+      { id: 'winget', name: 'Windows Package Manager (winget)', needs: ['vscode', 'git', 'node', 'rust', 'docker', 'python'], dest: 'present', info: 'Version 1.8.1911 found on destination.' },
+      { id: 'pgext', name: 'PostGIS extension 3.4', needs: ['pg'], dest: 'missing', info: 'Used by 1 database. Install before restoring spatial indexes.' },
+      { id: 'openssh', name: 'OpenSSH Client', needs: ['ssh'], dest: 'present', info: 'Optional Windows feature already enabled.' }
+    ];
+    const conflicts = [
+      { id: 'c1', item: 'git', what: '~/.gitconfig already exists on the destination (modified 2026-11-28).', opts: ['merge', 'keep', 'overwrite'], rows: [['user.name', 'alex.chen', 'Alex Chen'], ['core.autocrlf', 'true', 'input'], ['pull.rebase', '(unset)', 'true']] },
+      { id: 'c2', item: 'vscode', what: 'settings.json differs in 14 keys.', opts: ['merge', 'keep', 'overwrite'], rows: [['editor.fontSize', '14', '13'], ['workbench.colorTheme', 'Default Dark+', 'GitHub Dark'], ['files.autoSave', 'off', 'afterDelay']] },
+      { id: 'c3', item: 'terminal', what: 'Windows Terminal settings.json exists and the default profile differs.', opts: ['keep', 'overwrite'], rows: [['defaultProfile', 'PowerShell 7', 'Windows PowerShell']] },
+      { id: 'c4', item: 'psprofile', what: 'PATH has 3 entries only on the source. JAVA_HOME differs.', opts: ['merge', 'keep', 'overwrite'], rows: [['JAVA_HOME', 'C:\\Java\\jdk-17', 'C:\\Java\\jdk-21'], ['PATH', '+3 entries', '(unchanged)']] },
+      { id: 'c5', item: 'docs', what: '312 files share a name with a different version on the destination.', opts: ['rename', 'keep', 'overwrite'], rows: [['รายงานประจำเดือน.xlsx', '2026-11-30', '2026-11-12'], ['Budget-2027.docx', '2026-12-01', '2026-10-20']] },
+      { id: 'c6', item: 'projects', what: 'D:\\Dev\\migratex exists on the destination with newer commits.', opts: ['rename', 'keep', 'overwrite'], rows: [['migratex (HEAD)', 'a41c9e2', 'f7d03bb (newer)']] },
+      { id: 'c7', item: 'chrome', what: 'Profile "Default" already has bookmarks (214 on destination, 342 on source).', opts: ['merge', 'keep', 'overwrite'], rows: [['Bookmarks', '342', '214'], ['Extensions', '17', '8']] }
+    ];
+    const copts = { merge: ['Merge', 'Combine both. Source wins on equal keys.', 'low'], keep: ['Keep destination', 'Leave the destination file as is. The source value is not applied.', 'low'], overwrite: ['Overwrite with source', 'Replace the destination. A backup copy is made first.', 'high'], rename: ['Keep both (rename incoming)', 'Incoming files get a “-migrated” suffix. Nothing is replaced.', 'low'] };
+    const devices = [
+      { id: 'd1', name: 'WORKSTATION-OLD', role: 'source', icon: 'devices', os: 'Windows 10 Pro 22H2', build: '19045.4780', conn: 'LAN', ip: '192.168.1.24', status: 'online', agent: 'Running · v0.9.2', trusted: true, seen: 'Now', cpu: 'Intel Core i7-8700 (6C/12T)', ram: '16 GB DDR4', gpu: 'NVIDIA GTX 1060 6 GB', disks: [{ d: 'C:', t: 'SSD', size: 512, used: 318 }, { d: 'D:', t: 'HDD', size: 1000, used: 412 }], apps: 142, snap: 'SNAP-0412 · today 13:48' },
+      { id: 'd2', name: 'DEV-LAPTOP-2022', role: 'source', icon: 'laptop', os: 'Windows 11 Home 22H2', build: '22621.3880', conn: 'Wi-Fi', ip: '192.168.1.37', status: 'offline', agent: 'On demand', trusted: true, seen: 'Yesterday 18:40', cpu: 'Intel Core i5-1235U (10C/12T)', ram: '16 GB LPDDR5', gpu: 'Intel Iris Xe', disks: [{ d: 'C:', t: 'NVMe', size: 512, used: 241 }], apps: 98, snap: 'SNAP-0388 · 3 Dec 09:10 (stale)' },
+      { id: 'd3', name: 'WORKSTATION-NEW', role: 'destination', icon: 'devices', os: 'Windows 11 Pro 23H2', build: '22631.4460', conn: 'LAN', ip: '192.168.1.41', status: 'online', agent: 'Started for this session', trusted: true, seen: 'Now', cpu: 'AMD Ryzen 7 7700 (8C/16T)', ram: '32 GB DDR5', gpu: 'NVIDIA RTX 4070', disks: [{ d: 'C:', t: 'NVMe', size: 1000, used: 86 }], apps: 61, snap: 'SNAP-0413 · today 13:50' },
+      { id: 'd4', name: 'STUDIO-PC', role: 'destination', icon: 'devices', os: 'Windows 11 Pro 23H2', build: '22631.4460', conn: 'Direct', ip: '169.254.18.5', status: 'online', agent: 'Installed · v0.9.2', trusted: true, seen: 'Now', cpu: 'AMD Ryzen 9 7950X (16C/32T)', ram: '64 GB DDR5', gpu: 'NVIDIA RTX 4080', disks: [{ d: 'C:', t: 'NVMe', size: 2000, used: 410 }], apps: 74, snap: 'SNAP-0409 · 2 Dec 16:22' },
+      { id: 'd5', name: 'NAS-DS920', role: 'storage', icon: 'server', os: 'DSM 7.2 (SMB share)', build: '—', conn: 'Network Drive', ip: '192.168.1.5', status: 'online', agent: 'Not applicable', trusted: true, seen: 'Now', cpu: '—', ram: '—', gpu: '—', disks: [{ d: '\\\\NAS-DS920\\migratex', t: 'RAID 5', size: 8000, used: 3100 }], apps: 0, snap: '—' },
+      { id: 'd6', name: 'SAMSUNG-T7 (E:)', role: 'storage', icon: 'drive', os: 'exFAT volume', build: '—', conn: 'External SSD', ip: 'USB 3.2', status: 'online', agent: 'Not applicable', trusted: true, seen: 'Now', cpu: '—', ram: '—', gpu: '—', disks: [{ d: 'E:', t: 'USB SSD', size: 1000, used: 214 }], apps: 0, snap: '—' }
+    ];
+    const found = [
+      { id: 'f1', name: 'HOME-DESKTOP', os: 'Windows 10 Home', conn: 'LAN', ip: '192.168.1.58', agent: 'Not installed', ok: true },
+      { id: 'f2', name: 'SURFACE-PRO-9', os: 'Windows 11 Pro', conn: 'Wi-Fi', ip: '192.168.1.63', agent: 'Installed · v0.9.1', ok: true },
+      { id: 'f3', name: 'Unidentified host', os: 'Unknown', conn: 'LAN', ip: '192.168.1.77', agent: '—', ok: false }
+    ];
+    const packages = [
+      { id: 'p1', name: 'dev-workstation-2026-11', src: 'WORKSTATION-OLD', size: 41200, created: '29 Nov 2026 22:14', items: 14, enc: 'AES-256-GCM', val: 'valid', compat: 'Windows 11 22H2 and newer', where: 'E:\\MigrateX\\packages', sha: '9f3a…c71e' },
+      { id: 'p2', name: 'documents-only', src: 'WORKSTATION-OLD', size: 38900, created: '21 Nov 2026 10:02', items: 1, enc: 'AES-256-GCM', val: 'valid', compat: 'Any Windows 10 or 11', where: 'E:\\MigrateX\\packages', sha: '41be…0d92' },
+      { id: 'p3', name: 'laptop-baseline-2026-10', src: 'DEV-LAPTOP-2022', size: 12400, created: '18 Oct 2026 19:40', items: 9, enc: 'AES-256-GCM', val: 'unverified', compat: 'Not checked for current destinations', where: '\\\\NAS-DS920\\migratex', sha: 'b802…5e13' },
+      { id: 'p4', name: 'studio-pc-config', src: 'STUDIO-PC', size: 1100, created: '2 Dec 2026 16:30', items: 6, enc: 'AES-256-GCM', val: 'failed', compat: 'Blocked: integrity check failed', where: 'E:\\MigrateX\\packages', sha: 'mismatch at chunk 7' },
+      { id: 'p5', name: 'office-onboarding-2026-09', src: 'WORKSTATION-OLD', size: 6800, created: '9 Sep 2026 08:55', items: 5, enc: 'AES-256-GCM', val: 'valid', compat: 'Windows 11 and newer', where: '\\\\NAS-DS920\\migratex', sha: 'c1d7…a049' }
+    ];
+    const jobs = [
+      { id: 'MX-2041', title: 'Dev workstation to STUDIO-PC', src: 'd1', dst: 'd4', status: 'running', pct: 43, elapsed: 1260, started: 'Today 14:02', ids: ['vscode', 'git', 'docker', 'pg', 'docs'], methods: { vscode: 'reinstall', git: 'reinstall', docker: 'reinstall', pg: 'dump', docs: 'copy' }, transfer: 'Direct PC-to-PC', cp: 40, live: false },
+      { id: 'MX-2042', title: 'Browser profiles to WORKSTATION-NEW', src: 'd2', dst: 'd3', status: 'queued', pct: 0, elapsed: 0, started: 'Queued 14:20', ids: ['chrome', 'terminal'], methods: { chrome: 'export', terminal: 'export' }, transfer: 'LAN', cp: 0 },
+      { id: 'MX-2043', title: 'Documents archive to NAS', src: 'd1', dst: 'd5', status: 'queued', pct: 0, elapsed: 0, started: 'Queued 14:22', ids: ['docs'], methods: { docs: 'copy' }, transfer: 'Network Drive', cp: 0 },
+      { id: 'MX-2040', title: 'Documents to NAS-DS920', src: 'd1', dst: 'd5', status: 'completed', pct: 100, elapsed: 2410, started: 'Today 09:10', ids: ['docs'], methods: { docs: 'copy' }, transfer: 'Network Drive', cp: 100 },
+      { id: 'MX-2039', title: 'Laptop baseline to WORKSTATION-NEW', src: 'd2', dst: 'd3', status: 'warning', pct: 100, elapsed: 3320, started: 'Yesterday 20:44', ids: ['vscode', 'git', 'python', 'chrome'], methods: { vscode: 'reinstall', git: 'reinstall', python: 'export', chrome: 'export' }, transfer: 'LAN', cp: 100 },
+      { id: 'MX-2038', title: 'Studio PC config restore', src: 'd1', dst: 'd4', status: 'interrupted', pct: 61, elapsed: 1980, started: 'Yesterday 16:30', ids: ['vscode', 'rust', 'projects'], methods: { vscode: 'reinstall', rust: 'reinstall', projects: 'copy' }, transfer: 'Direct PC-to-PC', cp: 60, reason: 'Destination connection lost at 61% (cable unplugged).' },
+      { id: 'MX-2037', title: 'Office onboarding', src: 'd1', dst: 'd3', status: 'completed', pct: 100, elapsed: 1150, started: '2 Dec 11:05', ids: ['office', 'terminal'], methods: { office: 'guided', terminal: 'export' }, transfer: 'External SSD', cp: 100 },
+      { id: 'MX-2036', title: 'Rust toolchain retry', src: 'd1', dst: 'd4', status: 'failed', pct: 22, elapsed: 540, started: '1 Dec 15:48', ids: ['rust'], methods: { rust: 'reinstall' }, transfer: 'LAN', cp: 20, reason: 'Build Tools installer download refused (offline mode).' },
+      { id: 'MX-2035', title: 'Settings only', src: 'd2', dst: 'd3', status: 'cancelled', pct: 12, elapsed: 90, started: '30 Nov 10:12', ids: ['terminal', 'psprofile'], methods: { terminal: 'export', psprofile: 'export' }, transfer: 'LAN', cp: 10 }
+    ];
+    const notifs = [
+      { id: 'n1', prio: 'high', type: 'job', title: 'Job MX-2038 interrupted', body: 'Destination connection lost at 61%. Checkpoint cp-12 is available for recovery.', time: '14:31', unread: true, pinned: true, go: ['migration', 'recovery'] },
+      { id: 'n2', prio: 'high', type: 'system', title: 'Backup volume at 82% capacity', body: 'E:\\MigrateX has 168 GB free. New migrations need up to 210 GB for backups.', time: '14:10', unread: true, pinned: false, go: ['settings', ''] },
+      { id: 'n3', prio: 'med', type: 'package', title: 'Package has never been validated', body: 'laptop-baseline-2026-10 is Unverified. Validate it before using it on a new destination.', time: '13:52', unread: true, pinned: false, go: ['packages', ''] },
+      { id: 'n4', prio: 'med', type: 'device', title: 'DEV-LAPTOP-2022 went offline', body: 'Last seen yesterday 18:40 over Wi-Fi. Its scan snapshot is now stale.', time: 'Yesterday', unread: true, pinned: false, go: ['devices', 'manager'] },
+      { id: 'n5', prio: 'low', type: 'plugin', title: 'Plugin update available', body: 'docker-image-exporter 0.3.1-beta. Updates are never installed without your approval.', time: 'Yesterday', unread: false, pinned: false, go: ['plugins', ''] },
+      { id: 'n6', prio: 'med', type: 'job', title: 'MX-2039 completed with warnings', body: '2 warnings: Python virtualenvs skipped, Chrome extensions need sign-in.', time: 'Yesterday', unread: false, pinned: false, go: ['reports', ''] },
+      { id: 'n7', prio: 'low', type: 'job', title: 'MX-2040 completed', body: '38.4 GB copied and verified (12,480 files).', time: 'Today 10:02', unread: false, pinned: false, go: ['reports', ''] },
+      { id: 'n8', prio: 'low', type: 'device', title: 'WORKSTATION-NEW paired', body: 'Trusted over LAN. Agent starts on demand only.', time: '2 Dec', unread: false, pinned: false, go: ['devices', 'manager'] },
+      { id: 'n9', prio: 'low', type: 'system', title: 'Agent updated to v0.9.2', body: 'Release notes: faster checkpoint writes, Thai path fixes.', time: '1 Dec', unread: false, pinned: false, go: ['settings', ''] },
+      { id: 'n10', prio: 'low', type: 'system', title: 'Scheduled diagnostics passed', body: 'Read-only diagnostics on WORKSTATION-OLD found no blocking issues.', time: '30 Nov', unread: false, pinned: false, go: ['devices', 'diagnostics'] }
+    ];
+    const plugins = [
+      { id: 'pl1', name: 'winget-installer', desc: 'Reinstalls applications from winget and the local package cache.', pub: 'MigrateX Core', ver: '1.4.2', rt: 'Native Rust', trust: 'Verified', ch: 'Stable', inst: true, on: true, pinned: true, perms: [{ id: 'a', label: 'Run installers with administrator approval per run', risk: 'high', ok: true }, { id: 'b', label: 'Read installed application list', risk: 'low', ok: true }], cpu: 25, ram: 256, hist: ['1.4.2', '1.4.1', '1.3.9'], upd: '' },
+      { id: 'pl2', name: 'vscode-extension-sync', desc: 'Exports and restores VS Code settings and extensions.', pub: 'MigrateX Core', ver: '0.8.0', rt: 'WebAssembly', trust: 'Verified', ch: 'Stable', inst: true, on: true, pinned: false, perms: [{ id: 'a', label: 'Read %APPDATA%\\Code', risk: 'low', ok: true }, { id: 'b', label: 'Write %APPDATA%\\Code', risk: 'med', ok: true }], cpu: 10, ram: 64, hist: ['0.8.0', '0.7.3'], upd: '' },
+      { id: 'pl3', name: 'postgres-dump', desc: 'Consistent pg_dump and pg_restore with checkpointing.', pub: 'MigrateX Core', ver: '2.1.0', rt: 'External process', trust: 'Verified', ch: 'Stable', inst: true, on: true, pinned: true, perms: [{ id: 'a', label: 'Start pg_dump.exe and pg_restore.exe', risk: 'med', ok: true }, { id: 'b', label: 'Connect to localhost:5432', risk: 'med', ok: true }], cpu: 40, ram: 512, hist: ['2.1.0', '2.0.4', '2.0.0'], upd: '' },
+      { id: 'pl4', name: 'docker-image-exporter', desc: 'Saves selected Docker images and volumes as archives.', pub: 'Community · harbor-labs', ver: '0.3.0-beta', rt: 'External process', trust: 'Unverified', ch: 'Beta', inst: true, on: false, pinned: false, perms: [{ id: 'a', label: 'Start docker.exe', risk: 'high', ok: false }, { id: 'b', label: 'Read Docker volume data', risk: 'high', ok: false }], cpu: 30, ram: 1024, hist: ['0.3.0-beta', '0.2.5'], upd: '0.3.1-beta' },
+      { id: 'pl5', name: 'jetbrains-settings', desc: 'Exports IDE settings for IntelliJ, PyCharm and CLion.', pub: 'MigrateX Core', ver: '1.0.3', rt: 'WebAssembly', trust: 'Verified', ch: 'Stable', inst: false, on: false, pinned: false, perms: [{ id: 'a', label: 'Read %APPDATA%\\JetBrains', risk: 'low', ok: false }], cpu: 10, ram: 64, hist: ['1.0.3'], upd: '' },
+      { id: 'pl6', name: 'wsl-distro-export', desc: 'Exports WSL 2 distributions as tar archives.', pub: 'MigrateX Core', ver: '0.9.0', rt: 'External process', trust: 'Verified', ch: 'Stable', inst: false, on: false, pinned: false, perms: [{ id: 'a', label: 'Start wsl.exe', risk: 'med', ok: false }, { id: 'b', label: 'Write archives to the package store', risk: 'low', ok: false }], cpu: 30, ram: 512, hist: ['0.9.0'], upd: '' },
+      { id: 'pl7', name: 'sql-server-backup', desc: 'Native SQL Server backup and restore.', pub: 'Community · datakit', ver: '3.2.0', rt: 'External process', trust: 'Unverified', ch: 'Stable', inst: false, on: false, pinned: false, perms: [{ id: 'a', label: 'Start sqlcmd.exe', risk: 'med', ok: false }, { id: 'b', label: 'Network access to configured SQL hosts', risk: 'high', ok: false }], cpu: 30, ram: 512, hist: ['3.2.0'], upd: '' }
+    ];
+    const activity = [
+      { id: 'a1', t: '14:31', text: 'MX-2038 interrupted at 61%. Checkpoint cp-12 saved.', kind: 'err', ref: 'MX-2038' },
+      { id: 'a2', t: '14:20', text: 'MX-2042 and MX-2043 added to the queue.', kind: 'info', ref: 'Queue' },
+      { id: 'a3', t: '14:02', text: 'MX-2041 started: Dev workstation to STUDIO-PC.', kind: 'info', ref: 'MX-2041' },
+      { id: 'a4', t: '13:52', text: 'Package laptop-baseline-2026-10 flagged as Unverified.', kind: 'warn', ref: 'Packages' },
+      { id: 'a5', t: '10:02', text: 'MX-2040 completed. 12,480 files verified.', kind: 'ok', ref: 'MX-2040' },
+      { id: 'a6', t: '09:10', text: 'MX-2040 started: Documents to NAS-DS920.', kind: 'info', ref: 'MX-2040' },
+      { id: 'a7', t: 'Yesterday', text: 'MX-2039 completed with 2 warnings.', kind: 'warn', ref: 'MX-2039' }
+    ];
+    const settings = { lang: 'English', startup: 'Dashboard', density: 'Comfortable', autosave: true, refresh: '2 s', dnd: false, toasts: true, sound: false, dedupe: true, lan: true, wifi: true, direct: true, nas: true, cloud: false, agentMode: 'On demand', exportSecrets: false, requirePass: true, trustedOnly: true, storePath: 'E:\\MigrateX', quota: '1 TB', backupKeep: '30 days', backupAuto: true, allowUnverified: false, resourceCap: '50%', logLevel: 'Info', shareDiag: false, parallel: '2' };
+    const dashDefault = [
+      { id: 'overview', span: 'm', vis: 'shown' }, { id: 'devices', span: 'm', vis: 'shown' }, { id: 'packages', span: 'l', vis: 'shown' }, { id: 'quick', span: 's', vis: 'shown' },
+      { id: 'activity', span: 'm', vis: 'shown' }, { id: 'system', span: 'm', vis: 'shown' }, { id: 'activejob', span: 'm', vis: 'removed' }, { id: 'attention', span: 'm', vis: 'removed' }
+    ];
+    const steps = [
+      ['start', 'Setup', 'Devices', 'New Migration'], ['diagnostics', 'Setup', 'Diagnostics', 'Read-only Diagnostics'], ['scan', 'Setup', 'Scan', 'Application Scanner'],
+      ['items', 'Select', 'Items', 'Item Selection'], ['methods', 'Select', 'Methods', 'Migration Methods'], ['deps', 'Select', 'Dependencies', 'Dependencies'],
+      ['package', 'Package', 'Package', 'Package Configuration'], ['backup', 'Package', 'Backup', 'Backup Configuration'], ['transfer', 'Package', 'Transfer', 'Transfer Configuration'], ['validate', 'Package', 'Validate', 'Package Validation'],
+      ['preview', 'Review', 'Preview', 'Migration Preview'], ['conflicts', 'Review', 'Conflicts', 'Conflict Resolution'], ['confirm', 'Review', 'Confirm', 'Final Confirmation'],
+      ['progress', 'Run', 'Progress', 'Migration Progress'], ['verify', 'Run', 'Verify', 'Verification'], ['results', 'Run', 'Results', 'Migration Results']
+    ].map((x) => ({ k: x[0], g: x[1], l: x[2], title: x[3] }));
+    return { M, catalog, deps, conflicts, copts, devices, found, packages, jobs, notifs, plugins, activity, settings, dashDefault, steps };
+  }
+
+  freshW() {
+    return { src: 'd1', dst: 'd3', agent: false, sel: {}, methods: {}, depDec: {}, conf: {}, pkg: { name: 'dev-workstation-2026-12', structure: 'single', compress: 'balanced', pass: '', secrets: false }, backup: { overwrite: true, restore: true, loc: 'dest', keep: '30 days' }, transfer: { method: '', verify: true, resume: true, bw: 0 }, ack: { a: false, b: false, c: false }, typed: '', jobId: '' };
+  }
+
+  initState() {
+    const D = this.D;
+    const series = (c, sp) => Array.from({ length: 30 }, (_, i) => Math.max(2, c + Math.sin(i / 3) * sp * 0.6 + (Math.random() - 0.5) * sp));
+    const sims = {};
+    ['diag', 'scan', 'val', 'verify', 'disc', 'rec'].forEach((k) => { sims[k] = { st: 'idle', n: 0 }; });
+    return {
+      page: 'dashboard', step: 'start', devSub: 'manager', ui: { jobsTab: 'active', pkgTab: 'library', notifFilter: 'all', setTab: 'general' },
+      collapsed: false, narrow: false, theme: 'light', sysDark: false, menu: '', q: '', searchOpen: false, dialog: null, toasts: [], tick: 0, speed: 1,
+      metrics: { cpu: series(34, 14), ram: series(61, 5), net: series(88, 50), disk: series(18, 14) },
+      dash: D.dashDefault.map((x) => ({ ...x })),
+      devices: D.devices, selDevice: 'd1', found: D.found, packages: D.packages, jobs: D.jobs, notifs: D.notifs, plugins: D.plugins, settings: D.settings, activity: D.activity,
+      w: this.freshW(), maxStep: 0, started: false, focusJob: 'MX-2041', elevated: false, retried: {}, scanStale: false, pairing: null,
+      sims
+    };
+  }
+
+  /* ---------- lifecycle ---------- */
+  componentDidMount() {
+    try {
+      const raw = window.localStorage.getItem('mx_prefs');
+      if (raw) {
+        const p = JSON.parse(raw);
+        const patch = {};
+        if (p.theme) patch.theme = p.theme;
+        if (typeof p.collapsed === 'boolean') patch.collapsed = p.collapsed;
+        if (Array.isArray(p.dash) && p.dash.length === this.D.dashDefault.length) patch.dash = p.dash;
+        this.setState(patch);
+      }
+    } catch (e) { /* storage unavailable */ }
+    try {
+      this._mq = window.matchMedia('(prefers-color-scheme: dark)');
+      this.setState({ sysDark: this._mq.matches });
+      this._mqh = (e) => this.setState({ sysDark: e.matches });
+      if (this._mq.addEventListener) this._mq.addEventListener('change', this._mqh);
+    } catch (e) { /* no matchMedia */ }
+    this._rz = () => this.setState({ narrow: window.innerWidth < 900 });
+    window.addEventListener('resize', this._rz);
+    this._rz();
+    this._timer = setInterval(() => this.tick(), 1000);
+  }
+
+  componentWillUnmount() {
+    clearInterval(this._timer);
+    window.removeEventListener('resize', this._rz);
+    try { if (this._mq && this._mq.removeEventListener) this._mq.removeEventListener('change', this._mqh); } catch (e) { /* ignore */ }
+  }
+
+  componentDidUpdate(prev) {
+    if (prev.theme !== this.state.theme || prev.collapsed !== this.state.collapsed || prev.dash !== this.state.dash) {
+      try { window.localStorage.setItem('mx_prefs', JSON.stringify({ theme: this.state.theme, collapsed: this.state.collapsed, dash: this.state.dash })); } catch (e) { /* ignore */ }
+    }
+  }
+
+  /* ---------- helpers ---------- */
+  fmt(mb) {
+    if (mb >= 1048576) return (mb / 1048576).toFixed(1) + ' TB';
+    if (mb >= 1024) return (mb / 1024).toFixed(1) + ' GB';
+    return Math.round(mb) + ' MB';
+  }
+  clock() { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+  uid(p) { this._id += 1; return p + this._id; }
+  cat(id) { return this.D.catalog.find((c) => c.id === id); }
+  dev(st, id) { return st.devices.find((d) => d.id === id) || {}; }
+  weight(c) { return 20 + Math.sqrt(c.size); }
+
+  outcome(id, method, retried) {
+    const c = this.cat(id);
+    if (method === 'skip') return { status: 'skip', msg: 'Skipped by your choice. Nothing was changed on the destination.' };
+    if (method === 'guided') return { status: 'warn', msg: 'Manual step pending. Follow the guided checklist to finish installation.' };
+    if (c.out === 'fail' && c.failOn === method) {
+      if (retried && retried[id]) return { status: 'ok', msg: 'Succeeded on retry using the local package cache.' };
+      return { status: 'fail', msg: c.failMsg };
+    }
+    if (c.out === 'warn') return { status: 'warn', msg: c.warnMsg };
+    return { status: 'ok', msg: 'Applied and checked.' };
+  }
+
+  jobResults(st, job) {
+    return job.ids.map((id) => {
+      const c = this.cat(id);
+      const m = job.methods[id] || 'skip';
+      const o = this.outcome(id, m, st.retried);
+      const map = { ok: ['Completed', 'b-ok', 'checkc'], warn: ['Completed with warnings', 'b-warn', 'alert'], fail: ['Failed', 'b-err', 'xc'], skip: ['Skipped', '', 'skip'] };
+      const b = map[o.status];
+      return { id, name: c.name, cat: c.cat, size: this.fmt(c.size), method: this.D.M[m], methodKey: m, status: o.status, label: b[0], cls: b[1], icon: b[2], msg: o.msg };
+    });
+  }
+
+  jobFinalStatus(st, job) {
+    const r = this.jobResults(st, job);
+    const fails = r.filter((x) => x.status === 'fail').length;
+    const done = r.filter((x) => x.status !== 'skip').length;
+    if (fails > 0 && fails === done) return 'failed';
+    if (r.some((x) => x.status === 'fail' || x.status === 'warn')) return 'warning';
+    return 'completed';
+  }
+
+  jobItems(job) {
+    const items = job.ids.map((id) => ({ c: this.cat(id), id }));
+    const total = items.reduce((a, x) => a + this.weight(x.c), 0);
+    let acc = 0;
+    return items.map((x) => {
+      const w = this.weight(x.c);
+      const p = Math.max(0, Math.min(100, ((job.pct / 100) * total - acc) / w * 100));
+      acc += w;
+      let state = 'pending';
+      if (job.pct >= 100 || p >= 100) state = 'done';
+      else if (p > 0) state = job.status === 'running' ? 'running' : job.status === 'paused' ? 'paused' : job.status === 'interrupted' ? 'interrupted' : job.status === 'failed' ? 'failed' : 'stopped';
+      const m = job.methods[x.id] || 'skip';
+      return { id: x.id, name: x.c.name, size: this.fmt(x.c.size), method: this.D.M[m], pct: Math.round(p), state };
+    });
+  }
+
+  spark(arr, max) {
+    const w = 120, h = 32;
+    return arr.map((v, i) => (i * (w / (arr.length - 1))).toFixed(1) + ',' + (h - 2 - (Math.min(v, max) / max) * (h - 4)).toFixed(1)).join(' ');
+  }
+
+  /* ---------- simulation tick ---------- */
+  tick() {
+    this.setState((st) => {
+      const n = { tick: st.tick + 1 };
+      const running = st.jobs.filter((j) => j.status === 'running').length;
+      const rw = (arr, tgt, sp, min, max) => { const last = arr[arr.length - 1]; const v = Math.max(min, Math.min(max, last + (tgt - last) * 0.25 + (Math.random() - 0.5) * sp)); return arr.slice(1).concat([v]); };
+      n.metrics = { cpu: rw(st.metrics.cpu, 18 + running * 22, 16, 4, 96), ram: rw(st.metrics.ram, 58 + running * 5, 3, 40, 92), net: rw(st.metrics.net, 12 + running * 160, 60, 1, 400), disk: rw(st.metrics.disk, 8 + running * 30, 18, 1, 98) };
+      const total = { diag: 8, scan: 10, val: 8, verify: Math.max(1, (st.jobs.find((j) => j.id === st.focusJob) || { ids: [1] }).ids.length), disc: 6, rec: 5 };
+      const sims = {};
+      Object.keys(st.sims).forEach((k) => {
+        let s = st.sims[k];
+        if (s.st === 'running') {
+          const nn = s.n + 1;
+          if (k === 'diag' && nn === 5 && !st.elevated) s = { st: 'blocked', n: 4 };
+          else if (nn >= total[k]) s = { st: 'done', n: total[k] };
+          else s = { st: 'running', n: nn };
+        }
+        sims[k] = s;
+      });
+      n.sims = sims;
+      let activity = st.activity, notifs = st.notifs, toasts = st.toasts.map((t) => ({ ...t, ttl: t.ttl - 1 })).filter((t) => t.ttl > 0);
+      const jobs = st.jobs.map((j) => {
+        if (j.status !== 'running') return j;
+        const pct = j.pct + (j.id === st.focusJob ? 2.2 : 0.8) * st.speed;
+        if (pct >= 100) {
+          const fin = { ...j, pct: 100, cp: 100, elapsed: j.elapsed + 1 };
+          const status = this.jobFinalStatus(st, fin);
+          const label = status === 'completed' ? 'completed' : status === 'warning' ? 'completed with warnings' : 'failed';
+          const kind = status === 'completed' ? 'ok' : status === 'warning' ? 'warn' : 'err';
+          activity = [{ id: this.uid('a'), t: this.clock(), text: j.id + ' ' + label + '.', kind, ref: j.id }].concat(activity).slice(0, 12);
+          notifs = [{ id: this.uid('n'), prio: kind === 'ok' ? 'low' : 'med', type: 'job', title: j.id + ' ' + label, body: j.title + '. Open Verification or Reports for details.', time: 'Just now', unread: true, pinned: false, go: ['reports', ''] }].concat(notifs);
+          if (!st.settings.dnd && st.settings.toasts) toasts = toasts.concat([{ id: this.uid('t'), msg: j.id + ' ' + label + '.', kind, ttl: 5 }]);
+          return { ...fin, status };
+        }
+        const cp = Math.floor(pct / 5) * 5;
+        if (cp > j.cp && cp % 20 === 0) activity = [{ id: this.uid('a'), t: this.clock(), text: j.id + ' checkpoint cp-' + cp / 5 + ' written at ' + cp + '%.', kind: 'info', ref: j.id }].concat(activity).slice(0, 12);
+        return { ...j, pct, cp, elapsed: j.elapsed + 1 };
+      });
+      n.jobs = jobs; n.activity = activity; n.notifs = notifs; n.toasts = toasts;
+      return n;
+    });
+  }
+
+  /* ---------- navigation ---------- */
+  nav(page, sub) {
+    this.setState((st) => {
+      const n = { page, menu: '', searchOpen: false, q: '' };
+      if (page === 'migration' && sub) { n.step = sub; n.maxStep = Math.max(st.maxStep, this.D.steps.findIndex((x) => x.k === sub)); }
+      if (page === 'devices') n.devSub = sub || 'manager';
+      return n;
+    });
+    const el = document.getElementById('mx-content');
+    if (el) el.scrollTop = 0;
+  }
+
+  toast(msg, kind) { this.setState((st) => ({ toasts: st.toasts.concat([{ id: this.uid('t'), msg, kind: kind || 'ok', ttl: 4 }]) })); }
+
+  /* ---------- actions ---------- */
+  makeActions() {
+    const D = this.D;
+    const S = (fn) => this.setState(fn);
+    const wset = (patch) => S((st) => ({ w: { ...st.w, ...patch } }));
+    const stepIdx = (k) => D.steps.findIndex((x) => x.k === k);
+    const A = {
+      go: (p, sub) => this.nav(p, sub),
+      stop: (e) => { if (e && e.stopPropagation) e.stopPropagation(); },
+      toggleSb: () => S((st) => ({ collapsed: !st.collapsed })),
+      setTheme: (t) => S({ theme: t, menu: '' }),
+      closeMenus: () => S({ menu: '', searchOpen: false }),
+      menuNotif: () => S((st) => ({ menu: st.menu === 'notif' ? '' : 'notif', searchOpen: false })),
+      menuTheme: () => S((st) => ({ menu: st.menu === 'theme' ? '' : 'theme', searchOpen: false })),
+      menuUser: () => S((st) => ({ menu: st.menu === 'user' ? '' : 'user', searchOpen: false })),
+      setQ: (e) => { const v = e && e.target ? e.target.value : ''; S({ q: v, searchOpen: true, menu: '' }); },
+      openSearch: () => S({ searchOpen: true, menu: '' }),
+      searchKey: (e) => { if (e && e.key === 'Escape') S({ searchOpen: false, q: '' }); if (e && e.key === 'Enter' && this._firstResult) this._firstResult(); },
+      goDevices: () => this.nav('devices', 'manager'),
+      goProgress: () => this.nav('migration', 'progress'),
+      goNotifs: () => this.nav('notifications'),
+      goSettings: () => this.nav('settings'),
+      goDiagnostics: () => this.nav('devices', 'diagnostics'),
+      about: () => S({ menu: '', dialog: { kind: 'info', title: 'About MigrateX', body: 'MigrateX 0.9.2 (design prototype)\nRust + egui, Windows desktop, offline first.\n\nEvery operation in this prototype is simulated. No files, apps or settings on this PC are read or changed.', label: 'Close' } }),
+      quit: () => S({ menu: '', dialog: { kind: 'confirm', title: 'Quit MigrateX?', body: 'Running jobs keep their last checkpoint and can be resumed on next start.\n(Simulated: this prototype does not close.)', label: 'Quit', danger: true, yes: () => this.toast('Quit is simulated in this prototype.', 'info') } }),
+      toast: (m, k) => this.toast(m, k),
+      closeToast: (id) => S((st) => ({ toasts: st.toasts.filter((t) => t.id !== id) })),
+      confirm: (o) => S({ dialog: { kind: 'confirm', icon: 'alert', ...o } }),
+      dlgYes: () => { const d = this.state.dialog; S({ dialog: null }); if (d && d.yes) d.yes(); },
+      dlgNo: () => S({ dialog: null }),
+      ui: (k, v) => S((st) => ({ ui: { ...st.ui, [k]: v } })),
+      fmt: (mb) => this.fmt(mb),
+      jobItems: (id) => { const j = this.state.jobs.find((x) => x.id === id); return j ? this.jobItems(j) : []; },
+      copy: (text) => { try { navigator.clipboard.writeText(text).then(() => this.toast('Copied to clipboard.'), () => this.toast('Copy was blocked here. Select the text manually.', 'warn')); } catch (e) { this.toast('Copy was blocked here. Select the text manually.', 'warn'); } },
+
+      /* wizard */
+      w: (k, v) => wset({ [k]: v }),
+      wm: (k, patch) => S((st) => ({ w: { ...st.w, [k]: { ...st.w[k], ...patch } } })),
+      setSrc: (id) => S((st) => ({ w: { ...st.w, src: id }, sims: { ...st.sims, diag: { st: 'idle', n: 0 }, scan: { st: 'idle', n: 0 } }, scanStale: false })),
+      setDst: (id) => wset({ dst: id }),
+      selectItem: (id) => S((st) => { const sel = { ...st.w.sel }; if (sel[id]) delete sel[id]; else sel[id] = true; const methods = { ...st.w.methods }; if (!sel[id]) delete methods[id]; return { w: { ...st.w, sel, methods } }; }),
+      selectMany: (ids, on) => S((st) => { const sel = { ...st.w.sel }; const methods = { ...st.w.methods }; ids.forEach((id) => { if (on) sel[id] = true; else { delete sel[id]; delete methods[id]; } }); return { w: { ...st.w, sel, methods } }; }),
+      setMethod: (id, m) => S((st) => { const methods = { ...st.w.methods }; if (m) methods[id] = m; else delete methods[id]; return { w: { ...st.w, methods } }; }),
+      applyRec: () => { S((st) => { const methods = { ...st.w.methods }; D.catalog.forEach((c) => { if (st.w.sel[c.id] && c.rec && !methods[c.id]) methods[c.id] = c.rec; }); return { w: { ...st.w, methods } }; }); this.toast('Recommended methods applied to unset items. Review each row before continuing.', 'info'); },
+      setDep: (id, v) => S((st) => ({ w: { ...st.w, depDec: { ...st.w.depDec, [id]: v } } })),
+      approveDeps: (ids) => S((st) => { const depDec = { ...st.w.depDec }; ids.forEach((id) => { depDec[id] = 'approve'; }); return { w: { ...st.w, depDec } }; }),
+      setConf: (id, v) => S((st) => ({ w: { ...st.w, conf: { ...st.w.conf, [id]: v } } })),
+      run: (k) => S((st) => ({ sims: { ...st.sims, [k]: { st: 'running', n: 0 } } })),
+      resetSim: (k) => S((st) => ({ sims: { ...st.sims, [k]: { st: 'idle', n: 0 } } })),
+      elevate: () => { S((st) => ({ elevated: true, sims: st.sims.diag.st === 'blocked' ? { ...st.sims, diag: { st: 'running', n: st.sims.diag.n } } : st.sims })); this.toast('Elevation granted for this session (simulated UAC prompt).', 'info'); },
+      staleScan: () => S({ scanStale: true }),
+      revalidate: () => { S((st) => ({ scanStale: false, sims: { ...st.sims, scan: { st: 'running', n: 6 } } })); this.toast('Re-validating snapshot SNAP-0412…', 'info'); },
+      step: (k) => S((st) => ({ step: k, maxStep: Math.max(st.maxStep, stepIdx(k)) })),
+      next: () => { const st = this.state; const i = stepIdx(st.step); if (i >= 0 && i < D.steps.length - 1) { const k = D.steps[i + 1].k; S({ step: k, maxStep: Math.max(st.maxStep, i + 1) }); const el = document.getElementById('mx-content'); if (el) el.scrollTop = 0; } else if (i === D.steps.length - 1) this.nav('dashboard'); },
+      back: () => { const i = stepIdx(this.state.step); if (i > 0) S({ step: D.steps[i - 1].k }); },
+      saveDraft: () => this.toast('Draft saved locally (simulated). Selections are kept if you leave this wizard.', 'info'),
+      newMigration: () => { S((st) => ({ w: this.freshW(), step: 'start', page: 'migration', maxStep: 0, started: false, scanStale: false, retried: {}, sims: { ...st.sims, diag: { st: 'idle', n: 0 }, scan: { st: 'idle', n: 0 }, val: { st: 'idle', n: 0 }, verify: { st: 'idle', n: 0 } } })); },
+      startJob: () => {
+        const st = this.state; const w = st.w;
+        const ids = D.catalog.filter((c) => w.sel[c.id]).map((c) => c.id);
+        const id = 'MX-2044';
+        const tmap = { ssd: 'External SSD / USB', lan: 'LAN', wifi: 'Wi-Fi', direct: 'Direct PC-to-PC', nas: 'Network Drive / NAS', cloud: 'Cloud (optional)' };
+        const job = { id, title: this.dev(st, w.src).name + ' to ' + this.dev(st, w.dst).name, src: w.src, dst: w.dst, status: 'running', pct: 0, elapsed: 0, started: 'Today ' + this.clock(), ids, methods: { ...w.methods }, transfer: tmap[w.transfer.method] || 'LAN', cp: 0, live: true };
+        S((s) => ({ jobs: [job].concat(s.jobs.filter((j) => j.id !== id)), focusJob: id, started: true, step: 'progress', maxStep: stepIdx('progress'), retried: {}, w: { ...s.w, jobId: id }, sims: { ...s.sims, verify: { st: 'idle', n: 0 } }, activity: [{ id: this.uid('a'), t: this.clock(), text: id + ' started: ' + job.title + '.', kind: 'info', ref: id }].concat(s.activity).slice(0, 12), notifs: [{ id: this.uid('n'), prio: 'low', type: 'job', title: id + ' started', body: ids.length + ' items. Source data stays unchanged.', time: 'Just now', unread: true, pinned: false, go: ['migration', 'progress'] }].concat(s.notifs) }));
+        this.toast(id + ' started (simulated). Source is read-only.', 'info');
+      },
+      focus: (id) => S({ focusJob: id }),
+      speed: (v) => S({ speed: v }),
+      jobAct: (id, act) => {
+        const label = { pause: 'paused', resume: 'resumed', cancel: 'cancelled', interrupt: 'interrupted', start: 'started' };
+        S((st) => ({ jobs: st.jobs.map((j) => {
+          if (j.id !== id) return j;
+          if (act === 'pause') return { ...j, status: 'paused' };
+          if (act === 'resume') return { ...j, status: 'running' };
+          if (act === 'start') return { ...j, status: 'running', started: 'Today ' + this.clock() };
+          if (act === 'cancel') return { ...j, status: 'cancelled' };
+          if (act === 'interrupt') return { ...j, status: 'interrupted', reason: 'Destination connection lost at ' + Math.round(j.pct) + '% (simulated).' };
+          if (act === 'retry') return { ...j, status: 'running', pct: j.cp, started: 'Today ' + this.clock() };
+          return j;
+        }), activity: [{ id: this.uid('a'), t: this.clock(), text: id + ' ' + (label[act] || act) + '.', kind: act === 'interrupt' || act === 'cancel' ? 'warn' : 'info', ref: id }].concat(st.activity).slice(0, 12) }));
+        this.toast(id + ' ' + (label[act] || act) + ' (simulated).', act === 'interrupt' ? 'warn' : 'info');
+      },
+      queueMove: (id, dir) => S((st) => { const q = st.jobs.filter((j) => j.status === 'queued'); const i = q.findIndex((j) => j.id === id); const k = i + dir; if (i < 0 || k < 0 || k >= q.length) return {}; const a = q[i], b = q[k]; return { jobs: st.jobs.map((j) => (j.id === a.id ? b : j.id === b.id ? a : j)) }; }),
+      resumeFrom: (id) => { S((st) => ({ focusJob: id, jobs: st.jobs.map((j) => (j.id === id ? { ...j, status: 'running', pct: j.cp } : j)), sims: { ...st.sims, rec: { st: 'idle', n: 0 } } })); this.nav('migration', 'progress'); this.toast('Resumed ' + id + ' from its validated checkpoint.', 'info'); },
+      retryItem: (id) => { S((st) => ({ retried: { ...st.retried, [id]: true } })); this.toast('Retry succeeded (simulated). Item re-verified.', 'ok'); },
+
+      /* devices */
+      selDev: (id) => S({ selDevice: id }),
+      openDev: (id, sub) => { S({ selDevice: id }); this.nav('devices', sub || 'details'); },
+      devAct: (id, act) => {
+        if (act === 'toggle') S((st) => ({ devices: st.devices.map((d) => (d.id === id ? { ...d, status: d.status === 'online' ? 'offline' : 'online', seen: d.status === 'online' ? 'Just now' : 'Now' } : d)) }));
+        if (act === 'untrust') S((st) => ({ devices: st.devices.filter((d) => d.id !== id), selDevice: st.selDevice === id ? 'd1' : st.selDevice }));
+        this.toast(act === 'untrust' ? 'Device removed from trusted devices.' : 'Connection state changed (simulated).', 'info');
+      },
+      addDevice: (d) => { S((st) => ({ devices: st.devices.concat([{ id: this.uid('d'), icon: 'devices', build: '—', trusted: true, seen: 'Now', status: 'online', cpu: '—', ram: '—', gpu: '—', disks: [], apps: 0, snap: 'No snapshot yet', ...d }]) })); this.toast(d.name + ' added as a trusted device.', 'ok'); },
+      unfound: (id) => S((st) => ({ found: st.found.filter((f) => f.id !== id) })),
+      pkgAct: (id, act) => {
+        if (act === 'validate') { S((st) => ({ packages: st.packages.map((p) => (p.id === id ? { ...p, val: p.sha.indexOf('mismatch') >= 0 ? 'failed' : 'valid' } : p)) })); this.toast('Validation finished (simulated).', 'ok'); }
+        if (act === 'delete') { S((st) => ({ packages: st.packages.filter((p) => p.id !== id) })); this.toast('Package removed from the library. Source data was not affected.', 'info'); }
+      },
+      addPackage: (p) => { S((st) => ({ packages: st.packages.concat([{ id: this.uid('p'), items: 0, enc: 'AES-256-GCM', val: 'unverified', compat: 'Not checked yet', sha: '—', ...p }]) })); this.toast(p.name + ' imported. Validate it before use.', 'info'); },
+
+      /* data pages */
+      notifAct: (id, act) => S((st) => {
+        if (act === 'delete') return { notifs: st.notifs.filter((n) => n.id !== id) };
+        return { notifs: st.notifs.map((n) => (n.id === id ? { ...n, unread: act === 'read' ? false : act === 'unread' ? true : n.unread, pinned: act === 'pin' ? !n.pinned : n.pinned } : n)) };
+      }),
+      notifAllRead: () => S((st) => ({ menu: '', notifs: st.notifs.map((n) => ({ ...n, unread: false })) })),
+      plugAct: (id, act, val) => {
+        S((st) => ({ plugins: st.plugins.map((p) => {
+          if (p.id !== id) return p;
+          if (act === 'toggle') return { ...p, on: !p.on };
+          if (act === 'pin') return { ...p, pinned: !p.pinned };
+          if (act === 'install') return { ...p, inst: true, on: true, perms: p.perms.map((x) => ({ ...x, ok: true })) };
+          if (act === 'uninstall') return { ...p, inst: false, on: false, perms: p.perms.map((x) => ({ ...x, ok: false })) };
+          if (act === 'perm') return { ...p, perms: p.perms.map((x) => (x.id === val ? { ...x, ok: !x.ok } : x)) };
+          if (act === 'cpu') return { ...p, cpu: val };
+          if (act === 'ram') return { ...p, ram: val };
+          if (act === 'update') return { ...p, ver: p.upd, hist: [p.upd].concat(p.hist), upd: '' };
+          if (act === 'rollback') return { ...p, ver: val, pinned: true };
+          return p;
+        }) }));
+      },
+      setting: (k, v) => S((st) => ({ settings: { ...st.settings, [k]: v } })),
+
+      /* dashboard */
+      dashSpan: (id, sp) => S((st) => ({ dash: st.dash.map((x) => (x.id === id ? { ...x, span: sp } : x)) })),
+      dashVis: (id, vis) => S((st) => ({ dash: st.dash.map((x) => (x.id === id ? { ...x, vis } : x)) })),
+      dashMove: (from, to) => S((st) => { if (!from || from === to) return {}; const arr = st.dash.slice(); const i = arr.findIndex((x) => x.id === from); const j = arr.findIndex((x) => x.id === to); if (i < 0 || j < 0) return {}; const [it] = arr.splice(i, 1); arr.splice(j, 0, it); return { dash: arr }; }),
+      dashShift: (id, dir) => S((st) => { const arr = st.dash.slice(); const i = arr.findIndex((x) => x.id === id); const j = i + dir; if (i < 0 || j < 0 || j >= arr.length) return {}; const t = arr[i]; arr[i] = arr[j]; arr[j] = t; return { dash: arr }; }),
+      dashReset: () => { S({ dash: D.dashDefault.map((x) => ({ ...x })) }); this.toast('Dashboard layout reset to default.', 'info'); }
+    };
+    return A;
+  }
+
+  /* ---------- shared derived state for screens ---------- */
+  buildS() {
+    const st = this.state, D = this.D, w = st.w;
+    const dark = st.theme === 'dark' || (st.theme === 'system' && st.sysDark);
+    const items = D.catalog.map((c) => ({ ...c, sel: !!w.sel[c.id], method: w.methods[c.id] || '', methodLabel: w.methods[c.id] ? D.M[w.methods[c.id]] : '', sizeLabel: this.fmt(c.size) }));
+    const sel = items.filter((x) => x.sel);
+    const active = sel.filter((x) => x.method !== 'skip');
+    const selMB = active.reduce((a, x) => a + x.size, 0);
+    const unset = sel.filter((x) => !x.method).length;
+    const selIds = active.map((x) => x.id);
+    const deps = D.deps.filter((d) => d.needs.some((n) => selIds.indexOf(n) >= 0)).map((d) => ({ ...d, decision: w.depDec[d.id] || '', needsNames: d.needs.filter((n) => selIds.indexOf(n) >= 0).map((n) => this.cat(n).name) }));
+    const pendingDeps = deps.filter((d) => d.dest !== 'present' && !d.decision).length;
+    const conflicts = D.conflicts.filter((c) => selIds.indexOf(c.item) >= 0).map((c) => ({ ...c, itemName: this.cat(c.item).name, choice: w.conf[c.id] || '' }));
+    const pendingConf = conflicts.filter((c) => !c.choice).length;
+    const job = st.jobs.find((j) => j.id === st.focusJob) || st.jobs[0];
+    const jobView = { ...job, srcName: this.dev(st, job.src).name, dstName: this.dev(st, job.dst).name, items: this.jobItems(job), results: this.jobResults(st, job), pctR: Math.round(job.pct) };
+    const results = jobView.results;
+    const counts = { ok: 0, warn: 0, fail: 0, skip: 0 };
+    results.forEach((r) => { counts[r.status] += 1; });
+    const unreadN = st.notifs.filter((n) => n.unread).length;
+    const jobsC = { total: st.jobs.length, running: st.jobs.filter((j) => j.status === 'running' || j.status === 'paused').length, done: st.jobs.filter((j) => j.status === 'completed' || j.status === 'warning').length, warn: st.jobs.filter((j) => j.status === 'warning').length, failed: st.jobs.filter((j) => j.status === 'failed').length, interrupted: st.jobs.filter((j) => j.status === 'interrupted').length, queued: st.jobs.filter((j) => j.status === 'queued').length };
+    const pkgMB = st.packages.reduce((a, p) => a + p.size, 0);
+    const storage = { capMB: 1048576, pkgMB, backupMB: 78400, freeMB: 1048576 - pkgMB - 78400 - 214000, otherMB: 214000 };
+    const last = (a) => a[a.length - 1];
+    const metrics = { cpu: Math.round(last(st.metrics.cpu)), ram: Math.round(last(st.metrics.ram)), net: Math.round(last(st.metrics.net)), disk: Math.round(last(st.metrics.disk)), sCpu: this.spark(st.metrics.cpu, 100), sRam: this.spark(st.metrics.ram, 100), sNet: this.spark(st.metrics.net, 400), sDisk: this.spark(st.metrics.disk, 100) };
+    return { page: st.page, step: st.step, devSub: st.devSub, ui: st.ui, dark, theme: st.theme, tick: st.tick, speed: st.speed, M: D.M, copts: D.copts, steps: D.steps,
+      items, sel, active, selCount: sel.length, activeCount: active.length, selMB, selSize: this.fmt(selMB), unset, deps, pendingDeps, conflicts, pendingConf, w,
+      devices: st.devices, selDevice: this.dev(st, st.selDevice), srcDev: this.dev(st, w.src), dstDev: this.dev(st, w.dst), found: st.found,
+      sims: st.sims, elevated: st.elevated, scanStale: st.scanStale, packages: st.packages, storage, jobs: st.jobs, jobsC, job: jobView, focusJob: st.focusJob, started: st.started, retried: st.retried,
+      results, counts, notifs: st.notifs, unread: unreadN, plugins: st.plugins, settings: st.settings, dash: st.dash, metrics, activity: st.activity };
+  }
+
+  /* ---------- render ---------- */
+  renderVals() {
+    const st = this.state, D = this.D, A = this.A;
+    const S = this.buildS();
+    const w = st.w;
+    const dark = S.dark;
+    const exp = !st.collapsed && !st.narrow;
+    const jobsActive = S.jobsC.running;
+    const navDef = [['dashboard', 'Dashboard', 'dashboard', 0], ['migration', 'Migration', 'migrate', st.started && st.jobs.some((j) => j.id === st.focusJob && (j.status === 'running' || j.status === 'paused')) ? 1 : 0], ['devices', 'Devices', 'devices', 0], ['packages', 'Packages', 'package', 0], ['jobs', 'Job Center', 'jobs', jobsActive], ['notifications', 'Notifications', 'bell', S.unread], ['reports', 'Reports', 'reports', 0], ['plugins', 'Plugins', 'plugins', 0], ['settings', 'Settings', 'settings', 0]];
+    const nav = navDef.map((x) => ({ label: x[1], icon: x[2], cls: st.page === x[0] ? 'on' : '', tip: exp ? '' : x[1], showLabel: exp, hasBadge: exp && x[3] > 0 && x[0] !== 'migration', badge: x[3], go: () => this.nav(x[0], x[0] === 'migration' ? st.step : undefined) }));
+
+    const pageLabel = { dashboard: 'Dashboard', migration: 'Migration', devices: 'Devices', packages: 'Package Manager', jobs: 'Job Center', notifications: 'Notifications', reports: 'Reports', plugins: 'Plugin Manager', settings: 'Settings' };
+    const devSubLabel = { manager: 'Device Manager', discovery: 'Device Discovery', details: 'Device Details', diagnostics: 'Diagnostics' };
+    const stepDef = D.steps.find((x) => x.k === st.step);
+    const crumbParts = [{ label: 'MigrateX', go: () => this.nav('dashboard') }, { label: pageLabel[st.page], go: () => this.nav(st.page, st.page === 'migration' ? st.step : undefined) }];
+    if (st.page === 'migration') crumbParts.push({ label: st.step === 'recovery' ? 'Recovery' : stepDef.title });
+    if (st.page === 'devices') crumbParts.push({ label: devSubLabel[st.devSub] });
+    if (st.page === 'dashboard') crumbParts.splice(1, 1);
+    const crumbs = crumbParts.map((c, i) => ({ label: c.label, go: c.go, last: i === crumbParts.length - 1, link: i !== crumbParts.length - 1, sep: i !== crumbParts.length - 1 }));
+    if (st.page === 'dashboard') { crumbs[0].link = false; crumbs[0].last = false; }
+
+    /* search */
+    const q = st.q.trim().toLowerCase();
+    const scr = [['Dashboard', 'dashboard', ['dashboard']], ['New Migration', 'migrate', ['migration', 'start']], ['Read-only Diagnostics', 'activity', ['migration', 'diagnostics']], ['Application Scanner', 'scan', ['migration', 'scan']], ['Item Selection', 'list', ['migration', 'items']], ['Migration Methods', 'sliders', ['migration', 'methods']], ['Dependencies', 'layers', ['migration', 'deps']], ['Package Configuration', 'package', ['migration', 'package']], ['Backup Configuration', 'archive', ['migration', 'backup']], ['Transfer Configuration', 'link', ['migration', 'transfer']], ['Package Validation', 'shieldcheck', ['migration', 'validate']], ['Migration Preview', 'eye', ['migration', 'preview']], ['Conflict Resolution', 'alert', ['migration', 'conflicts']], ['Final Confirmation', 'checkc', ['migration', 'confirm']], ['Migration Progress', 'loader', ['migration', 'progress']], ['Recovery', 'undo', ['migration', 'recovery']], ['Verification', 'shieldcheck', ['migration', 'verify']], ['Migration Results', 'flag', ['migration', 'results']], ['Device Manager', 'devices', ['devices', 'manager']], ['Device Discovery', 'radio', ['devices', 'discovery']], ['Device Details', 'cpu', ['devices', 'details']], ['Diagnostics', 'activity', ['devices', 'diagnostics']], ['Job Center', 'jobs', ['jobs']], ['Package Manager', 'package', ['packages']], ['Notifications', 'bell', ['notifications']], ['Reports', 'reports', ['reports']], ['Plugin Manager', 'plugins', ['plugins']], ['Settings', 'settings', ['settings']]];
+    const groups = [];
+    const pushG = (label, arr) => { if (arr.length) { groups.push({ head: true, item: false, label, icon: '', sub: '', go: () => {} }); arr.slice(0, 5).forEach((r) => groups.push({ head: false, item: true, ...r })); } };
+    const hit = (s) => !q || s.toLowerCase().indexOf(q) >= 0;
+    const mk = (label, sub, icon, fn) => ({ label, sub, icon, go: () => { this.setState({ searchOpen: false, q: '', menu: '' }); fn(); } });
+    pushG('Screens', scr.filter((x) => hit(x[0])).map((x) => mk(x[0], 'Screen', x[1], () => this.nav(x[2][0], x[2][1]))));
+    pushG('Devices', st.devices.filter((d) => hit(d.name + ' ' + d.ip)).map((d) => mk(d.name, d.conn + ' · ' + d.status, d.icon, () => A.openDev(d.id, 'details'))));
+    pushG('Packages', st.packages.filter((p) => hit(p.name)).map((p) => mk(p.name, this.fmt(p.size), 'package', () => this.nav('packages'))));
+    pushG('Jobs', st.jobs.filter((j) => hit(j.id + ' ' + j.title)).map((j) => mk(j.id + ' ' + j.title, j.status, 'jobs', () => { A.ui('jobsTab', j.status === 'queued' ? 'queue' : j.status === 'running' || j.status === 'paused' ? 'active' : 'history'); this.nav('jobs'); })));
+    pushG('Applications', D.catalog.filter((c) => q && hit(c.name)).map((c) => mk(c.name, c.cat, 'package', () => this.nav('migration', 'items'))));
+    this._firstResult = (groups.find((g) => g.item) || {}).go;
+
+    const recentNotifs = st.notifs.slice(0, 4).map((n) => ({ title: n.title, time: n.time, dot: n.prio === 'high' ? 'err' : n.prio === 'med' ? 'warn' : 'info', fw: n.unread ? 600 : 400, go: () => { this.setState({ menu: '' }); this.nav(n.go[0], n.go[1] || undefined); } }));
+
+    const focus = S.job;
+    const active = st.jobs.find((j) => j.status === 'running' || j.status === 'paused');
+    const jobPill = active ? { on: true, label: active.id + ' · ' + Math.round(active.pct) + '%' + (active.status === 'paused' ? ' paused' : ''), icon: active.status === 'paused' ? 'pause' : 'loader' } : { on: false, label: '', icon: 'loader' };
+    const dstDev = S.dstDev;
+    const conn = dstDev.status === 'online' ? { cls: 'ok', label: dstDev.conn + ' · ' + dstDev.name } : { cls: 'err', label: 'Offline · ' + dstDev.name };
+
+    /* wizard */
+    const wizOn = st.page === 'migration';
+    const idx = D.steps.findIndex((x) => x.k === st.step);
+    const startedIdx = D.steps.findIndex((x) => x.k === 'confirm');
+    const gnames = []; D.steps.forEach((x) => { if (gnames.indexOf(x.g) < 0) gnames.push(x.g); });
+    const wizGroups = gnames.map((g) => ({ label: g, steps: D.steps.map((x, i) => ({ x, i })).filter((o) => o.x.g === g).map((o) => {
+      const cur = o.x.k === st.step;
+      const lockedAfter = st.started && o.i <= startedIdx && !cur && o.i < D.steps.findIndex((y) => y.k === 'progress');
+      const locked = !cur && (o.i > st.maxStep || lockedAfter);
+      return { n: o.i < idx ? '✓' : String(o.i + 1), label: o.x.l, cls: cur ? 'cur' : o.i < idx ? 'done' : '', locked, aria: cur ? 'step' : '', title: lockedAfter ? 'Locked: the migration already started' : o.i > st.maxStep ? 'Complete earlier steps first' : o.x.title, go: () => A.step(o.x.k) };
+    }) }));
+    const reasons = this.gate(st, S);
+    const isRecovery = st.step === 'recovery';
+    const hasFooter = wizOn && !isRecovery && st.step !== 'confirm' && st.step !== 'results';
+    const nextStep = D.steps[idx + 1];
+    const wiz = { on: wizOn && !isRecovery, groups: wizGroups, footer: hasFooter, noBack: idx <= 0 || (st.started && idx <= startedIdx + 1), blocked: !!reasons, reason: reasons || (nextStep ? 'Ready. Next: ' + nextStep.title : ''), nextLabel: nextStep ? 'Continue to ' + nextStep.l : 'Finish' };
+
+    const devTabs = { on: st.page === 'devices', list: [['manager', 'Device Manager', 'devices'], ['discovery', 'Discovery', 'radio'], ['details', 'Details', 'cpu'], ['diagnostics', 'Diagnostics', 'activity']].map((t) => ({ label: t[1], icon: t[2], cls: st.devSub === t[0] ? 'on' : '', go: () => this.nav('devices', t[0]) })) };
+
+    const key = st.page === 'migration' ? st.step : st.page === 'devices' ? 'dev_' + st.devSub : st.page;
+    const v = {}; ['dashboard', 'start', 'scan', 'items', 'methods', 'deps', 'package', 'backup', 'transfer', 'validate', 'preview', 'conflicts', 'confirm', 'progress', 'recovery', 'verify', 'results', 'dev_manager', 'dev_discovery', 'dev_details', 'jobs', 'packages', 'notifications', 'reports', 'plugins', 'settings'].forEach((k) => { v[k] = key === k; });
+    v.diag = key === 'diagnostics' || key === 'dev_diagnostics';
+
+    const toasts = st.toasts.map((t) => ({ msg: t.msg, cls: t.kind === 'ok' ? 'ok' : t.kind === 'warn' ? 'warn' : t.kind === 'err' ? 'err' : 'info', icon: t.kind === 'ok' ? 'checkc' : t.kind === 'warn' ? 'alert' : t.kind === 'err' ? 'xc' : 'info', close: () => A.closeToast(t.id) }));
+    const d = st.dialog;
+    const dlg = d ? { on: true, title: d.title, body: d.body, label: d.label || 'OK', two: d.kind === 'confirm', cls: d.danger ? 'err' : 'info', btn: d.danger ? 'btn-d' : 'btn-p', icon: d.danger ? 'alert' : 'info' } : { on: false, title: '', body: '', label: '', two: false, cls: '', btn: '', icon: 'info' };
+    const themeOpts = [['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['system', 'System', 'devices']].map((o) => ({ label: o[1], icon: o[2], on: st.theme === o[0], pick: () => A.setTheme(o[0]) }));
+    const ti = { light: 'sun', dark: 'moon', system: 'devices' };
+
+    return {
+      s: S, a: A, v, nav, crumbs, wiz, devTabs, dlg, toasts, themeOpts, jobPill, conn,
+      themeCls: dark ? 'dark' : '', expanded: exp, sbCls: exp ? '' : 'min', sbW: exp ? 240 : 64, sbTip: exp ? 'Collapse sidebar' : 'Expand sidebar',
+      q: st.q, searchOpen: st.searchOpen, results: groups, noResults: groups.length === 0,
+      m: { notif: st.menu === 'notif', theme: st.menu === 'theme', user: st.menu === 'user' }, anyMenu: !!st.menu || st.searchOpen,
+      unread: S.unread, hasUnread: S.unread > 0, recentNotifs, themeIcon: ti[st.theme], themeLabel: st.theme
+    };
+  }
+
+  gate(st, S) {
+    const w = st.w, sims = st.sims;
+    switch (st.step) {
+      case 'start':
+        if (!w.src || !w.dst) return 'Choose a source and a destination.';
+        if (w.src === w.dst) return 'Source and destination must be different devices.';
+        if (S.srcDev.status !== 'online') return 'The source device is offline. Reconnect it to continue.';
+        if (S.dstDev.status !== 'online') return 'The destination device is offline. Reconnect it to continue.';
+        if (!w.agent) return 'Approve starting the agent on the destination to continue.';
+        return '';
+      case 'diagnostics':
+        if (sims.diag.st === 'idle') return 'Run the read-only diagnostics to continue.';
+        if (sims.diag.st === 'blocked') return 'Permission required: grant elevation to finish diagnostics.';
+        if (sims.diag.st === 'running') return 'Diagnostics are running…';
+        return '';
+      case 'scan':
+        if (sims.scan.st === 'idle') return 'Run the source scan to continue.';
+        if (sims.scan.st === 'running') return 'Scan in progress. The source is only read, never changed.';
+        if (st.scanStale) return 'The source changed after the snapshot. Re-validate the snapshot.';
+        return '';
+      case 'items': return S.selCount === 0 ? 'Select at least one item to migrate.' : '';
+      case 'methods': return S.unset > 0 ? S.unset + ' selected item' + (S.unset === 1 ? '' : 's') + ' still need a migration method.' : '';
+      case 'deps': return S.pendingDeps > 0 ? S.pendingDeps + ' dependenc' + (S.pendingDeps === 1 ? 'y needs' : 'ies need') + ' your decision.' : '';
+      case 'package': return !w.pkg.name.trim() || w.pkg.pass.length < 12 ? 'Enter a package name and a passphrase of at least 12 characters.' : '';
+      case 'transfer': return !w.transfer.method ? 'Choose a transfer method.' : '';
+      case 'validate':
+        if (sims.val.st === 'idle') return 'Run package validation to continue.';
+        if (sims.val.st === 'running') return 'Validation is running…';
+        return '';
+      case 'conflicts': return S.pendingConf > 0 ? S.pendingConf + ' conflict' + (S.pendingConf === 1 ? '' : 's') + ' still need a resolution.' : '';
+      case 'progress': {
+        const j = S.job;
+        if (!st.started) return 'No migration is running. Start one from Final Confirmation.';
+        if (j.status === 'running' || j.status === 'paused') return 'The job is ' + j.status + '. Continue when it finishes.';
+        if (j.status === 'interrupted') return 'The job was interrupted. Open Recovery to resume it safely.';
+        if (j.status === 'cancelled') return 'The job was cancelled.';
+        return '';
+      }
+      case 'verify': return sims.verify.st !== 'done' ? 'Run verification to see results.' : '';
+      default: return '';
+    }
+  }
+}
+</script>
+</body>
+</html>
