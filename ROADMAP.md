@@ -25,7 +25,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Pending |
+| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | In Progress |
 | 2 | Project foundation and domain models | Pending |
 | 3 | Platform abstraction and Windows adapter | Pending |
 | 4 | Device management | Pending |
@@ -41,6 +41,20 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 14 | Verification and reporting | Pending |
 | 15 | Plugin infrastructure | Pending |
 | 16 | UI integration with real data and refinement | Pending |
+
+### Item 1 progress
+
+Slices follow the order in `design/UI_PORT_PROMPT.md`.
+
+| Slice | Status | Notes |
+|---|---|---|
+| Theme tokens and Light/Dark/System themes | Completed | 2026-12-08. `src/ui/theme/`: colors, type scale, spacing from `DESIGN.md` §4. Theme preference load/save through eframe storage key `theme` (unit-tested with in-memory storage); default Light (mockup initial state). Surface, text, border, and button radius use tokens; widget fills, hover, and selection colors stay egui defaults until the components slice. Visual check waits for the theme menu (shell slice). |
+| Fonts (Inter, Noto Sans Thai, JetBrains Mono) and Thai shaping check | Pending | Vendor with licenses. |
+| Lucide icons | Pending | SVG rendering path needs research. |
+| Shared components | Pending | |
+| `Main.dc.html` shell | Pending | |
+| `Dashboard.dc.html` | Pending | |
+| Remaining pages as placeholders | Pending | |
 
 ## Future Releases
 

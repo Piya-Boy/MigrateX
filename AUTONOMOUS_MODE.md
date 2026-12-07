@@ -78,3 +78,4 @@ The summary lists completed items, open questions, and verification results.
 Format: `YYYY-MM-DD | item | result | commit`.
 
 <!-- Append entries below this line. -->
+2026-12-08 | 1 UI shell: theme tokens and themes | Completed slice | merge of feature/ui-theme-tokens
