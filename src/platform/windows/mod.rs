@@ -1,8 +1,10 @@
 //! Windows adapter. The only place for Windows APIs.
 
 mod applications;
+mod diagnostics;
 mod environment;
 mod registry;
+mod system;
 
 use crate::platform::abstraction::{PlatformCapability, PlatformError};
 

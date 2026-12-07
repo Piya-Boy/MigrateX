@@ -31,3 +31,10 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 
 - The FFI layer has no default test because tests never read the host registry. An `#[ignore]` test reads it on demand: `cargo test host_registry -- --ignored --nocapture`.
 - Each new Win32 call goes into the same file and must meet the same rules. Moving unsafe code elsewhere needs a new ADR.
+
+## Amendment (2026-12-08): system information file
+
+- `unsafe` code may also live in `src/platform/windows/system.rs`: physical memory (`GlobalMemoryStatusEx`) and fixed-drive space (`GetLogicalDrives`, `GetDriveTypeW`, `GetDiskFreeSpaceExW`). The calls are unrelated to the registry, so they get their own file.
+- The same rules apply to it: a file-level `#![expect(unsafe_code)]`, a `// SAFETY:` comment on every block, query-only calls, and review before merge. `tests/architecture.rs` already confines `unsafe` to `src/platform/windows/`.
+- Added `windows-sys` features: `Win32_Storage_FileSystem`, `Win32_System_SystemInformation`, `Win32_System_WindowsProgramming` (for `DRIVE_FIXED`).
+- Any further FFI file under `src/platform/windows/` follows these rules and is listed here.
