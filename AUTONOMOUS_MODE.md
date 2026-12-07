@@ -128,3 +128,6 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 7 Strategy registry: review fix; item 7 Completed (application-specific strategies Deferred) | Completed | sensitive variables are never recommended for export (SECURITY.md 7.2); the compatibility Blockers sentence no longer claims a report that does not exist.
 2026-12-08 | 8 Dependencies: restore order and dependency info; detection Deferred; destination status Blocked (Q-003) | Blocked | merge of feature/restore-order
 2026-12-08 | 8 Dependencies: review fix | Blocked | a dependency is installed, and needs a decision, only while an item that needs it may be migrated; Q-003 entry lists what it now blocks.
+2026-12-08 | 9 Packages: build in memory | Pending | verified locally but serde_json 1.0.154 fails cargo deny (RUSTSEC-2026-0649, -0650); shelved in git stash until 1.0.157 passes the age gate on 2026-12-10.
+2026-12-08 | 10 Security: package encryption | Completed slice | merge of feature/package-crypto
+2026-12-08 | 10 Security: package encryption, review fix | Completed slice | stash resume steps apply only src/; keys never stored, only the salt; settings from the format version, not the file; SECURITY.md 20 answers in the commit.

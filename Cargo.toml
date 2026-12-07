@@ -10,6 +10,12 @@ publish = false
 [dependencies]
 # egui app framework; "persistence" stores window geometry and UI preferences.
 eframe = { version = "=0.38.0", features = ["persistence"] }
+# Package encryption (SECURITY.md 6.1): AES-256-GCM, keys from Argon2id. RustCrypto, one
+# digest/cipher line; zeroize clears keys and passphrases; getrandom for salts.
+aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = "=0.4.3"
+zeroize = "=1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 # Win32 registry and system-information reads in src/platform/windows only. Same version eframe already pulls in.
