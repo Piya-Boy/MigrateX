@@ -51,6 +51,10 @@ impl ItemId {
         (!id.trim().is_empty()).then_some(Self(id))
     }
 
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// An id made of a fixed, non-blank prefix and a key, so it is never blank.
     pub(crate) fn prefixed(prefix: &'static str, key: &str) -> Self {
         debug_assert!(!prefix.trim().is_empty());
