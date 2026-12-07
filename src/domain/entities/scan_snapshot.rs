@@ -121,31 +121,32 @@ impl ScanSnapshot {
         }
     }
 
-    /// Areas with any finding that is not current: these need a rescan or approval.
+    /// Areas that cannot be trusted as they stand: their last scan failed, or a
+    /// finding is not current. These need a rescan or the user's approval. A failed
+    /// area with no findings is included, so an empty list never reads as "nothing
+    /// installed".
     pub fn areas_needing_attention(&self) -> Vec<ScanArea> {
-        let mut areas = Vec::new();
-        if self
-            .applications
-            .iter()
-            .any(|a| a.freshness != Freshness::Current)
-        {
-            areas.push(ScanArea::Applications);
-        }
-        if self
-            .environment
-            .iter()
-            .any(|c| c.freshness != Freshness::Current)
-        {
-            areas.push(ScanArea::Environment);
-        }
-        if self
-            .capabilities
-            .as_ref()
-            .is_some_and(|(_, freshness)| *freshness != Freshness::Current)
-        {
-            areas.push(ScanArea::SystemCapabilities);
-        }
-        areas
+        let not_current = |freshness: Freshness| freshness != Freshness::Current;
+        [
+            (
+                ScanArea::Applications,
+                self.applications.iter().any(|a| not_current(a.freshness)),
+            ),
+            (
+                ScanArea::Environment,
+                self.environment.iter().any(|c| not_current(c.freshness)),
+            ),
+            (
+                ScanArea::SystemCapabilities,
+                self.capabilities
+                    .as_ref()
+                    .is_some_and(|(_, freshness)| not_current(*freshness)),
+            ),
+        ]
+        .into_iter()
+        .filter(|&(area, untrusted)| untrusted || self.problems.iter().any(|p| p.area == area))
+        .map(|(area, _)| area)
+        .collect()
     }
 
     pub fn device(&self) -> &DeviceId {
@@ -301,7 +302,8 @@ mod tests {
         );
         assert_eq!(s.capabilities(), None);
         assert_eq!(s.problems().len(), 1);
-        assert!(s.areas_needing_attention().is_empty());
+        // Failed with nothing found is not "nothing to look at".
+        assert_eq!(s.areas_needing_attention(), [ScanArea::SystemCapabilities]);
     }
 
     #[test]
@@ -312,6 +314,10 @@ mod tests {
         assert_eq!(s.environment()[0].freshness, Freshness::Stale);
         assert_eq!(s.capabilities().map(|(_, f)| f), Some(Freshness::Stale));
         assert_eq!(s.applications()[0].freshness, Freshness::Current);
+        assert_eq!(
+            s.areas_needing_attention(),
+            [ScanArea::Environment, ScanArea::SystemCapabilities]
+        );
         // A failed rescan does not turn stale into merely unverified.
         let failed = s.refresh(ScanResults {
             environment: Err("x".to_owned()),
@@ -328,6 +334,16 @@ mod tests {
             failed.refresh(ok()).environment()[0].freshness,
             Freshness::Current
         );
+    }
+
+    #[test]
+    fn failed_environment_rescan_downgrades_current_findings() {
+        let s = snapshot().refresh(ScanResults {
+            environment: Err("x".to_owned()),
+            ..ok()
+        });
+        assert_eq!(s.environment()[0].freshness, Freshness::Unverified);
+        assert_eq!(s.areas_needing_attention(), [ScanArea::Environment]);
     }
 
     #[test]
