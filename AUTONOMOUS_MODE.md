@@ -89,3 +89,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 2 Domain: migration plan | Completed slice | merge of feature/domain-migration-plan
 2026-12-08 | 2 Domain: migration job | Completed slice | merge of feature/domain-migration-job
 2026-12-08 | 2 Domain: package manifest | Completed slice | merge of feature/domain-package-manifest
+2026-12-08 | 2 Domain: plugin and permissions | Completed slice | merge of feature/domain-plugin. Correction: the package-manifest commit (05a267e) says 13 mutations; 12 were run.

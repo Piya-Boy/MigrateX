@@ -5,6 +5,7 @@ use std::fmt;
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::migration_item::{ItemId, MigrationMethod};
 use crate::domain::entities::migration_plan::PlanBlocker;
+use crate::domain::entities::plugin::PluginPermission;
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
 
@@ -183,3 +184,32 @@ impl fmt::Display for EntryPathError {
 }
 
 impl std::error::Error for EntryPathError {}
+
+/// An invalid plugin, or a permission change it does not allow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginError {
+    BlankId,
+    BlankVersion,
+    /// The same permission is declared twice.
+    DuplicatePermission(PluginPermission),
+    /// The plugin does not declare this permission, so it cannot be granted or revoked.
+    NotDeclared(PluginPermission),
+    /// Enabling needs every declared permission granted; these are not.
+    PermissionsNotGranted(Vec<PluginPermission>),
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlankId => f.write_str("plugin id is blank"),
+            Self::BlankVersion => f.write_str("plugin version is blank"),
+            Self::DuplicatePermission(p) => write!(f, "permission {:?} is declared twice", p.scope),
+            Self::NotDeclared(p) => write!(f, "plugin does not declare permission {:?}", p.scope),
+            Self::PermissionsNotGranted(p) => {
+                write!(f, "{} declared permissions are not granted", p.len())
+            }
+        }
+    }
+}
+
+impl std::error::Error for PluginError {}
