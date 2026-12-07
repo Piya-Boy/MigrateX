@@ -30,7 +30,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | Blocked |
 | 5 | Diagnostics and scanning | Completed |
-| 6 | Migration planning | In Progress |
+| 6 | Migration planning | Completed |
 | 7 | Migration strategy registry | Pending |
 | 8 | Dependency management | Pending |
 | 9 | Package management | Pending |
@@ -112,14 +112,14 @@ Completed 2026-12-08, except two Deferred slices: OS build and disk kind (reason
 
 ### Item 6 progress
 
-Item 6 owns candidate listing, selection, the freshness gate, and plan validation. Support levels, methods, recommendations, and notes per item come from the strategy registry (item 7) as data; planning never picks a default method.
+Completed 2026-12-08. Plans cannot be ready on real devices until pairing exists (Q-003): manual devices start Untrusted. Hand-offs: the wizard (item 16) must keep the offered unsupported items, which `plan_migration` drops when unselected, and pass them to `MigrationReport::new` (CLAUDE.md: detect and report unsupported items). Plans start with no dependencies or conflicts, so their blockers pass without that review; items 8 and 13 must fill them before item 16 wires job creation. Item 6 owns candidate listing, selection, the freshness gate, and plan validation. Support levels, methods, recommendations, and notes per item come from the strategy registry (item 7) as data; planning never picks a default method.
 
 | Slice | Status | Notes |
 |---|---|---|
 | Application key | Completed | 2026-12-08. Names are not unique: this host has 174 uninstall entries with 172 distinct names, and 173 distinct name, version, and publisher combinations (PowerShell). `ApplicationInfo::key` is the root label (`HKLM64`, `HKLM32`, `HKCU`) and the uninstall subkey name, unique by construction; a subkey name that is not valid UTF-16 is reported as unreadable. Partial-scan carry-over matches applications by key, and duplicate removal ignores the key so one key read through both views is still merged. Host: 174 distinct keys. |
 | Candidates from a snapshot | Completed | 2026-12-08. `migration_candidate::candidates`: one candidate per application (`app:` + key) and per environment component (kind prefix + the adapter's key, the identity partial-scan carry-over also uses, so a runtime and a variable of one name stay distinct; the Windows adapter keys variables by lower-case name, since their names ignore case), with name, freshness, and `sensitive`. Gaps list each item area that is unsupported, failed, or incomplete; capabilities are not items. Host: 189 candidates (174 applications, 15 variables, 1 sensitive), all ids unique, no gaps. |
 | Freshness gate in plan validation | Completed | 2026-12-08. `MigrationPlan::blockers(snapshot)` and `MigrationJob::new(id, plan, snapshot)` take the source's latest snapshot, so no job is created without the gate. A snapshot of another device blocks; each migrated item must match a candidate id in the snapshot, and its finding must pass `Freshness::check_use`. Items the user skipped are not checked. Approvals live in `ScanSnapshot` (`approve` accepts only unverified findings) and every refresh starts with none, so an approval never outlives the findings it was given for. |
-| Planning use case | Pending | Selection, caller-supplied items (fixtures until item 7), method choices, and the plan with every blocker in one call. The domain cannot tell whether the snapshot passed is the latest, so the use case keeps this order: (1) revalidate with `scan_snapshot(adapter, device, Some(&snapshot))` (mockup: 'Re-validate the snapshot'); (2) the user reviews that snapshot and approves its unverified items; (3) create the job with that same snapshot, with no further revalidation, since every refresh drops approvals. Tests with the `Tracked` adapter: an approval given before revalidation is dropped; one given on the revalidated snapshot lets the job be created; after a detected change, a failed rescan blocks as `Freshness(id, Stale)`, a removed item as `NotInSnapshot(id)`, and an item still present does not block. |
+| Planning use case | Completed | 2026-12-08. `plan_migration(source, destination, offered, selection)`: takes the selected items from those offered (fixtures until item 7), applies only the methods the user chose (the recommended one is never applied), and refuses an unoffered id or a method the item does not offer. Dependencies and conflicts start empty until items 8 and 13. The module documents the order revalidate, approve, create job; tests with the shared `Tracked` adapter: an approval given before revalidation is dropped, one given on the revalidated snapshot lets the job be created, and after a detected change a failed rescan blocks as Stale, a removed item as NotInSnapshot, and a present item not at all. |
 
 ## Future Releases
 

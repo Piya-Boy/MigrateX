@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::domain::entities::migration_item::ItemId;
 use crate::domain::errors::FreshnessBlocker;
 
 /// How far a scan finding can be trusted (`SPEC.md` §6, scan snapshots).
@@ -42,6 +43,14 @@ pub struct ApplicationInfo {
     pub install_location: Option<String>,
     pub size_bytes: Option<u64>,
     pub freshness: Freshness,
+}
+
+impl ApplicationInfo {
+    /// The id of this finding as a migration item: `app:` and its key, so it is the
+    /// same in every snapshot while the application stays installed.
+    pub fn item_id(&self) -> ItemId {
+        ItemId::prefixed("app", &self.key)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,6 +123,16 @@ impl EnvironmentComponent {
     /// Identifies the component among all those found: its kind and its key.
     pub fn identity(&self) -> (ComponentKind, String) {
         (self.kind, self.key.clone())
+    }
+
+    /// The id of this finding as a migration item: a prefix for its kind and its key.
+    pub fn item_id(&self) -> ItemId {
+        let prefix = match self.kind {
+            ComponentKind::EnvironmentVariable => "var",
+            ComponentKind::Runtime => "runtime",
+            ComponentKind::PackageManager => "package-manager",
+        };
+        ItemId::prefixed(prefix, &self.key)
     }
 
     /// The value to show the user: `None` when there is none or it is sensitive

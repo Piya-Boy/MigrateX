@@ -17,7 +17,6 @@ use std::hash::Hash;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent, Freshness};
-use crate::domain::entities::migration_candidate::candidates;
 use crate::domain::entities::migration_item::ItemId;
 use crate::domain::errors::ApprovalError;
 
@@ -200,8 +199,10 @@ impl ScanSnapshot {
     /// Records the user's approval to use an unverified finding (`SPEC.md` §6).
     /// Current findings need none, and stale ones must be rescanned instead.
     pub fn approve(&mut self, id: &ItemId) -> Result<(), ApprovalError> {
-        let found = candidates(self).items.into_iter().find(|c| &c.id == id);
-        match found.map(|c| c.freshness) {
+        let applications = self.applications.iter().map(|a| (a.item_id(), a.freshness));
+        let components = self.environment.iter().map(|c| (c.item_id(), c.freshness));
+        let found = applications.chain(components).find(|(item, _)| item == id);
+        match found.map(|(_, freshness)| freshness) {
             None => Err(ApprovalError::UnknownItem),
             Some(Freshness::Unverified) => {
                 self.approved.insert(id.clone());
@@ -781,6 +782,18 @@ mod tests {
                 ("TOKEN", Freshness::Unverified)
             ]
         );
+    }
+
+    #[test]
+    fn unverified_components_can_be_approved() {
+        let before = ScanSnapshot::first(DeviceId::new("local").expect("id"), ok());
+        let mut after = before.refresh(ScanResults {
+            environment: AreaScan::Failed("denied".to_owned()),
+            ..ok()
+        });
+        let path = ItemId::new("var:Path").expect("id");
+        assert_eq!(after.approve(&path), Ok(()));
+        assert!(after.is_approved(&path));
     }
 
     #[test]

@@ -55,21 +55,18 @@ const ITEM_AREAS: [ScanArea; 2] = [ScanArea::Applications, ScanArea::Environment
 /// Every finding in `snapshot` as a candidate, and the gaps in its item areas.
 pub fn candidates(snapshot: &ScanSnapshot) -> Candidates {
     let applications = snapshot.applications().iter().map(|app| Candidate {
-        id: ItemId::prefixed("app", &app.key),
+        id: app.item_id(),
         name: app.name.clone(),
         kind: CandidateKind::Application,
         freshness: app.freshness,
         sensitive: false,
     });
-    let components = snapshot.environment().iter().map(|component| {
-        let (kind, key) = component.identity();
-        Candidate {
-            id: ItemId::prefixed(component_prefix(kind), &key),
-            name: component.name.clone(),
-            kind: CandidateKind::Component(kind),
-            freshness: component.freshness,
-            sensitive: component.sensitive,
-        }
+    let components = snapshot.environment().iter().map(|component| Candidate {
+        id: component.item_id(),
+        name: component.name.clone(),
+        kind: CandidateKind::Component(component.kind),
+        freshness: component.freshness,
+        sensitive: component.sensitive,
     });
     Candidates {
         items: applications.chain(components).collect(),
@@ -77,14 +74,6 @@ pub fn candidates(snapshot: &ScanSnapshot) -> Candidates {
             .into_iter()
             .filter_map(|area| gap(snapshot, area).map(|gap| (area, gap)))
             .collect(),
-    }
-}
-
-const fn component_prefix(kind: ComponentKind) -> &'static str {
-    match kind {
-        ComponentKind::EnvironmentVariable => "var",
-        ComponentKind::Runtime => "runtime",
-        ComponentKind::PackageManager => "package-manager",
     }
 }
 

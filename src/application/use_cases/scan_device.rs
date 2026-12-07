@@ -90,7 +90,7 @@ fn scan_where(
     results
 }
 
-const fn capability(area: ScanArea) -> PlatformCapability {
+pub(crate) const fn capability(area: ScanArea) -> PlatformCapability {
     match area {
         ScanArea::Applications => PlatformCapability::DiscoverApplications,
         ScanArea::Environment => PlatformCapability::InspectEnvironment,
@@ -115,25 +115,13 @@ fn scan_area<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
 
     use super::*;
+    use crate::application::use_cases::tracked::{Device, Tracked, app, device};
     use crate::domain::entities::device_capabilities::DeviceCapabilities;
     use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent, Freshness};
     use crate::domain::entities::scan_snapshot::ScanArea;
     use crate::platform::abstraction::fixture::FixtureAdapter;
-
-    fn app(name: &str) -> ApplicationInfo {
-        ApplicationInfo {
-            key: name.to_owned(),
-            name: name.to_owned(),
-            version: None,
-            publisher: None,
-            install_location: None,
-            size_bytes: None,
-            freshness: Freshness::Current,
-        }
-    }
 
     /// Answers `supports()` with `supported` for every capability, whatever the
     /// fixture holds. Delegates to the fixture, except that diagnostics returns
@@ -248,106 +236,6 @@ mod tests {
             [ScanArea::SystemCapabilities]
         );
         assert_eq!(second.applications(), [app("Editor")]);
-    }
-
-    /// A device whose state the test changes between scans. It counts scan calls,
-    /// which is the only proof that unchanged areas are not rescanned. Diagnostics are
-    /// unsupported, so only applications and the environment are scanned.
-    #[derive(Default)]
-    struct Device {
-        /// `None`: no fingerprint. `Some(Err(()))`: reading it fails.
-        apps_fingerprint: Option<Result<Vec<u8>, ()>>,
-        env_fingerprint: Option<Result<Vec<u8>, ()>>,
-        apps: Vec<ApplicationInfo>,
-        apps_unreadable: Vec<String>,
-        apps_fail: bool,
-        /// The applications fingerprint once they have been scanned: a change made
-        /// while scanning.
-        apps_fingerprint_after_scan: Option<Vec<u8>>,
-        app_scans: usize,
-        env_scans: usize,
-    }
-
-    struct Tracked(Mutex<Device>);
-
-    impl Tracked {
-        fn new(device: Device) -> Self {
-            Self(Mutex::new(device))
-        }
-
-        fn with(&self, f: impl FnOnce(&mut Device)) {
-            f(&mut self.0.lock().expect("lock"));
-        }
-
-        fn scans(&self) -> (usize, usize) {
-            let device = self.0.lock().expect("lock");
-            (device.app_scans, device.env_scans)
-        }
-    }
-
-    impl PlatformAdapter for Tracked {
-        fn supports(&self, capability: PlatformCapability) -> bool {
-            capability != PlatformCapability::CollectDiagnostics
-        }
-
-        fn area_fingerprint(&self, area: ScanArea) -> Result<Option<Fingerprint>, PlatformError> {
-            let device = self.0.lock().expect("lock");
-            let stored = match area {
-                ScanArea::Applications => &device.apps_fingerprint,
-                ScanArea::Environment => &device.env_fingerprint,
-                ScanArea::SystemCapabilities => &None,
-            };
-            match stored {
-                None => Ok(None),
-                Some(Ok(bytes)) => Ok(Some(Fingerprint::new(bytes.clone()))),
-                Some(Err(())) => Err(PlatformError::Failed {
-                    capability: capability(area),
-                    message: "fingerprint".to_owned(),
-                }),
-            }
-        }
-
-        fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
-            let mut device = self.0.lock().expect("lock");
-            device.app_scans += 1;
-            if let Some(after) = device.apps_fingerprint_after_scan.take() {
-                device.apps_fingerprint = Some(Ok(after));
-            }
-            if device.apps_fail {
-                return Err(PlatformError::Failed {
-                    capability: PlatformCapability::DiscoverApplications,
-                    message: "x".to_owned(),
-                });
-            }
-            Ok(Findings {
-                found: device.apps.clone(),
-                unreadable: device.apps_unreadable.clone(),
-            })
-        }
-
-        fn inspect_environment(
-            &self,
-        ) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError> {
-            self.0.lock().expect("lock").env_scans += 1;
-            Ok(Findings::complete(Vec::new()))
-        }
-
-        fn collect_system_diagnostics(
-            &self,
-        ) -> Result<Findings<DeviceCapabilities>, PlatformError> {
-            Err(PlatformError::Unsupported(
-                PlatformCapability::CollectDiagnostics,
-            ))
-        }
-    }
-
-    fn device() -> Device {
-        Device {
-            apps_fingerprint: Some(Ok(b"apps-1".to_vec())),
-            env_fingerprint: Some(Ok(b"env-1".to_vec())),
-            apps: vec![app("Editor")],
-            ..Device::default()
-        }
     }
 
     fn first(adapter: &Tracked) -> ScanSnapshot {
