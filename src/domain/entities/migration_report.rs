@@ -187,6 +187,7 @@ mod tests {
             "Runtime",
             vec![item_id("a")],
             DependencyStatus::Missing,
+            "",
         )
         .expect("valid");
         dep.decide(DependencyDecision::Install).expect("missing");
