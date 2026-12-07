@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use crate::domain::entities::device::Device;
 use crate::domain::entities::migration_item::ItemId;
 use crate::domain::entities::migration_job::{JobId, MigrationJob};
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
@@ -47,8 +48,14 @@ pub enum QueueError {
     NotQueued(JobId),
     /// Every slot is taken by a preparing or running job.
     LimitReached(ParallelLimit),
+    /// The job is not in the state the operation needs: running needs a prepared
+    /// job, resuming a paused one.
+    WrongState(JobId, JobState),
     /// Only a failed job can be retried.
     NotRetryable(JobId, JobState),
+    /// A retry names other devices than the failed job. A retry on another
+    /// destination needs a new plan and compatibility check, not this retry.
+    OtherDevices(JobId),
     Job(JobId, JobError),
 }
 
@@ -71,6 +78,18 @@ impl fmt::Display for QueueError {
                     id.as_str()
                 )
             }
+            Self::WrongState(id, state) => {
+                write!(
+                    f,
+                    "job {} is {state:?}, which this action does not apply to",
+                    id.as_str()
+                )
+            }
+            Self::OtherDevices(id) => write!(
+                f,
+                "a retry of job {} must use its source and destination",
+                id.as_str()
+            ),
             Self::Job(id, e) => write!(f, "job {}: {e}", id.as_str()),
         }
     }
@@ -175,8 +194,10 @@ impl JobQueue {
         Ok(started)
     }
 
-    /// A prepared job begins running.
+    /// A prepared job begins running. A paused job is resumed with [`Self::resume`],
+    /// which checks for a free slot.
     pub fn run(&mut self, id: &JobId) -> Result<(), QueueError> {
+        self.require(id, JobState::Preparing)?;
         self.advance(id, JobState::Running)
     }
 
@@ -187,9 +208,8 @@ impl JobQueue {
 
     /// A paused job needs a free slot to run again.
     pub fn resume(&mut self, id: &JobId) -> Result<(), QueueError> {
-        if self.job(id).map(MigrationJob::state) == Some(JobState::Paused) {
-            self.ensure_slot()?;
-        }
+        self.require(id, JobState::Paused)?;
+        self.ensure_slot()?;
         self.advance(id, JobState::Running)
     }
 
@@ -200,7 +220,7 @@ impl JobQueue {
         Ok(())
     }
 
-    /// A preparing job that cannot run.
+    /// A preparing or running job that cannot go on.
     pub fn fail(&mut self, id: &JobId) -> Result<(), QueueError> {
         self.advance(id, JobState::Failed)
     }
@@ -222,12 +242,15 @@ impl JobQueue {
     }
 
     /// Queue a separate job, `new_id`, for a failed job's plan, checked again against
-    /// `snapshot`, a new scan of the source (`ARCHITECTURE.md` §11). The failed job and
-    /// its results stay as they are.
+    /// the devices as they are now (`source`, `destination`) and `snapshot`, a new scan
+    /// of the source (`ARCHITECTURE.md` §11, `SECURITY.md` §14). The failed job and its
+    /// results stay as they are.
     pub fn retry(
         &mut self,
         failed: &JobId,
         new_id: JobId,
+        source: &Device,
+        destination: &Device,
         snapshot: &ScanSnapshot,
     ) -> Result<(), QueueError> {
         let original = self
@@ -236,7 +259,13 @@ impl JobQueue {
         if original.state() != JobState::Failed {
             return Err(QueueError::NotRetryable(failed.clone(), original.state()));
         }
-        let job = MigrationJob::new(new_id.clone(), original.plan().clone(), snapshot)
+        let mut plan = original.plan().clone();
+        if plan.source.id != source.id || plan.destination.id != destination.id {
+            return Err(QueueError::OtherDevices(failed.clone()));
+        }
+        plan.source = source.clone();
+        plan.destination = destination.clone();
+        let job = MigrationJob::new(new_id.clone(), plan, snapshot)
             .map_err(|e| QueueError::Job(new_id.clone(), e))?;
         self.enqueue(job)?;
         self.retries.push((new_id, failed.clone()));
@@ -264,6 +293,17 @@ impl JobQueue {
             .ok_or_else(|| QueueError::NotQueued(id.clone()))
     }
 
+    fn require(&self, id: &JobId, state: JobState) -> Result<(), QueueError> {
+        let actual = self
+            .job(id)
+            .ok_or_else(|| QueueError::UnknownJob(id.clone()))?
+            .state();
+        if actual != state {
+            return Err(QueueError::WrongState(id.clone(), actual));
+        }
+        Ok(())
+    }
+
     fn ensure_slot(&self) -> Result<(), QueueError> {
         if self.active() >= self.limit.get() {
             return Err(QueueError::LimitReached(self.limit));
@@ -282,7 +322,7 @@ impl JobQueue {
 mod tests {
     use super::*;
     use crate::domain::entities::device::{
-        ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
+        ConnectionStatus, DestinationBlocker, DeviceId, DeviceRole, TrustState,
     };
     use crate::domain::entities::migration_candidate::snapshot_of_apps;
     use crate::domain::entities::migration_item::{
@@ -298,6 +338,14 @@ mod tests {
             status: ConnectionStatus::Online,
             trust: TrustState::Trusted,
         }
+    }
+
+    fn source() -> Device {
+        device("old-pc", DeviceRole::Source)
+    }
+
+    fn destination() -> Device {
+        device("new-pc", DeviceRole::Destination)
     }
 
     fn snapshot() -> ScanSnapshot {
@@ -421,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn running_a_paused_job_is_refused_so_the_limit_holds() {
+        let mut queue = queue(1, &["a", "b"]);
+        queue.start_next().expect("started");
+        queue.run(&id("a")).expect("running");
+        queue.pause(&id("a")).expect("paused");
+        queue.start_next().expect("started");
+        assert_eq!(
+            queue.run(&id("a")),
+            Err(QueueError::WrongState(id("a"), JobState::Paused))
+        );
+        assert_eq!(state(&queue, "a"), JobState::Paused);
+        assert_eq!(queue.active(), 1);
+        queue.run(&id("b")).expect("prepared");
+        assert_eq!(
+            queue.resume(&id("b")),
+            Err(QueueError::WrongState(id("b"), JobState::Running))
+        );
+    }
+
+    #[test]
     fn cancelling_a_queued_job_removes_it_from_the_queue() {
         let mut queue = queue(1, &["a", "b"]);
         queue.cancel(&id("b")).expect("cancelled");
@@ -463,7 +531,13 @@ mod tests {
         let mut queue = queue(1, &["a"]);
         failed(&mut queue, "a");
         queue
-            .retry(&id("a"), id("a-retry"), &snapshot())
+            .retry(
+                &id("a"),
+                id("a-retry"),
+                &source(),
+                &destination(),
+                &snapshot(),
+            )
             .expect("queued");
         assert_eq!(queue.queued(), [id("a-retry")]);
         assert_eq!(queue.retry_of(&id("a-retry")), Some(&id("a")));
@@ -475,13 +549,13 @@ mod tests {
     fn a_retry_needs_a_failed_job_and_a_ready_plan() {
         let mut queue = queue(1, &["a", "b"]);
         assert_eq!(
-            queue.retry(&id("a"), id("r"), &snapshot()),
+            queue.retry(&id("a"), id("r"), &source(), &destination(), &snapshot()),
             Err(QueueError::NotRetryable(id("a"), JobState::Pending))
         );
         failed(&mut queue, "a");
         let gone = snapshot_of_apps("old-pc", &[]);
         assert_eq!(
-            queue.retry(&id("a"), id("r"), &gone),
+            queue.retry(&id("a"), id("r"), &source(), &destination(), &gone),
             Err(QueueError::Job(
                 id("r"),
                 JobError::PlanNotReady(vec![PlanBlocker::NotInSnapshot(
@@ -491,5 +565,40 @@ mod tests {
         );
         assert_eq!(queue.queued(), [id("b")]);
         assert_eq!(queue.retry_of(&id("r")), None);
+    }
+
+    #[test]
+    fn a_retry_checks_the_devices_as_they_are_now() {
+        let mut queue = queue(1, &["a"]);
+        failed(&mut queue, "a");
+        let mut untrusted = destination();
+        untrusted.trust = TrustState::Untrusted;
+        assert_eq!(
+            queue.retry(&id("a"), id("r"), &source(), &untrusted, &snapshot()),
+            Err(QueueError::Job(
+                id("r"),
+                JobError::PlanNotReady(vec![PlanBlocker::Destination(
+                    DestinationBlocker::NotTrusted
+                )])
+            ))
+        );
+        assert!(queue.job(&id("r")).is_none());
+        let other = device("other-pc", DeviceRole::Destination);
+        assert_eq!(
+            queue.retry(&id("a"), id("r"), &source(), &other, &snapshot()),
+            Err(QueueError::OtherDevices(id("a")))
+        );
+        let other_source = device("other-old", DeviceRole::Source);
+        assert_eq!(
+            queue.retry(
+                &id("a"),
+                id("r"),
+                &other_source,
+                &destination(),
+                &snapshot()
+            ),
+            Err(QueueError::OtherDevices(id("a")))
+        );
+        assert_eq!(queue.queued(), []);
     }
 }
