@@ -4,7 +4,8 @@ Approved screen designs for MigrateX, exported 2026-12-07 from the owner's desig
 
 ## How to Use
 
-- These files are design-canvas sources, not standalone pages. They load a runtime and a shared stylesheet that are not included, so they do not render in a browser.
+- These files are design-canvas sources, not standalone pages. They load a runtime that is not included, so they do not render in a browser.
+- `shared.css` is the shared stylesheet the files link as `/_blob/481e2c95a8e13334effbde3bb59824e5`. Recovered 2026-12-08 from the canvas artifact's assets; SHA-256 `1221b11c283d0292958fb8c1a134b4c5f47d7c8a7ec524a6da8c92b775ab55a3` with LF line endings. Whether its values may be used where `DESIGN.md` is silent is open question Q-002.
 - Read them for layout, page structure, widget inventory, copy text, states, and interactions.
 - Take colors, spacing, radii, and type scale from `DESIGN.md` §4 (Design Tokens). Do not copy ad-hoc values from the mockups.
 - Fonts: Inter (UI), Noto Sans Thai (Thai text), JetBrains Mono (code and paths).
