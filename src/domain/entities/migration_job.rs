@@ -19,6 +19,10 @@ impl JobId {
         let id = id.into();
         (!id.trim().is_empty()).then_some(Self(id))
     }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// A migration job. It owns a copy of the plan, taken when the job is created, so the

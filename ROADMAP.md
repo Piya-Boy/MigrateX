@@ -36,7 +36,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 9 | Package management | In Progress |
 | 10 | Security services | Completed |
 | 11 | Transfer providers | Blocked |
-| 12 | Job management | Pending |
+| 12 | Job management | Blocked |
 | 13 | Restore engine | Pending |
 | 14 | Verification and reporting | Pending |
 | 15 | Plugin infrastructure | Pending |
@@ -161,6 +161,15 @@ The approved Package step encrypts every package ('It is encrypted automatically
 | LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit | Blocked | Q-003: the approved Transfer step secures these with TLS 1.3 and a code confirmed on both PCs, which is device pairing (a network protocol and crates not on the allowlist). |
 | Cloud | Deferred | `PRD.md` §12 lists optional cloud services under future releases. |
 
+### Item 12 progress
+
+| Slice | Status | Notes |
+|---|---|---|
+| Queue and job control | Completed | 2026-12-08. `jobs::queue::JobQueue` owns every job and is the only way to change their states, so the parallel limit cannot be bypassed. Parallel limit 1 to 3 (the approved Job Center's choices); a preparing or running job takes a slot, a paused one does not ('Pause or finish a running job, or raise the limit'). Queued jobs start in queue order up to the limit, or one starts ahead of its place; the order moves one place at a time; cancelling a queued job removes it from the queue; resuming needs a free slot; lowering the limit stops new starts, not running jobs. A retry is a separate job for a failed job's plan, checked again against a new scan of the source (`ARCHITECTURE.md` §11), linked to the job it retries, which stays unchanged. Success still comes only from recorded item outcomes. Nothing runs a job or persists yet. |
+| Checkpoints and recovery validation | Pending | Checkpoint contents tied to job and destination, integrity, and validation before resume (`SECURITY.md` §14: never resume an unverified job automatically). |
+| Persistent queue state, checkpoint storage, crash recovery | Blocked | Q-003 (c): the storage technology for devices, jobs and checkpoints (a JSON file or SQLite, `ARCHITECTURE.md` §14). |
+| Graceful shutdown, background execution | Pending | With the workers that run jobs off the UI thread (`ARCHITECTURE.md` §12). |
+
 ### Item 10 progress
 
 | Slice | Status | Notes |
@@ -187,4 +196,4 @@ From `PRD.md` §12. Not scheduled.
 ## Blockers
 
 - Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
-- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed. Item 7 does not check compatibility with a destination yet: that needs the destination's capabilities, which come with pairing. Until then the wizard (item 16) must label compatibility as not checked (mockup: 'Not checked for current destinations'). Item 8's destination dependency status is Blocked for the same reason. Item 11's network transfer (LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit) is Blocked: the approved Transfer step secures it with pairing; transfer to a storage folder continues.
+- Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed. Item 7 does not check compatibility with a destination yet: that needs the destination's capabilities, which come with pairing. Until then the wizard (item 16) must label compatibility as not checked (mockup: 'Not checked for current destinations'). Item 8's destination dependency status is Blocked for the same reason. Item 11's network transfer (LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit) is Blocked: the approved Transfer step secures it with pairing; transfer to a storage folder continues. Item 12's persistent queue state, checkpoint storage and crash recovery wait for Q-003 (c), the storage technology; the in-memory queue continues.

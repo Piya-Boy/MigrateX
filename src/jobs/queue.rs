@@ -1,0 +1,495 @@
+//! The job queue (`SPEC.md` §13, `ARCHITECTURE.md` §11): every migration job on this
+//! PC, the order queued jobs will run in, and how many may run at once.
+//!
+//! The queue owns the jobs and is the only way to move them between states, so the
+//! parallel limit cannot be bypassed. A preparing or running job takes a slot; a
+//! paused one does not, as on the approved Job Center ("Pause or finish a running job,
+//! or raise the limit"). Nothing here runs a job or persists anything.
+
+use std::fmt;
+
+use crate::domain::entities::migration_item::ItemId;
+use crate::domain::entities::migration_job::{JobId, MigrationJob};
+use crate::domain::entities::scan_snapshot::ScanSnapshot;
+use crate::domain::errors::JobError;
+use crate::domain::value_objects::completion_state::CompletionState;
+use crate::domain::value_objects::job_state::JobState;
+
+/// How many jobs may prepare or run at once: 1 to 3, the approved Job Center's choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParallelLimit(usize);
+
+impl ParallelLimit {
+    pub const MAX: usize = 3;
+
+    pub fn new(limit: usize) -> Option<Self> {
+        (1..=Self::MAX).contains(&limit).then_some(Self(limit))
+    }
+
+    pub fn get(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    Earlier,
+    Later,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueError {
+    UnknownJob(JobId),
+    DuplicateJob(JobId),
+    /// Only a new (pending) job can be queued.
+    NotNew(JobId),
+    /// The job is not waiting in the queue.
+    NotQueued(JobId),
+    /// Every slot is taken by a preparing or running job.
+    LimitReached(ParallelLimit),
+    /// Only a failed job can be retried.
+    NotRetryable(JobId, JobState),
+    Job(JobId, JobError),
+}
+
+impl fmt::Display for QueueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownJob(id) => write!(f, "there is no job {}", id.as_str()),
+            Self::DuplicateJob(id) => write!(f, "job {} already exists", id.as_str()),
+            Self::NotNew(id) => write!(f, "job {} has already started", id.as_str()),
+            Self::NotQueued(id) => write!(f, "job {} is not in the queue", id.as_str()),
+            Self::LimitReached(limit) => write!(
+                f,
+                "the parallel limit ({}) is reached: pause or finish a running job, or raise the limit",
+                limit.get()
+            ),
+            Self::NotRetryable(id, state) => {
+                write!(
+                    f,
+                    "job {} is {state:?}; only a failed job can be retried",
+                    id.as_str()
+                )
+            }
+            Self::Job(id, e) => write!(f, "job {}: {e}", id.as_str()),
+        }
+    }
+}
+
+impl std::error::Error for QueueError {}
+
+pub struct JobQueue {
+    jobs: Vec<MigrationJob>,
+    /// Pending jobs, in the order they will start.
+    queued: Vec<JobId>,
+    limit: ParallelLimit,
+    /// For a retry job, the failed job it retries.
+    retries: Vec<(JobId, JobId)>,
+}
+
+impl JobQueue {
+    pub fn new(limit: ParallelLimit) -> Self {
+        Self {
+            jobs: Vec::new(),
+            queued: Vec::new(),
+            limit,
+            retries: Vec::new(),
+        }
+    }
+
+    /// Add a new job at the end of the queue.
+    pub fn enqueue(&mut self, job: MigrationJob) -> Result<(), QueueError> {
+        if self.find(job.id()).is_some() {
+            return Err(QueueError::DuplicateJob(job.id().clone()));
+        }
+        if job.state() != JobState::Pending {
+            return Err(QueueError::NotNew(job.id().clone()));
+        }
+        self.queued.push(job.id().clone());
+        self.jobs.push(job);
+        Ok(())
+    }
+
+    /// Queued jobs in the order they will start.
+    pub fn queued(&self) -> &[JobId] {
+        &self.queued
+    }
+
+    pub fn job(&self, id: &JobId) -> Option<&MigrationJob> {
+        self.find(id).map(|i| &self.jobs[i])
+    }
+
+    /// The failed job that `retry` retries, if it is a retry.
+    pub fn retry_of(&self, retry: &JobId) -> Option<&JobId> {
+        self.retries
+            .iter()
+            .find(|(r, _)| r == retry)
+            .map(|(_, original)| original)
+    }
+
+    /// Change the limit. Jobs already running keep running; fewer start until they fit.
+    pub fn set_limit(&mut self, limit: ParallelLimit) {
+        self.limit = limit;
+    }
+
+    /// Jobs taking a slot: preparing or running.
+    pub fn active(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| matches!(j.state(), JobState::Preparing | JobState::Running))
+            .count()
+    }
+
+    /// Move a queued job one place earlier or later. At either end nothing changes.
+    pub fn reorder(&mut self, id: &JobId, direction: Move) -> Result<(), QueueError> {
+        let at = self.queue_position(id)?;
+        let to = match direction {
+            Move::Earlier => at.checked_sub(1),
+            Move::Later => Some(at + 1).filter(|&to| to < self.queued.len()),
+        };
+        if let Some(to) = to {
+            self.queued.swap(at, to);
+        }
+        Ok(())
+    }
+
+    /// Start a queued job now, ahead of its place, if a slot is free.
+    pub fn start(&mut self, id: &JobId) -> Result<(), QueueError> {
+        let at = self.queue_position(id)?;
+        self.ensure_slot()?;
+        self.advance(id, JobState::Preparing)?;
+        self.queued.remove(at);
+        Ok(())
+    }
+
+    /// Start queued jobs in queue order until every slot is taken. Returns those started.
+    pub fn start_next(&mut self) -> Result<Vec<JobId>, QueueError> {
+        let mut started = Vec::new();
+        while self.active() < self.limit.get() {
+            let Some(id) = self.queued.first().cloned() else {
+                break;
+            };
+            self.start(&id)?;
+            started.push(id);
+        }
+        Ok(started)
+    }
+
+    /// A prepared job begins running.
+    pub fn run(&mut self, id: &JobId) -> Result<(), QueueError> {
+        self.advance(id, JobState::Running)
+    }
+
+    /// A paused job frees its slot.
+    pub fn pause(&mut self, id: &JobId) -> Result<(), QueueError> {
+        self.advance(id, JobState::Paused)
+    }
+
+    /// A paused job needs a free slot to run again.
+    pub fn resume(&mut self, id: &JobId) -> Result<(), QueueError> {
+        if self.job(id).map(MigrationJob::state) == Some(JobState::Paused) {
+            self.ensure_slot()?;
+        }
+        self.advance(id, JobState::Running)
+    }
+
+    /// Cancel a job. A queued job leaves the queue; nothing has run for it.
+    pub fn cancel(&mut self, id: &JobId) -> Result<(), QueueError> {
+        self.advance(id, JobState::Cancelled)?;
+        self.queued.retain(|q| q != id);
+        Ok(())
+    }
+
+    /// A preparing job that cannot run.
+    pub fn fail(&mut self, id: &JobId) -> Result<(), QueueError> {
+        self.advance(id, JobState::Failed)
+    }
+
+    pub fn record(
+        &mut self,
+        id: &JobId,
+        item: &ItemId,
+        outcome: CompletionState,
+    ) -> Result<(), QueueError> {
+        let job = self.job_mut(id)?;
+        job.record(item, outcome)
+            .map_err(|e| QueueError::Job(id.clone(), e))
+    }
+
+    pub fn finish(&mut self, id: &JobId) -> Result<JobState, QueueError> {
+        let job = self.job_mut(id)?;
+        job.finish().map_err(|e| QueueError::Job(id.clone(), e))
+    }
+
+    /// Queue a separate job, `new_id`, for a failed job's plan, checked again against
+    /// `snapshot`, a new scan of the source (`ARCHITECTURE.md` §11). The failed job and
+    /// its results stay as they are.
+    pub fn retry(
+        &mut self,
+        failed: &JobId,
+        new_id: JobId,
+        snapshot: &ScanSnapshot,
+    ) -> Result<(), QueueError> {
+        let original = self
+            .job(failed)
+            .ok_or_else(|| QueueError::UnknownJob(failed.clone()))?;
+        if original.state() != JobState::Failed {
+            return Err(QueueError::NotRetryable(failed.clone(), original.state()));
+        }
+        let job = MigrationJob::new(new_id.clone(), original.plan().clone(), snapshot)
+            .map_err(|e| QueueError::Job(new_id.clone(), e))?;
+        self.enqueue(job)?;
+        self.retries.push((new_id, failed.clone()));
+        Ok(())
+    }
+
+    fn find(&self, id: &JobId) -> Option<usize> {
+        self.jobs.iter().position(|j| j.id() == id)
+    }
+
+    fn job_mut(&mut self, id: &JobId) -> Result<&mut MigrationJob, QueueError> {
+        let at = self
+            .find(id)
+            .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
+        Ok(&mut self.jobs[at])
+    }
+
+    fn queue_position(&self, id: &JobId) -> Result<usize, QueueError> {
+        if self.find(id).is_none() {
+            return Err(QueueError::UnknownJob(id.clone()));
+        }
+        self.queued
+            .iter()
+            .position(|q| q == id)
+            .ok_or_else(|| QueueError::NotQueued(id.clone()))
+    }
+
+    fn ensure_slot(&self) -> Result<(), QueueError> {
+        if self.active() >= self.limit.get() {
+            return Err(QueueError::LimitReached(self.limit));
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, id: &JobId, next: JobState) -> Result<(), QueueError> {
+        let job = self.job_mut(id)?;
+        job.advance(next)
+            .map_err(|e| QueueError::Job(id.clone(), e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::entities::device::{
+        ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
+    };
+    use crate::domain::entities::migration_candidate::snapshot_of_apps;
+    use crate::domain::entities::migration_item::{
+        MethodChoice, MigrationItem, MigrationMethod, SupportLevel,
+    };
+    use crate::domain::entities::migration_plan::{MigrationPlan, PlanBlocker};
+
+    fn device(id: &str, role: DeviceRole) -> Device {
+        Device {
+            id: DeviceId::new(id).expect("id"),
+            name: id.to_owned(),
+            role,
+            status: ConnectionStatus::Online,
+            trust: TrustState::Trusted,
+        }
+    }
+
+    fn snapshot() -> ScanSnapshot {
+        snapshot_of_apps("old-pc", &["editor"])
+    }
+
+    fn plan() -> MigrationPlan {
+        let mut item = MigrationItem::new(
+            "app:editor",
+            "Editor",
+            SupportLevel::Full,
+            vec![MigrationMethod::FileBased],
+            None,
+            "",
+        )
+        .expect("item");
+        item.choose(MethodChoice::Migrate(MigrationMethod::FileBased))
+            .expect("offered");
+        MigrationPlan {
+            source: device("old-pc", DeviceRole::Source),
+            destination: device("new-pc", DeviceRole::Destination),
+            items: vec![item],
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+            include_secrets: false,
+        }
+    }
+
+    fn id(s: &str) -> JobId {
+        JobId::new(s).expect("id")
+    }
+
+    fn job(s: &str) -> MigrationJob {
+        MigrationJob::new(id(s), plan(), &snapshot()).expect("ready")
+    }
+
+    fn queue(limit: usize, jobs: &[&str]) -> JobQueue {
+        let mut queue = JobQueue::new(ParallelLimit::new(limit).expect("limit"));
+        for s in jobs {
+            queue.enqueue(job(s)).expect("queued");
+        }
+        queue
+    }
+
+    fn state(queue: &JobQueue, s: &str) -> JobState {
+        queue.job(&id(s)).expect("job").state()
+    }
+
+    /// Run `s` to a failed state.
+    fn failed(queue: &mut JobQueue, s: &str) {
+        queue.start(&id(s)).expect("started");
+        queue.fail(&id(s)).expect("failed");
+    }
+
+    #[test]
+    fn the_limit_is_one_to_three() {
+        assert_eq!(ParallelLimit::new(0), None);
+        assert_eq!(ParallelLimit::new(1).map(ParallelLimit::get), Some(1));
+        assert_eq!(ParallelLimit::new(3).map(ParallelLimit::get), Some(3));
+        assert_eq!(ParallelLimit::new(4), None);
+    }
+
+    #[test]
+    fn queued_jobs_start_in_order_up_to_the_limit() {
+        let mut queue = queue(2, &["a", "b", "c"]);
+        assert_eq!(queue.start_next().expect("started"), [id("a"), id("b")]);
+        assert_eq!(queue.queued(), [id("c")]);
+        assert_eq!(state(&queue, "a"), JobState::Preparing);
+        assert_eq!(queue.start_next().expect("started"), []);
+        assert_eq!(
+            queue.start(&id("c")),
+            Err(QueueError::LimitReached(
+                ParallelLimit::new(2).expect("limit")
+            ))
+        );
+        assert_eq!(state(&queue, "c"), JobState::Pending);
+    }
+
+    #[test]
+    fn a_job_can_start_ahead_of_its_place() {
+        let mut queue = queue(1, &["a", "b"]);
+        queue.start(&id("b")).expect("started");
+        assert_eq!(queue.queued(), [id("a")]);
+        assert_eq!(queue.start(&id("b")), Err(QueueError::NotQueued(id("b"))));
+        assert_eq!(queue.start(&id("x")), Err(QueueError::UnknownJob(id("x"))));
+    }
+
+    #[test]
+    fn the_queue_order_can_be_changed() {
+        let mut queue = queue(1, &["a", "b", "c"]);
+        queue.reorder(&id("c"), Move::Earlier).expect("moved");
+        assert_eq!(queue.queued(), [id("a"), id("c"), id("b")]);
+        queue.reorder(&id("a"), Move::Later).expect("moved");
+        assert_eq!(queue.queued(), [id("c"), id("a"), id("b")]);
+        queue
+            .reorder(&id("c"), Move::Earlier)
+            .expect("at the front");
+        queue.reorder(&id("b"), Move::Later).expect("at the back");
+        assert_eq!(queue.queued(), [id("c"), id("a"), id("b")]);
+        assert_eq!(queue.start_next().expect("started"), [id("c")]);
+    }
+
+    #[test]
+    fn a_paused_job_frees_its_slot_and_needs_one_to_resume() {
+        let mut queue = queue(1, &["a", "b"]);
+        queue.start_next().expect("started");
+        queue.run(&id("a")).expect("running");
+        queue.pause(&id("a")).expect("paused");
+        assert_eq!(queue.active(), 0);
+        assert_eq!(queue.start_next().expect("started"), [id("b")]);
+        assert_eq!(
+            queue.resume(&id("a")),
+            Err(QueueError::LimitReached(
+                ParallelLimit::new(1).expect("limit")
+            ))
+        );
+        queue.set_limit(ParallelLimit::new(2).expect("limit"));
+        queue.resume(&id("a")).expect("resumed");
+        assert_eq!(state(&queue, "a"), JobState::Running);
+        assert_eq!(queue.active(), 2);
+    }
+
+    #[test]
+    fn cancelling_a_queued_job_removes_it_from_the_queue() {
+        let mut queue = queue(1, &["a", "b"]);
+        queue.cancel(&id("b")).expect("cancelled");
+        assert_eq!(queue.queued(), [id("a")]);
+        assert_eq!(state(&queue, "b"), JobState::Cancelled);
+        queue.start_next().expect("started");
+        queue.cancel(&id("a")).expect("cancelled");
+        assert_eq!(queue.active(), 0);
+        assert!(matches!(queue.cancel(&id("a")), Err(QueueError::Job(..))));
+    }
+
+    #[test]
+    fn only_new_unique_jobs_are_queued() {
+        let mut queue = queue(1, &["a"]);
+        assert_eq!(
+            queue.enqueue(job("a")),
+            Err(QueueError::DuplicateJob(id("a")))
+        );
+        let mut started = job("b");
+        started.advance(JobState::Preparing).expect("allowed");
+        assert_eq!(queue.enqueue(started), Err(QueueError::NotNew(id("b"))));
+        assert_eq!(queue.queued(), [id("a")]);
+    }
+
+    #[test]
+    fn success_comes_only_from_recorded_outcomes() {
+        let mut queue = queue(1, &["a"]);
+        queue.start_next().expect("started");
+        queue.run(&id("a")).expect("running");
+        let editor = ItemId::new("app:editor").expect("id");
+        queue
+            .record(&id("a"), &editor, CompletionState::Completed)
+            .expect("recorded");
+        assert_eq!(queue.finish(&id("a")), Ok(JobState::Completed));
+        assert_eq!(queue.active(), 0);
+    }
+
+    #[test]
+    fn a_retry_is_a_separate_job_checked_against_a_new_scan() {
+        let mut queue = queue(1, &["a"]);
+        failed(&mut queue, "a");
+        queue
+            .retry(&id("a"), id("a-retry"), &snapshot())
+            .expect("queued");
+        assert_eq!(queue.queued(), [id("a-retry")]);
+        assert_eq!(queue.retry_of(&id("a-retry")), Some(&id("a")));
+        assert_eq!(state(&queue, "a"), JobState::Failed);
+        assert_eq!(state(&queue, "a-retry"), JobState::Pending);
+    }
+
+    #[test]
+    fn a_retry_needs_a_failed_job_and_a_ready_plan() {
+        let mut queue = queue(1, &["a", "b"]);
+        assert_eq!(
+            queue.retry(&id("a"), id("r"), &snapshot()),
+            Err(QueueError::NotRetryable(id("a"), JobState::Pending))
+        );
+        failed(&mut queue, "a");
+        let gone = snapshot_of_apps("old-pc", &[]);
+        assert_eq!(
+            queue.retry(&id("a"), id("r"), &gone),
+            Err(QueueError::Job(
+                id("r"),
+                JobError::PlanNotReady(vec![PlanBlocker::NotInSnapshot(
+                    ItemId::new("app:editor").expect("id")
+                )])
+            ))
+        );
+        assert_eq!(queue.queued(), [id("b")]);
+        assert_eq!(queue.retry_of(&id("r")), None);
+    }
+}
