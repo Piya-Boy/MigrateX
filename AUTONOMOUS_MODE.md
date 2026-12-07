@@ -92,3 +92,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 2 Domain: plugin and permissions | Completed slice | merge of feature/domain-plugin. Correction: the package-manifest commit (05a267e) says 13 mutations; 12 were run.
 2026-12-08 | 2 Domain: validation and verification results | Completed slice | merge of feature/domain-validation-verification
 2026-12-08 | 2 Domain: migration report | Completed slice | merge of feature/domain-migration-report
+2026-12-08 | 2 Domain: application info and environment components | Completed slice | merge of feature/domain-application-environment

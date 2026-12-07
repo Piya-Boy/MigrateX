@@ -230,3 +230,23 @@ impl fmt::Display for ReportError {
 }
 
 impl std::error::Error for ReportError {}
+
+/// Why a scan finding cannot be used yet (`SPEC.md` §6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreshnessBlocker {
+    /// The source changed after the snapshot. Rescan first.
+    Stale,
+    /// Kept from an earlier scan; the user must approve using it.
+    NeedsApproval,
+}
+
+impl fmt::Display for FreshnessBlocker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Stale => "scan finding is stale; rescan the source",
+            Self::NeedsApproval => "scan finding is unverified; it needs your approval",
+        })
+    }
+}
+
+impl std::error::Error for FreshnessBlocker {}
