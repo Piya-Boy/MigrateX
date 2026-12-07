@@ -33,8 +33,8 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 6 | Migration planning | Completed |
 | 7 | Migration strategy registry | Completed |
 | 8 | Dependency management | Blocked |
-| 9 | Package management | Pending |
-| 10 | Security services | Pending |
+| 9 | Package management | In Progress |
+| 10 | Security services | In Progress |
 | 11 | Transfer providers | Pending |
 | 12 | Job management | Pending |
 | 13 | Restore engine | Pending |
@@ -141,6 +141,23 @@ Blocked on Q-003 for the destination status slice; the rest is Completed or Defe
 | Detection | Deferred | Requirements can only come from strategies, and the generic ones declare none; application-specific strategies are Deferred (item 7). The fallback notes say what an item needs is not detected. Hand-off: the Dependencies step (item 16) must not show "No dependencies" for items whose dependencies were not detected. |
 | Destination status | Blocked | Missing, outdated, or present needs the destination's inventory during planning (`SPEC.md` §11 step 8), which needs a paired destination (Q-003). No "unknown" status is added, and status never defaults to present. |
 | Installation outcomes | Pending | Owned by the restore engine (item 13), which records the result of each install step. |
+
+### Item 9 progress
+
+The approved Package step encrypts every package ('It is encrypted automatically'; 'Encryption cannot be turned off'), so nothing is written to disk without item 10's encryption.
+
+| Slice | Status | Notes |
+|---|---|---|
+| Build in memory | Pending | Implemented and verified locally on 2026-12-08, then shelved in `git stash` as "item 9 build_package: waits for serde_json 1.0.157 (age gate 2026-12-10)". It pinned `serde_json` 1.0.154, which `cargo deny` rejects (RUSTSEC-2026-0649, RUSTSEC-2026-0650: stack overflow parsing untrusted `Value`). The fixed 1.0.157 was released 2026-12-07 and passes the 3-day vet age gate on 2026-12-10. Then: vet 1.0.157, pop the stash, change the pin and this text, rerun the five checks, the mutations and the host check. |
+| Write and read a package | Pending | After the build slice. Writes only to a caller-supplied empty directory, never a default path on the source; sensitive entries sealed with item 10's `SealingKey`; reading treats the package as untrusted (`SECURITY.md` §8): limits before parsing, domain types for paths, hashes and ids, every hash verified, tamper tests. |
+| Backups | Pending | `SPEC.md` §9 backup functions; their own slice. |
+
+### Item 10 progress
+
+| Slice | Status | Notes |
+|---|---|---|
+| Package encryption | Completed | 2026-12-08. `infrastructure::security::package_crypto`: AES-256-GCM (`aes-gcm` 0.11.1) with a key from Argon2id (`argon2` 0.6.0) at the approved Package step's settings: 64 MiB, 3 passes, 4 lanes; passphrases of at least 12 characters (counted as characters, not bytes). A fresh random 16-byte salt (`getrandom` 0.4.3) per package gives each package its own key; nonces come from a counter under that key, so none repeats. Only `SealingKey` (fresh salt only) encrypts; `OpeningKey` (re-derived from a stored salt) only decrypts, so a re-derived key cannot reuse a nonce. Each entry's path is authenticated data. Keys clear on drop (`zeroize`), passphrases and plaintexts are `Zeroizing`, and `Debug` and errors never show a secret. Not yet: key storage in package metadata (item 9 write slice). |
+| Credential handling, secure logging, plugin permissions | Pending | Remaining `SECURITY.md` services. |
 
 ## Future Releases
 
