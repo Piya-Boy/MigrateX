@@ -1,0 +1,265 @@
+//! The report of a migration job (`SPEC.md` §15), assembled from the job and its checks.
+//!
+//! The report holds no secrets by construction: it is built only from domain data that
+//! carries none (`SECURITY.md` §6.3, §7.2). Timestamps and transfer results are added once
+//! the domain has types for them (roadmap items 11 and 14).
+
+use super::dependency::{Dependency, DependencyDecision, DependencyStatus};
+use super::device::Device;
+use super::migration_item::{ItemId, MethodChoice, MigrationItem, SupportLevel};
+use super::migration_job::{JobId, MigrationJob};
+use crate::domain::errors::ReportError;
+use crate::domain::value_objects::check_results::{ValidationResult, VerificationResult};
+use crate::domain::value_objects::completion_state::CompletionState;
+use crate::domain::value_objects::job_state::JobState;
+
+/// One selected item and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportItem {
+    pub id: ItemId,
+    pub name: String,
+    pub choice: Option<MethodChoice>,
+    /// `None` when the job ended before the item ran.
+    pub outcome: Option<CompletionState>,
+}
+
+/// One dependency, its state on the destination, and the user's decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportDependency {
+    pub id: String,
+    pub name: String,
+    pub status: DependencyStatus,
+    pub decision: Option<DependencyDecision>,
+}
+
+/// Item totals, as in the Results and Reports mockups' tiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemCounts {
+    pub completed: usize,
+    pub with_warnings: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub unsupported: usize,
+    /// Selected items with no outcome, because the job ended early.
+    pub not_finished: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub job: JobId,
+    pub state: JobState,
+    pub source: Device,
+    pub destination: Device,
+    pub items: Vec<ReportItem>,
+    /// Scanned items that could not be migrated. Listed so none is silently dropped.
+    pub unsupported: Vec<ReportItem>,
+    pub dependencies: Vec<ReportDependency>,
+    pub validation: Option<ValidationResult>,
+    pub verification: Option<VerificationResult>,
+}
+
+impl MigrationReport {
+    /// Builds the report of `job`. `unsupported` are the scanned items that could not be
+    /// selected; each must be unsupported.
+    pub fn new(
+        job: &MigrationJob,
+        unsupported: &[MigrationItem],
+        validation: Option<ValidationResult>,
+        verification: Option<VerificationResult>,
+    ) -> Result<Self, ReportError> {
+        if let Some(item) = unsupported
+            .iter()
+            .find(|i| i.support() != SupportLevel::Unsupported)
+        {
+            return Err(ReportError::NotUnsupported(item.id().clone()));
+        }
+        let plan = job.plan();
+        Ok(Self {
+            job: job.id().clone(),
+            state: job.state(),
+            source: plan.source.clone(),
+            destination: plan.destination.clone(),
+            items: plan
+                .items
+                .iter()
+                .map(|i| ReportItem {
+                    id: i.id().clone(),
+                    name: i.name().to_owned(),
+                    choice: i.choice(),
+                    outcome: job.outcome(i.id()),
+                })
+                .collect(),
+            unsupported: unsupported
+                .iter()
+                .map(|i| ReportItem {
+                    id: i.id().clone(),
+                    name: i.name().to_owned(),
+                    choice: None,
+                    outcome: Some(CompletionState::Unsupported),
+                })
+                .collect(),
+            dependencies: plan.dependencies.iter().map(report_dependency).collect(),
+            validation,
+            verification,
+        })
+    }
+
+    pub fn counts(&self) -> ItemCounts {
+        let mut counts = ItemCounts::default();
+        for item in self.items.iter().chain(&self.unsupported) {
+            let slot = match item.outcome {
+                Some(CompletionState::Completed) => &mut counts.completed,
+                Some(CompletionState::CompletedWithWarnings) => &mut counts.with_warnings,
+                Some(CompletionState::Failed) => &mut counts.failed,
+                Some(CompletionState::Skipped) => &mut counts.skipped,
+                Some(CompletionState::Unsupported) => &mut counts.unsupported,
+                Some(CompletionState::Cancelled) | None => &mut counts.not_finished,
+            };
+            *slot += 1;
+        }
+        counts
+    }
+}
+
+fn report_dependency(d: &Dependency) -> ReportDependency {
+    ReportDependency {
+        id: d.id().to_owned(),
+        name: d.name().to_owned(),
+        status: d.status(),
+        decision: d.decision(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole, TrustState};
+    use crate::domain::entities::migration_item::MigrationMethod;
+    use crate::domain::entities::migration_plan::MigrationPlan;
+
+    fn device(id: &str, role: DeviceRole) -> Device {
+        Device {
+            id: DeviceId::new(id).expect("valid id"),
+            name: id.to_owned(),
+            role,
+            status: ConnectionStatus::Online,
+            trust: TrustState::Trusted,
+        }
+    }
+
+    fn item_id(s: &str) -> ItemId {
+        ItemId::new(s).expect("valid id")
+    }
+
+    fn chosen(id: &str, choice: MethodChoice) -> MigrationItem {
+        let mut item = MigrationItem::new(
+            id,
+            id,
+            SupportLevel::Full,
+            vec![MigrationMethod::FileBased],
+            None,
+        )
+        .expect("valid item");
+        item.choose(choice).expect("offered");
+        item
+    }
+
+    fn driver() -> MigrationItem {
+        MigrationItem::new("driver", "Driver", SupportLevel::Unsupported, vec![], None)
+            .expect("valid item")
+    }
+
+    /// A running job over items a, b, c (c skipped) with one installed dependency.
+    fn running_job() -> MigrationJob {
+        let copy = MethodChoice::Migrate(MigrationMethod::FileBased);
+        let mut dep = Dependency::new(
+            "rt",
+            "Runtime",
+            vec![item_id("a")],
+            DependencyStatus::Missing,
+        )
+        .expect("valid");
+        dep.decide(DependencyDecision::Install).expect("missing");
+        let plan = MigrationPlan {
+            source: device("old", DeviceRole::Source),
+            destination: device("new", DeviceRole::Destination),
+            items: vec![
+                chosen("a", copy),
+                chosen("b", copy),
+                chosen("c", MethodChoice::Skip),
+            ],
+            dependencies: vec![dep],
+            conflicts: vec![],
+        };
+        let mut job =
+            MigrationJob::new(JobId::new("MX-1").expect("valid id"), plan).expect("ready");
+        job.advance(JobState::Preparing).expect("allowed");
+        job.advance(JobState::Running).expect("allowed");
+        job
+    }
+
+    #[test]
+    fn finished_job_report_counts_every_item() {
+        let mut job = running_job();
+        job.record(&item_id("a"), CompletionState::Completed)
+            .expect("running");
+        job.record(&item_id("b"), CompletionState::Failed)
+            .expect("running");
+        job.record(&item_id("c"), CompletionState::Skipped)
+            .expect("running");
+        job.finish().expect("all recorded");
+
+        let report = MigrationReport::new(&job, &[driver()], None, None).expect("valid");
+        assert_eq!(report.state, JobState::CompletedWithWarnings);
+        assert_eq!(
+            report.counts(),
+            ItemCounts {
+                completed: 1,
+                with_warnings: 0,
+                failed: 1,
+                skipped: 1,
+                unsupported: 1,
+                not_finished: 0,
+            }
+        );
+        assert_eq!(report.unsupported[0].id, item_id("driver"));
+        assert_eq!(
+            report.dependencies,
+            [ReportDependency {
+                id: "rt".to_owned(),
+                name: "Runtime".to_owned(),
+                status: DependencyStatus::Missing,
+                decision: Some(DependencyDecision::Install),
+            }]
+        );
+        assert_eq!(
+            report.items[2].choice,
+            Some(MethodChoice::Skip),
+            "methods are reported"
+        );
+    }
+
+    #[test]
+    fn cancelled_job_reports_unfinished_items() {
+        let mut job = running_job();
+        job.record(&item_id("a"), CompletionState::Completed)
+            .expect("running");
+        job.advance(JobState::Cancelled).expect("allowed");
+
+        let report = MigrationReport::new(&job, &[], None, None).expect("valid");
+        assert_eq!(report.state, JobState::Cancelled);
+        let counts = report.counts();
+        assert_eq!((counts.completed, counts.not_finished), (1, 2));
+        assert_eq!(report.items[1].outcome, None);
+    }
+
+    #[test]
+    fn supported_item_cannot_be_listed_as_unsupported() {
+        let job = running_job();
+        let supported = chosen("x", MethodChoice::Skip);
+        assert_eq!(
+            MigrationReport::new(&job, &[supported], None, None),
+            Err(ReportError::NotUnsupported(item_id("x")))
+        );
+    }
+}

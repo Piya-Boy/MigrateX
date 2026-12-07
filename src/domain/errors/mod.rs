@@ -213,3 +213,20 @@ impl fmt::Display for PluginError {
 }
 
 impl std::error::Error for PluginError {}
+
+/// A migration report that cannot be built from the given data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportError {
+    /// An item passed as unsupported has a migration method.
+    NotUnsupported(ItemId),
+}
+
+impl fmt::Display for ReportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotUnsupported(i) => write!(f, "item {i:?} is not unsupported"),
+        }
+    }
+}
+
+impl std::error::Error for ReportError {}
