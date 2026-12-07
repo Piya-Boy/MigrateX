@@ -122,6 +122,7 @@ Follow `SECURITY.md`. Key rules:
 A task is done only when:
 
 1. The scope is implemented and the commands above pass. Report honestly anything not run.
+   The `reality-check` skill passes: no simpler way, every part necessary, every claim verified.
 2. Affected documentation is updated.
 3. `ROADMAP.md` is updated per `ROADMAP_GUIDELINES.md`.
 4. A report is given in the `COMMUNICATION.md` format.
