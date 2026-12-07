@@ -17,6 +17,9 @@ use std::hash::Hash;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent, Freshness};
+use crate::domain::entities::migration_candidate::candidates;
+use crate::domain::entities::migration_item::ItemId;
+use crate::domain::errors::ApprovalError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScanArea {
@@ -111,6 +114,9 @@ pub struct ScanSnapshot {
     unsupported: Vec<ScanArea>,
     /// Fingerprints of areas whose last scan was complete.
     fingerprints: Vec<(ScanArea, Fingerprint)>,
+    /// Unverified findings the user approved using. Approval covers this snapshot
+    /// only: a refresh starts with none (`SPEC.md` §6).
+    approved: HashSet<ItemId>,
 }
 
 impl ScanSnapshot {
@@ -124,6 +130,7 @@ impl ScanSnapshot {
             problems: Vec::new(),
             unsupported: Vec::new(),
             fingerprints: Vec::new(),
+            approved: HashSet::new(),
         };
         empty.refresh(results)
     }
@@ -132,7 +139,8 @@ impl ScanSnapshot {
     /// report unreadable entries; areas that failed keep the previous findings,
     /// downgraded so none reads as current; unsupported areas are empty; skipped areas
     /// keep everything. Only a complete scan records the area's fingerprint, so a
-    /// failed or partial area is always rescanned.
+    /// failed or partial area is always rescanned. Approvals are not kept: they were
+    /// given for the findings as they stood.
     pub fn refresh(&self, results: ScanResults) -> Self {
         let mut outcome = Outcome::new(self, &results.fingerprints);
         let applications = outcome.merge(
@@ -185,7 +193,27 @@ impl ScanSnapshot {
             problems: outcome.problems,
             unsupported: outcome.unsupported,
             fingerprints: outcome.fingerprints,
+            approved: HashSet::new(),
         }
+    }
+
+    /// Records the user's approval to use an unverified finding (`SPEC.md` §6).
+    /// Current findings need none, and stale ones must be rescanned instead.
+    pub fn approve(&mut self, id: &ItemId) -> Result<(), ApprovalError> {
+        let found = candidates(self).items.into_iter().find(|c| &c.id == id);
+        match found.map(|c| c.freshness) {
+            None => Err(ApprovalError::UnknownItem),
+            Some(Freshness::Unverified) => {
+                self.approved.insert(id.clone());
+                Ok(())
+            }
+            Some(Freshness::Current | Freshness::Stale) => Err(ApprovalError::NotUnverified),
+        }
+    }
+
+    /// Whether the user approved using this finding in this snapshot.
+    pub fn is_approved(&self, id: &ItemId) -> bool {
+        self.approved.contains(id)
     }
 
     /// The fingerprint recorded at the area's last complete scan.

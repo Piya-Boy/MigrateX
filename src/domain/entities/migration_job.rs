@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use super::migration_item::ItemId;
 use super::migration_plan::MigrationPlan;
+use super::scan_snapshot::ScanSnapshot;
 use crate::domain::errors::JobError;
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
@@ -31,9 +32,10 @@ pub struct MigrationJob {
 }
 
 impl MigrationJob {
-    /// Creates a pending job. Only a plan with no blockers can become a job.
-    pub fn new(id: JobId, plan: MigrationPlan) -> Result<Self, JobError> {
-        let blockers = plan.blockers();
+    /// Creates a pending job. Only a plan with no blockers against `snapshot`, the
+    /// source's latest scan, can become a job.
+    pub fn new(id: JobId, plan: MigrationPlan, snapshot: &ScanSnapshot) -> Result<Self, JobError> {
+        let blockers = plan.blockers(snapshot);
         if !blockers.is_empty() {
             return Err(JobError::PlanNotReady(blockers));
         }
@@ -146,6 +148,7 @@ mod tests {
     use crate::domain::entities::device::{
         ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
     };
+    use crate::domain::entities::migration_candidate::snapshot_of_apps;
     use crate::domain::entities::migration_item::{
         MethodChoice, MigrationItem, MigrationMethod, SupportLevel,
     };
@@ -161,8 +164,14 @@ mod tests {
         }
     }
 
+    /// Items are applications found on the source, keyed by `s`.
     fn item_id(s: &str) -> ItemId {
-        ItemId::new(s).expect("valid id")
+        ItemId::new(format!("app:{s}")).expect("valid id")
+    }
+
+    /// The source's snapshot, with every item of the fixtures found current.
+    fn snapshot() -> ScanSnapshot {
+        snapshot_of_apps("old-pc", &["a", "b"])
     }
 
     /// A ready plan with the given items, each set to copy files.
@@ -171,7 +180,7 @@ mod tests {
             .iter()
             .map(|id| {
                 let mut item = MigrationItem::new(
-                    *id,
+                    format!("app:{id}"),
                     *id,
                     SupportLevel::Full,
                     vec![MigrationMethod::FileBased],
@@ -193,8 +202,12 @@ mod tests {
     }
 
     fn running_job(ids: &[&str]) -> MigrationJob {
-        let mut job =
-            MigrationJob::new(JobId::new("MX-1").expect("valid id"), plan(ids)).expect("ready");
+        let mut job = MigrationJob::new(
+            JobId::new("MX-1").expect("valid id"),
+            plan(ids),
+            &snapshot(),
+        )
+        .expect("ready");
         job.advance(JobState::Preparing).expect("allowed");
         job.advance(JobState::Running).expect("allowed");
         job
@@ -204,8 +217,20 @@ mod tests {
     fn plan_with_blockers_is_not_a_job() {
         let mut p = plan(&["a"]);
         p.items.clear();
-        let err = MigrationJob::new(JobId::new("MX-1").expect("valid id"), p);
+        let err = MigrationJob::new(JobId::new("MX-1").expect("valid id"), p, &snapshot());
         assert!(matches!(err, Err(JobError::PlanNotReady(b)) if !b.is_empty()));
+    }
+
+    #[test]
+    fn plan_not_ready_against_the_snapshot_is_not_a_job() {
+        let gone = snapshot_of_apps("old-pc", &["b"]);
+        let err = MigrationJob::new(JobId::new("MX-1").expect("valid id"), plan(&["a"]), &gone);
+        assert_eq!(
+            err,
+            Err(JobError::PlanNotReady(vec![
+                crate::domain::entities::migration_plan::PlanBlocker::NotInSnapshot(item_id("a"))
+            ]))
+        );
     }
 
     #[test]
@@ -224,8 +249,12 @@ mod tests {
 
     #[test]
     fn invalid_records_are_rejected() {
-        let mut pending =
-            MigrationJob::new(JobId::new("MX-1").expect("valid id"), plan(&["a"])).expect("ready");
+        let mut pending = MigrationJob::new(
+            JobId::new("MX-1").expect("valid id"),
+            plan(&["a"]),
+            &snapshot(),
+        )
+        .expect("ready");
         assert_eq!(
             pending.record(&item_id("a"), Completed),
             Err(JobError::NotRunning(JobState::Pending))

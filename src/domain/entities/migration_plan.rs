@@ -1,12 +1,16 @@
 //! What will move from one source to one destination (`SPEC.md` §11, §13: one plan per
 //! destination), and whether it is ready for final confirmation.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::conflict::Conflict;
 use super::dependency::Dependency;
 use super::device::{ConnectionStatus, DestinationBlocker, Device, DeviceRole, TrustState};
-use super::migration_item::{ItemId, MigrationItem, SupportLevel};
+use super::inventory::Freshness;
+use super::migration_candidate::candidates;
+use super::migration_item::{ItemId, MethodChoice, MigrationItem, SupportLevel};
+use super::scan_snapshot::ScanSnapshot;
+use crate::domain::errors::FreshnessBlocker;
 
 /// Why a plan cannot go to final confirmation yet. Mirrors the step gates of the
 /// migration wizard (`design/mockups/Main.dc.html`, `gate`).
@@ -24,6 +28,13 @@ pub enum PlanBlocker {
     MethodNotChosen(ItemId),
     DependencyUndecided(String),
     ConflictUnresolved(String),
+    /// The snapshot is of another device, so it says nothing about the source.
+    SnapshotOfAnotherDevice,
+    /// The item matches no finding in the snapshot: it is gone from the source, or
+    /// was never found there.
+    NotInSnapshot(ItemId),
+    /// The item's finding is stale, or unverified without the user's approval.
+    Freshness(ItemId, FreshnessBlocker),
 }
 
 /// A migration plan for one destination. Fields are plain data; [`MigrationPlan::blockers`]
@@ -39,8 +50,10 @@ pub struct MigrationPlan {
 }
 
 impl MigrationPlan {
-    /// Every reason the plan is not ready; empty when it is.
-    pub fn blockers(&self) -> Vec<PlanBlocker> {
+    /// Every reason the plan is not ready against `snapshot`, the source's latest scan;
+    /// empty when it is. Items skipped by the user are not migrated, so their
+    /// findings may be stale.
+    pub fn blockers(&self, snapshot: &ScanSnapshot) -> Vec<PlanBlocker> {
         let mut blockers = Vec::new();
 
         if self.source.id == self.destination.id {
@@ -76,6 +89,8 @@ impl MigrationPlan {
             }
         }
 
+        blockers.extend(self.snapshot_blockers(snapshot));
+
         blockers.extend(
             self.dependencies
                 .iter()
@@ -91,8 +106,36 @@ impl MigrationPlan {
         blockers
     }
 
-    pub fn is_ready(&self) -> bool {
-        self.blockers().is_empty()
+    pub fn is_ready(&self, snapshot: &ScanSnapshot) -> bool {
+        self.blockers(snapshot).is_empty()
+    }
+
+    /// Whether each migrated item is still a usable finding in `snapshot`.
+    fn snapshot_blockers(&self, snapshot: &ScanSnapshot) -> Vec<PlanBlocker> {
+        if snapshot.device() != &self.source.id {
+            return vec![PlanBlocker::SnapshotOfAnotherDevice];
+        }
+        let freshness: HashMap<ItemId, Freshness> = candidates(snapshot)
+            .items
+            .into_iter()
+            .map(|c| (c.id, c.freshness))
+            .collect();
+        let mut seen = HashSet::new();
+        let mut blockers = Vec::new();
+        for item in &self.items {
+            if item.choice() == Some(MethodChoice::Skip) || !seen.insert(item.id()) {
+                continue;
+            }
+            match freshness.get(item.id()) {
+                None => blockers.push(PlanBlocker::NotInSnapshot(item.id().clone())),
+                Some(f) => {
+                    if let Err(blocker) = f.check_use(snapshot.is_approved(item.id())) {
+                        blockers.push(PlanBlocker::Freshness(item.id().clone(), blocker));
+                    }
+                }
+            }
+        }
+        blockers
     }
 }
 
@@ -102,7 +145,10 @@ mod tests {
     use crate::domain::entities::conflict::{ConflictKind, ConflictResolution};
     use crate::domain::entities::dependency::{DependencyDecision, DependencyStatus};
     use crate::domain::entities::device::DeviceId;
-    use crate::domain::entities::migration_item::{MethodChoice, MigrationMethod};
+    use crate::domain::entities::migration_candidate::snapshot_of_apps;
+    use crate::domain::entities::migration_item::MigrationMethod;
+    use crate::domain::entities::scan_snapshot::{AreaScan, Findings, ScanArea, ScanResults};
+    use crate::domain::errors::ApprovalError;
 
     fn device(id: &str, role: DeviceRole) -> Device {
         Device {
@@ -129,17 +175,22 @@ mod tests {
         ItemId::new(s).expect("valid id")
     }
 
+    /// The source's snapshot: the editor and the driver are found current.
+    fn snapshot() -> ScanSnapshot {
+        snapshot_of_apps("old-pc", &["editor", "driver"])
+    }
+
     /// A plan with one decision of each kind still open.
     fn open_plan() -> MigrationPlan {
         MigrationPlan {
             source: device("old-pc", DeviceRole::Source),
             destination: device("new-pc", DeviceRole::Destination),
-            items: vec![item("editor")],
+            items: vec![item("app:editor")],
             dependencies: vec![
                 Dependency::new(
                     "runtime",
                     "Runtime",
-                    vec![id("editor")],
+                    vec![id("app:editor")],
                     DependencyStatus::Missing,
                 )
                 .expect("valid"),
@@ -147,7 +198,7 @@ mod tests {
             conflicts: vec![
                 Conflict::new(
                     "c1",
-                    id("editor"),
+                    id("app:editor"),
                     ConflictKind::ExistingConfiguration,
                     vec![
                         ConflictResolution::Merge,
@@ -163,9 +214,9 @@ mod tests {
     fn open_decisions_block_until_made() {
         let mut plan = open_plan();
         assert_eq!(
-            plan.blockers(),
+            plan.blockers(&snapshot()),
             [
-                PlanBlocker::MethodNotChosen(id("editor")),
+                PlanBlocker::MethodNotChosen(id("app:editor")),
                 PlanBlocker::DependencyUndecided("runtime".to_owned()),
                 PlanBlocker::ConflictUnresolved("c1".to_owned()),
             ]
@@ -180,8 +231,8 @@ mod tests {
         plan.conflicts[0]
             .resolve(ConflictResolution::Merge)
             .expect("offered");
-        assert_eq!(plan.blockers(), []);
-        assert!(plan.is_ready());
+        assert_eq!(plan.blockers(&snapshot()), []);
+        assert!(plan.is_ready(&snapshot()));
     }
 
     #[test]
@@ -190,7 +241,7 @@ mod tests {
         plan.destination = plan.source.clone();
         plan.source.status = ConnectionStatus::Offline;
         plan.source.trust = TrustState::Untrusted;
-        let blockers = plan.blockers();
+        let blockers = plan.blockers(&snapshot());
         for expected in [
             PlanBlocker::SameDevice,
             PlanBlocker::SourceOffline,
@@ -205,21 +256,148 @@ mod tests {
 
         let mut plan = open_plan();
         plan.source.role = DeviceRole::Storage;
-        assert!(plan.blockers().contains(&PlanBlocker::SourceNotASource));
+        assert!(
+            plan.blockers(&snapshot())
+                .contains(&PlanBlocker::SourceNotASource)
+        );
     }
 
     #[test]
     fn item_problems_are_reported() {
         let mut plan = open_plan();
         plan.items.clear();
-        assert!(plan.blockers().contains(&PlanBlocker::NoItems));
+        assert!(plan.blockers(&snapshot()).contains(&PlanBlocker::NoItems));
 
-        let unsupported =
-            MigrationItem::new("driver", "Driver", SupportLevel::Unsupported, vec![], None)
-                .expect("valid item");
-        plan.items = vec![item("editor"), item("editor"), unsupported];
-        let blockers = plan.blockers();
-        assert!(blockers.contains(&PlanBlocker::DuplicateItem(id("editor"))));
-        assert!(blockers.contains(&PlanBlocker::UnsupportedItem(id("driver"))));
+        let unsupported = MigrationItem::new(
+            "app:driver",
+            "Driver",
+            SupportLevel::Unsupported,
+            vec![],
+            None,
+        )
+        .expect("valid item");
+        plan.items = vec![item("app:editor"), item("app:editor"), unsupported];
+        let blockers = plan.blockers(&snapshot());
+        assert!(blockers.contains(&PlanBlocker::DuplicateItem(id("app:editor"))));
+        assert!(blockers.contains(&PlanBlocker::UnsupportedItem(id("app:driver"))));
+    }
+
+    /// The editor's method is chosen and every other decision made.
+    fn ready_plan() -> MigrationPlan {
+        let mut plan = open_plan();
+        plan.items[0]
+            .choose(MethodChoice::Migrate(MigrationMethod::FileBased))
+            .expect("offered");
+        plan.dependencies[0]
+            .decide(DependencyDecision::Install)
+            .expect("missing");
+        plan.conflicts[0]
+            .resolve(ConflictResolution::Merge)
+            .expect("offered");
+        plan
+    }
+
+    /// A snapshot of the source in which the editor was carried over unverified,
+    /// after a partial rescan.
+    fn unverified_snapshot() -> ScanSnapshot {
+        snapshot().refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings {
+                found: Vec::new(),
+                unreadable: vec!["an entry".to_owned()],
+            }),
+            environment: AreaScan::Scanned(Findings::complete(Vec::new())),
+            capabilities: AreaScan::Unsupported,
+            fingerprints: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn a_snapshot_of_another_device_blocks() {
+        let other = snapshot_of_apps("someone-else", &["editor"]);
+        assert_eq!(
+            ready_plan().blockers(&other),
+            [PlanBlocker::SnapshotOfAnotherDevice]
+        );
+    }
+
+    #[test]
+    fn items_must_still_be_in_the_snapshot() {
+        let gone = snapshot_of_apps("old-pc", &["driver"]);
+        assert_eq!(
+            ready_plan().blockers(&gone),
+            [PlanBlocker::NotInSnapshot(id("app:editor"))]
+        );
+    }
+
+    #[test]
+    fn stale_findings_block_even_when_approved() {
+        let mut snap = unverified_snapshot();
+        snap.approve(&id("app:editor")).expect("unverified");
+        snap.mark_stale(ScanArea::Applications);
+        assert_eq!(
+            ready_plan().blockers(&snap),
+            [PlanBlocker::Freshness(
+                id("app:editor"),
+                FreshnessBlocker::Stale
+            )]
+        );
+    }
+
+    #[test]
+    fn unverified_findings_need_approval_for_this_snapshot_only() {
+        let plan = ready_plan();
+        let mut snap = unverified_snapshot();
+        let needs_approval = [PlanBlocker::Freshness(
+            id("app:editor"),
+            FreshnessBlocker::NeedsApproval,
+        )];
+        assert_eq!(plan.blockers(&snap), needs_approval);
+
+        snap.approve(&id("app:editor")).expect("unverified");
+        assert_eq!(plan.blockers(&snap), []);
+
+        // A refresh that still cannot read the editor asks again.
+        let refreshed = snap.refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings {
+                found: Vec::new(),
+                unreadable: vec!["an entry".to_owned()],
+            }),
+            environment: AreaScan::Scanned(Findings::complete(Vec::new())),
+            capabilities: AreaScan::Unsupported,
+            fingerprints: Vec::new(),
+        });
+        assert_eq!(plan.blockers(&refreshed), needs_approval);
+    }
+
+    #[test]
+    fn only_unverified_findings_can_be_approved() {
+        let mut current = snapshot();
+        assert_eq!(
+            current.approve(&id("app:editor")),
+            Err(ApprovalError::NotUnverified)
+        );
+        assert_eq!(
+            current.approve(&id("app:missing")),
+            Err(ApprovalError::UnknownItem)
+        );
+        let mut stale = snapshot();
+        stale.mark_stale(ScanArea::Applications);
+        assert_eq!(
+            stale.approve(&id("app:editor")),
+            Err(ApprovalError::NotUnverified)
+        );
+        assert!(!current.is_approved(&id("app:editor")));
+        assert!(!stale.is_approved(&id("app:editor")));
+    }
+
+    #[test]
+    fn skipped_items_are_not_checked_against_the_snapshot() {
+        let mut plan = ready_plan();
+        plan.items[0].choose(MethodChoice::Skip).expect("always");
+        let gone = snapshot_of_apps("old-pc", &[]);
+        assert_eq!(plan.blockers(&gone), []);
+        let mut stale = snapshot();
+        stale.mark_stale(ScanArea::Applications);
+        assert_eq!(plan.blockers(&stale), []);
     }
 }

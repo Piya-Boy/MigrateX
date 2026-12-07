@@ -252,6 +252,26 @@ impl fmt::Display for FreshnessBlocker {
 
 impl std::error::Error for FreshnessBlocker {}
 
+/// Why the user cannot approve using a scan finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalError {
+    /// No finding in the snapshot has this id.
+    UnknownItem,
+    /// Only unverified findings need or accept approval. Stale ones must be rescanned.
+    NotUnverified,
+}
+
+impl fmt::Display for ApprovalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownItem => "no scan finding has this id",
+            Self::NotUnverified => "only an unverified scan finding can be approved",
+        })
+    }
+}
+
+impl std::error::Error for ApprovalError {}
+
 /// A package operation that is not allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackageError {
