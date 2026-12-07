@@ -35,6 +35,9 @@ pub enum PlanBlocker {
     NotInSnapshot(ItemId),
     /// The item's finding is stale, or unverified without the user's approval.
     Freshness(ItemId, FreshnessBlocker),
+    /// The item may hold a secret, and the user has not chosen to include secrets
+    /// (`SECURITY.md` §7.2).
+    SecretNotAuthorized(ItemId),
 }
 
 /// A migration plan for one destination. Fields are plain data; [`MigrationPlan::blockers`]
@@ -47,6 +50,10 @@ pub struct MigrationPlan {
     pub items: Vec<MigrationItem>,
     pub dependencies: Vec<Dependency>,
     pub conflicts: Vec<Conflict>,
+    /// The user's explicit choice to migrate items that may hold secrets. Off until the
+    /// user turns it on and confirms (`SECURITY.md` §7.2; the Package step's Secrets
+    /// switch). While off, migrating such an item blocks the plan.
+    pub include_secrets: bool,
 }
 
 impl MigrationPlan {
@@ -125,10 +132,10 @@ impl MigrationPlan {
         if snapshot.device() != &self.source.id {
             return vec![PlanBlocker::SnapshotOfAnotherDevice];
         }
-        let freshness: HashMap<ItemId, Freshness> = candidates(snapshot)
+        let found: HashMap<ItemId, (Freshness, bool)> = candidates(snapshot)
             .items
             .into_iter()
-            .map(|c| (c.id, c.freshness))
+            .map(|c| (c.id, (c.freshness, c.sensitive)))
             .collect();
         let mut seen = HashSet::new();
         let mut blockers = Vec::new();
@@ -136,11 +143,14 @@ impl MigrationPlan {
             if item.choice() == Some(MethodChoice::Skip) || !seen.insert(item.id()) {
                 continue;
             }
-            match freshness.get(item.id()) {
+            match found.get(item.id()) {
                 None => blockers.push(PlanBlocker::NotInSnapshot(item.id().clone())),
-                Some(f) => {
-                    if let Err(blocker) = f.check_use(snapshot.is_approved(item.id())) {
+                Some((freshness, sensitive)) => {
+                    if let Err(blocker) = freshness.check_use(snapshot.is_approved(item.id())) {
                         blockers.push(PlanBlocker::Freshness(item.id().clone(), blocker));
+                    }
+                    if *sensitive && !self.include_secrets {
+                        blockers.push(PlanBlocker::SecretNotAuthorized(item.id().clone()));
                     }
                 }
             }
@@ -219,6 +229,7 @@ mod tests {
                 )
                 .expect("valid"),
             ],
+            include_secrets: false,
         }
     }
 
@@ -322,6 +333,63 @@ mod tests {
             capabilities: AreaScan::Unsupported,
             fingerprints: Vec::new(),
         })
+    }
+
+    /// A source with two variables, one of which may hold a secret.
+    fn snapshot_with_secret() -> ScanSnapshot {
+        use crate::domain::entities::inventory::{ComponentKind, EnvironmentComponent};
+        let variable = |name: &str, sensitive| EnvironmentComponent {
+            kind: ComponentKind::EnvironmentVariable,
+            key: name.to_lowercase(),
+            name: name.to_owned(),
+            version: None,
+            value: None,
+            sensitive,
+            freshness: Freshness::Current,
+        };
+        ScanSnapshot::first(
+            DeviceId::new("old-pc").expect("id"),
+            ScanResults {
+                applications: AreaScan::Scanned(Findings::complete(Vec::new())),
+                environment: AreaScan::Scanned(Findings::complete(vec![
+                    variable("EDITOR", false),
+                    variable("API_TOKEN", true),
+                ])),
+                capabilities: AreaScan::Unsupported,
+                fingerprints: Vec::new(),
+            },
+        )
+    }
+
+    fn variable_plan(token: MethodChoice) -> MigrationPlan {
+        let mut plan = open_plan();
+        let migrate = MethodChoice::Migrate(MigrationMethod::FileBased);
+        let mut editor = item("var:editor");
+        editor.choose(migrate).expect("offered");
+        let mut secret = item("var:api_token");
+        secret.choose(token).expect("offered");
+        plan.items = vec![editor, secret];
+        plan.dependencies.clear();
+        plan.conflicts.clear();
+        plan
+    }
+
+    #[test]
+    fn secrets_need_the_users_explicit_choice() {
+        let migrate = MethodChoice::Migrate(MigrationMethod::FileBased);
+        let mut plan = variable_plan(migrate);
+        assert_eq!(
+            plan.blockers(&snapshot_with_secret()),
+            [PlanBlocker::SecretNotAuthorized(id("var:api_token"))]
+        );
+        plan.include_secrets = true;
+        assert_eq!(plan.blockers(&snapshot_with_secret()), []);
+    }
+
+    #[test]
+    fn a_skipped_secret_needs_no_choice() {
+        let plan = variable_plan(MethodChoice::Skip);
+        assert_eq!(plan.blockers(&snapshot_with_secret()), []);
     }
 
     #[test]

@@ -126,6 +126,7 @@ mod tests {
             items,
             dependencies,
             conflicts: Vec::new(),
+            include_secrets: false,
         }
     }
 
