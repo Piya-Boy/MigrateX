@@ -1,0 +1,389 @@
+//! Security audit log (`SECURITY.md` §15): one line per security event, kept apart from
+//! ordinary diagnostics, and chained by SHA-256 so an edit can be detected.
+//!
+//! Line format, tab-separated, ASCII only:
+//! `<seq>\t<unix-ms>\t<code>\t<subject>\t<detail>\t<sha256-hex>\n`. Each hash covers the
+//! previous entry's hash and this line up to its last tab. The chain detects an edited,
+//! inserted, deleted, or reordered entry. It does not detect lost entries at the end of
+//! the log, or a whole log rewritten by someone who can write to it: the hash has no key.
+//!
+//! Events carry constant codes and ids only, never free text, so no secret can be logged.
+//! Ids are percent-encoded, so a tab or line break in an id cannot forge an entry.
+
+use std::fmt;
+use std::io::{self, BufRead, Read, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+use crate::domain::entities::package_manifest::EntryPath;
+use crate::domain::value_objects::check_results::ValidationVerdict;
+
+/// The longest line the writer writes and the verifier reads, newline included.
+pub const MAX_LINE_BYTES: usize = 4096;
+const FIELDS: usize = 6;
+
+/// A security event. Holds no passphrase, key, token, or payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SecurityEvent {
+    /// A package's validation result was recorded for a destination.
+    PackageValidation {
+        package: String,
+        verdict: ValidationVerdict,
+    },
+    /// An encrypted entry failed to open: wrong passphrase, or the entry was changed.
+    EntryOpenFailed { path: EntryPath },
+    /// An entry's size or SHA-256 did not match the manifest.
+    IntegrityFailed { path: EntryPath },
+}
+
+impl SecurityEvent {
+    fn fields(&self) -> (&'static str, &str, &'static str) {
+        match self {
+            Self::PackageValidation { package, verdict } => (
+                "package-validation",
+                package,
+                match verdict {
+                    ValidationVerdict::NotRun => "not-run",
+                    ValidationVerdict::Passed => "passed",
+                    ValidationVerdict::PassedWithWarnings => "passed-with-warnings",
+                    ValidationVerdict::Failed => "failed",
+                },
+            ),
+            Self::EntryOpenFailed { path } => ("entry-open-failed", path.as_str(), "-"),
+            Self::IntegrityFailed { path } => ("integrity-failed", path.as_str(), "-"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum AuditError {
+    Io(io::Error),
+    /// The clock is set before 1970, so the entry would have no valid time.
+    ClockBeforeEpoch,
+    /// The entry would be, or a read line is, longer than [`MAX_LINE_BYTES`].
+    LineTooLong {
+        line: u64,
+    },
+    /// A line is not in the log's format, or has no final line break.
+    Malformed {
+        line: u64,
+    },
+    /// A line's sequence number or hash does not follow from the entry before it.
+    Broken {
+        line: u64,
+    },
+}
+
+impl fmt::Display for AuditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "the audit log could not be read or written: {e}"),
+            Self::ClockBeforeEpoch => f.write_str("the system clock is set before 1970"),
+            Self::LineTooLong { line } => write!(f, "audit log line {line} is too long"),
+            Self::Malformed { line } => write!(f, "audit log line {line} is not valid"),
+            Self::Broken { line } => {
+                write!(f, "audit log line {line} was changed, added, or removed")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AuditError {}
+
+impl From<io::Error> for AuditError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// Where a log's chain ends: what the next entry must follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainEnd {
+    pub entries: u64,
+    last_hash: [u8; 32],
+}
+
+impl ChainEnd {
+    /// The end of an empty log.
+    pub const EMPTY: Self = Self {
+        entries: 0,
+        last_hash: [0; 32],
+    };
+}
+
+/// Appends entries to a log whose chain ends at `end`.
+pub struct AuditLog<W: Write> {
+    out: W,
+    end: ChainEnd,
+}
+
+impl<W: Write> AuditLog<W> {
+    /// `end` is [`ChainEnd::EMPTY`] for a new log, or what [`verify`] returned for the
+    /// log being appended to.
+    pub fn new(out: W, end: ChainEnd) -> Self {
+        Self { out, end }
+    }
+
+    pub fn record(&mut self, at: SystemTime, event: &SecurityEvent) -> Result<(), AuditError> {
+        let millis = at
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AuditError::ClockBeforeEpoch)?
+            .as_millis();
+        let (code, subject, detail) = event.fields();
+        let body = format!(
+            "{}\t{millis}\t{code}\t{}\t{detail}\t",
+            self.end.entries,
+            encode(subject)
+        );
+        let hash = chain(&self.end.last_hash, &body);
+        let line = format!("{body}{}\n", hex(&hash));
+        if line.len() > MAX_LINE_BYTES {
+            return Err(AuditError::LineTooLong {
+                line: self.end.entries + 1,
+            });
+        }
+        self.out.write_all(line.as_bytes())?;
+        self.out.flush()?;
+        self.end = ChainEnd {
+            entries: self.end.entries + 1,
+            last_hash: hash,
+        };
+        Ok(())
+    }
+}
+
+/// Check every entry of a log and return where its chain ends.
+pub fn verify(input: impl BufRead) -> Result<ChainEnd, AuditError> {
+    let mut input = input;
+    let mut end = ChainEnd::EMPTY;
+    loop {
+        let line = end.entries + 1;
+        let mut buf = Vec::new();
+        let read = (&mut input)
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut buf)?;
+        if read == 0 {
+            return Ok(end);
+        }
+        if buf.len() > MAX_LINE_BYTES {
+            return Err(AuditError::LineTooLong { line });
+        }
+        let text = buf
+            .strip_suffix(b"\n")
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .ok_or(AuditError::Malformed { line })?;
+        let (body, hash) = text
+            .rsplit_once('\t')
+            .ok_or(AuditError::Malformed { line })?;
+        let body = &text[..=body.len()];
+        let fields: Vec<&str> = text.split('\t').collect();
+        if fields.len() != FIELDS || fields[1].parse::<u64>().is_err() {
+            return Err(AuditError::Malformed { line });
+        }
+        // The hash covers the sequence number and the entry before, so a renumbered,
+        // missing, or moved entry fails here.
+        let expected = chain(&end.last_hash, body);
+        if hash != hex(&expected) {
+            return Err(AuditError::Broken { line });
+        }
+        end = ChainEnd {
+            entries: line,
+            last_hash: expected,
+        };
+    }
+}
+
+fn chain(previous: &[u8; 32], body: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(previous);
+    hasher.update(body.as_bytes());
+    hasher.finalize().into()
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Keeps ASCII letters, digits, and `. _ - / :`; every other byte becomes `%XX`.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"._-/:".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn at(ms: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(ms)
+    }
+
+    fn validation(package: &str) -> SecurityEvent {
+        SecurityEvent::PackageValidation {
+            package: package.to_owned(),
+            verdict: ValidationVerdict::Failed,
+        }
+    }
+
+    fn open_failed(path: &str) -> SecurityEvent {
+        SecurityEvent::EntryOpenFailed {
+            path: EntryPath::new(path).expect("path"),
+        }
+    }
+
+    fn log_of(events: &[SecurityEvent]) -> String {
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        for (i, event) in events.iter().enumerate() {
+            log.record(at(1_000 + i as u64), event).expect("recorded");
+        }
+        String::from_utf8(log.out).expect("ascii")
+    }
+
+    fn three() -> String {
+        log_of(&[
+            validation("p1"),
+            open_failed("security/0.bin"),
+            SecurityEvent::IntegrityFailed {
+                path: EntryPath::new("environments/1.json").expect("path"),
+            },
+        ])
+    }
+
+    #[test]
+    fn entries_are_lines_with_time_code_and_ids() {
+        let log = three();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("0\t1000\tpackage-validation\tp1\tfailed\t"));
+        assert!(lines[1].starts_with("1\t1001\tentry-open-failed\tsecurity/0.bin\t-\t"));
+        assert!(lines[2].starts_with("2\t1002\tintegrity-failed\tenvironments/1.json\t-\t"));
+        assert_eq!(verify(log.as_bytes()).expect("valid").entries, 3);
+    }
+
+    #[test]
+    fn an_edited_entry_breaks_the_chain() {
+        let log = three().replacen("security/0.bin", "security/9.bin", 1);
+        assert!(matches!(
+            verify(log.as_bytes()),
+            Err(AuditError::Broken { line: 2 })
+        ));
+        let log = three().replacen("\t1001\t", "\t1009\t", 1);
+        assert!(matches!(
+            verify(log.as_bytes()),
+            Err(AuditError::Broken { line: 2 })
+        ));
+    }
+
+    #[test]
+    fn deleted_or_reordered_entries_break_the_chain() {
+        let log = three();
+        let lines: Vec<&str> = log.lines().collect();
+        let deleted = format!("{}\n{}\n", lines[0], lines[2]);
+        assert!(matches!(
+            verify(deleted.as_bytes()),
+            Err(AuditError::Broken { line: 2 })
+        ));
+        let reordered = format!("{}\n{}\n{}\n", lines[1], lines[0], lines[2]);
+        assert!(matches!(
+            verify(reordered.as_bytes()),
+            Err(AuditError::Broken { line: 1 })
+        ));
+    }
+
+    #[test]
+    fn entries_from_another_log_do_not_fit() {
+        let other = log_of(&[validation("p2"), open_failed("security/5.bin")]);
+        let log = three();
+        let first = log.lines().next().expect("line");
+        let second = other.lines().nth(1).expect("line");
+        let spliced = format!(
+            "{first}
+{second}
+"
+        );
+        assert!(matches!(
+            verify(spliced.as_bytes()),
+            Err(AuditError::Broken { line: 2 })
+        ));
+    }
+
+    #[test]
+    fn a_renumbered_entry_breaks_the_chain() {
+        // Only the sequence number changes; the hash covers it, and it must follow on.
+        let log = three().replacen("1\t1001\t", "5\t1001\t", 1);
+        assert!(matches!(
+            verify(log.as_bytes()),
+            Err(AuditError::Broken { line: 2 })
+        ));
+    }
+
+    #[test]
+    fn a_hostile_id_cannot_forge_an_entry() {
+        let log = log_of(&[validation("p1\t-\tfake\n9\t0\tpackage-validation\tx")]);
+        assert_eq!(log.lines().count(), 1);
+        assert!(log.contains("p1%09-%09fake%0A9%090"));
+        assert_eq!(verify(log.as_bytes()).expect("valid").entries, 1);
+    }
+
+    #[test]
+    fn over_long_lines_are_refused() {
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        let event = validation(&"x".repeat(MAX_LINE_BYTES));
+        assert!(matches!(
+            log.record(at(0), &event),
+            Err(AuditError::LineTooLong { line: 1 })
+        ));
+        assert!(log.out.is_empty());
+        let long = "0".repeat(MAX_LINE_BYTES + 1);
+        assert!(matches!(
+            verify(long.as_bytes()),
+            Err(AuditError::LineTooLong { line: 1 })
+        ));
+    }
+
+    #[test]
+    fn malformed_lines_are_refused() {
+        let log = three();
+        let unterminated = log.trim_end_matches('\n');
+        assert!(matches!(
+            verify(unterminated.as_bytes()),
+            Err(AuditError::Malformed { line: 3 })
+        ));
+        let extra_field = log.replacen("\tfailed\t", "\tfailed\textra\t", 1);
+        assert!(matches!(
+            verify(extra_field.as_bytes()),
+            Err(AuditError::Malformed { line: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_log_can_be_continued_after_verification() {
+        let first = three();
+        let end = verify(first.as_bytes()).expect("valid");
+        let mut log = AuditLog::new(Vec::new(), end);
+        log.record(at(2_000), &open_failed("security/1.bin"))
+            .expect("recorded");
+        let whole = first + &String::from_utf8(log.out).expect("ascii");
+        assert_eq!(verify(whole.as_bytes()).expect("valid").entries, 4);
+    }
+
+    #[test]
+    fn a_clock_before_1970_is_an_error() {
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        let before = UNIX_EPOCH - Duration::from_secs(1);
+        assert!(matches!(
+            log.record(before, &validation("p1")),
+            Err(AuditError::ClockBeforeEpoch)
+        ));
+    }
+}
