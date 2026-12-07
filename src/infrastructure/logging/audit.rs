@@ -73,6 +73,8 @@ pub enum AuditError {
     Broken {
         line: u64,
     },
+    /// An earlier write failed and may have left part of a line; nothing more is written.
+    WriteFailedBefore,
 }
 
 impl fmt::Display for AuditError {
@@ -84,6 +86,9 @@ impl fmt::Display for AuditError {
             Self::Malformed { line } => write!(f, "audit log line {line} is not valid"),
             Self::Broken { line } => {
                 write!(f, "audit log line {line} was changed, added, or removed")
+            }
+            Self::WriteFailedBefore => {
+                f.write_str("an earlier audit log write failed, so the log is closed")
             }
         }
     }
@@ -116,16 +121,26 @@ impl ChainEnd {
 pub struct AuditLog<W: Write> {
     out: W,
     end: ChainEnd,
+    /// Set by a failed write. A partial line may be in `out`; appending after it would
+    /// make every later entry unverifiable, so the log stops instead.
+    failed: bool,
 }
 
 impl<W: Write> AuditLog<W> {
     /// `end` is [`ChainEnd::EMPTY`] for a new log, or what [`verify`] returned for the
     /// log being appended to.
     pub fn new(out: W, end: ChainEnd) -> Self {
-        Self { out, end }
+        Self {
+            out,
+            end,
+            failed: false,
+        }
     }
 
     pub fn record(&mut self, at: SystemTime, event: &SecurityEvent) -> Result<(), AuditError> {
+        if self.failed {
+            return Err(AuditError::WriteFailedBefore);
+        }
         let millis = at
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuditError::ClockBeforeEpoch)?
@@ -143,8 +158,14 @@ impl<W: Write> AuditLog<W> {
                 line: self.end.entries + 1,
             });
         }
-        self.out.write_all(line.as_bytes())?;
-        self.out.flush()?;
+        if let Err(e) = self
+            .out
+            .write_all(line.as_bytes())
+            .and_then(|()| self.out.flush())
+        {
+            self.failed = true;
+            return Err(AuditError::Io(e));
+        }
         self.end = ChainEnd {
             entries: self.end.entries + 1,
             last_hash: hash,
@@ -314,6 +335,72 @@ mod tests {
         assert!(matches!(
             verify(spliced.as_bytes()),
             Err(AuditError::Broken { line: 2 })
+        ));
+    }
+
+    #[test]
+    fn an_inserted_entry_breaks_the_chain() {
+        let log = three();
+        let lines: Vec<&str> = log.lines().collect();
+        let inserted = format!(
+            "{}
+{}
+{}
+{}
+",
+            lines[0], lines[0], lines[1], lines[2]
+        );
+        assert!(matches!(
+            verify(inserted.as_bytes()),
+            Err(AuditError::Broken { line: 2 })
+        ));
+    }
+
+    /// Accepts `room` bytes, then fails, like a full disk.
+    struct Full {
+        written: Vec<u8>,
+        room: usize,
+    }
+
+    impl Write for Full {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.written.len() >= self.room {
+                return Err(io::Error::other("full"));
+            }
+            let n = buf.len().min(self.room - self.written.len());
+            self.written.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_after_a_failed_write() {
+        let mut log = AuditLog::new(
+            Full {
+                written: Vec::new(),
+                room: 10,
+            },
+            ChainEnd::EMPTY,
+        );
+        assert!(matches!(
+            log.record(at(0), &validation("p1")),
+            Err(AuditError::Io(_))
+        ));
+        assert_eq!(log.out.written.len(), 10);
+        log.out.room = usize::MAX;
+        assert!(matches!(
+            log.record(at(1), &validation("p1")),
+            Err(AuditError::WriteFailedBefore)
+        ));
+        assert_eq!(log.out.written.len(), 10);
+        // The partial line shows as damage on the last line, not tampering in the middle.
+        assert!(matches!(
+            verify(log.out.written.as_slice()),
+            Err(AuditError::Malformed { line: 1 })
         ));
     }
 
