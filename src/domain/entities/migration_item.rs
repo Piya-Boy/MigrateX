@@ -43,6 +43,14 @@ pub enum MethodChoice {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ItemId(String);
 
+impl ItemId {
+    /// Returns `None` for an empty or blank id.
+    pub fn new(id: impl Into<String>) -> Option<Self> {
+        let id = id.into();
+        (!id.trim().is_empty()).then_some(Self(id))
+    }
+}
+
 /// A scanned item with the methods available for it.
 ///
 /// No method is chosen on creation, not even the recommended one: the user reviews
@@ -66,10 +74,7 @@ impl MigrationItem {
         methods: Vec<MigrationMethod>,
         recommended: Option<MigrationMethod>,
     ) -> Result<Self, MigrationItemError> {
-        let id = id.into();
-        if id.trim().is_empty() {
-            return Err(MigrationItemError::BlankId);
-        }
+        let id = ItemId::new(id).ok_or(MigrationItemError::BlankId)?;
         match (support, methods.is_empty()) {
             (SupportLevel::Unsupported, false) => {
                 return Err(MigrationItemError::UnsupportedWithMethods);
@@ -85,7 +90,7 @@ impl MigrationItem {
             return Err(MigrationItemError::MethodNotAvailable(method));
         }
         Ok(Self {
-            id: ItemId(id),
+            id,
             name: name.into(),
             support,
             methods,
