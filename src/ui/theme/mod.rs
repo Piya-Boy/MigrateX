@@ -2,6 +2,7 @@
 
 #[expect(dead_code, reason = "tokens are consumed as components are ported")]
 pub mod colors;
+pub mod fonts;
 #[expect(dead_code, reason = "tokens are consumed as components are ported")]
 pub mod spacing;
 pub mod typography;
@@ -16,6 +17,7 @@ pub fn install(ctx: &Context, preference: ThemePreference) {
     for theme in [Theme::Light, Theme::Dark] {
         ctx.set_style_of(theme, style(theme));
     }
+    ctx.set_fonts(fonts::definitions());
     ctx.options_mut(|opt| opt.fallback_theme = Theme::Light);
     ctx.set_theme(preference);
 }
@@ -111,6 +113,12 @@ mod tests {
             ctx.style_of(Theme::Dark).visuals.panel_fill,
             colors::DARK.app_background
         );
+
+        // Fonts apply at the start of the next pass.
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        let families = ctx.fonts(|f| f.definitions().families.clone());
+        assert_eq!(families, fonts::definitions().families);
     }
 
     #[test]
