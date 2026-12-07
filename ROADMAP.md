@@ -27,7 +27,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 |---|---|---|
 | 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
 | 2 | Project foundation and domain models | Completed |
-| 3 | Platform abstraction and Windows adapter | In Progress |
+| 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | Pending |
 | 5 | Diagnostics and scanning | Pending |
 | 6 | Migration planning | Pending |
@@ -84,10 +84,15 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Windows adapter: installed applications | Completed | 2026-12-08. `src/platform/windows/applications.rs` reads the uninstall keys (HKLM 64-bit and 32-bit views, HKCU) through a read-only registry module (`registry.rs`, the only `unsafe` code, ADR 0003) using `windows-sys` 0.61.2. Entries without a display name are skipped; only exact duplicates are merged; any read failure fails the scan. `EstimatedSize` is read as kilobytes. Filtering by `SystemComponent` is not done: no Microsoft source confirms the value name. |
 | Windows adapter: environment components | Completed | 2026-12-08. `src/platform/windows/environment.rs` reads user variables from `HKEY_CURRENT_USER\Environment` (.NET `EnvironmentVariableTarget.User` docs), unexpanded, user scope only as in the Scanner mockup; never the process environment. `may_hold_secret` (domain) masks by name parts and by values with URL credentials, `Password=`/`Pwd=` connection strings, or PEM blocks, erring toward masking; a heuristic, so a secret under an innocuous name in another format is missed (`SECURITY.md` §7.2). Runtimes and package managers (`ComponentKind::Runtime`, `PackageManager`) come with item 5. |
 | Windows adapter: memory and disks | Completed | 2026-12-08. `src/platform/windows/diagnostics.rs` with FFI in `system.rs` (ADR 0003 amendment): physical memory and fixed drives (capacity and used space as available to the user, so quotas apply). Locked or unreadable fixed drives are left out; network, removable, and optical drives are not queried. Disk kind stays `Unknown`. `agent_version` is this build's version. Known limitation, unverified: a `subst` drive letter may appear as a second fixed disk with the same space; fix by deduplicating on volume identity. |
-| Windows adapter: OS build, CPU, GPU, disk kind | Pending | Needs documented user-mode sources: `GetVersionEx` reports 6.2 without an app manifest and `RtlGetVersion` is documented for kernel mode only. Until then these stay `None` (OS name "Windows"). |
-| Windows adapter: `PlatformAdapter` implementation | Pending | Once all three operations exist. |
-| Per-entry scan problems | Pending | Today one malformed or oversized uninstall value fails the whole application scan (fail-closed, since the trait cannot return partial results). Any process the user runs can write `HKEY_CURRENT_USER` uninstall entries. Replace with per-entry problems and `Unverified` findings in item 5. |
-| Environment value types | Pending | Deferred to item 5 (scan snapshot). `EnvironmentComponent` does not record whether a value is `REG_EXPAND_SZ` or `REG_SZ`, and drops non-string values. Restoring `%USERPROFILE%\bin` as plain `REG_SZ` would break the destination PATH. The snapshot must keep the value type and non-string data. |
+| Windows adapter: `PlatformAdapter` implementation | Completed | 2026-12-08. `WindowsAdapter` in `src/platform/windows/mod.rs` delegates to the three read-only operations; `supports()` is true for all three (undetected diagnostics fields stay `None`, which is not unsupported). |
+
+### Item 5 progress
+
+| Slice | Status | Notes |
+|---|---|---|
+| OS build, CPU, GPU, disk kind | Pending | Moved from item 3. Needs documented user-mode sources: `GetVersionEx` reports 6.2 without an app manifest and `RtlGetVersion` is documented for kernel mode only. Until then these stay `None` (OS name "Windows"). |
+| Per-entry scan problems | Pending | Moved from item 3. Today one malformed or oversized uninstall value fails the whole application scan (fail-closed, since the trait cannot return partial results). Any process the user runs can write `HKEY_CURRENT_USER` uninstall entries. Replace with per-entry problems and `Unverified` findings. |
+| Environment value types | Pending | Moved from item 3; part of the scan snapshot. `EnvironmentComponent` does not record whether a value is `REG_EXPAND_SZ` or `REG_SZ`, and drops non-string values. Restoring `%USERPROFILE%\bin` as plain `REG_SZ` would break the destination PATH. The snapshot must keep the value type and non-string data. |
 
 ## Future Releases
 
