@@ -140,7 +140,11 @@ fn read(path: &str) -> String {
 #[test]
 fn manifest_uses_only_allowlisted_pinned_crates() {
     let found = problems(&read(MANIFEST), &allowlist(&read(ALLOWLIST)));
-    assert!(found.is_empty(), "dependency policy violations:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "dependency policy violations:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]
@@ -157,8 +161,18 @@ serde = "1.0"
 "#;
     let found = problems(manifest, &allow);
     assert!(found.iter().any(|p| p.starts_with("serd:")), "{found:?}");
-    assert!(found.iter().any(|p| p.starts_with("tempfile: allowed as Dev")), "{found:?}");
-    assert!(found.iter().any(|p| p.starts_with("serde: allowed as Normal")), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .any(|p| p.starts_with("tempfile: allowed as Dev")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|p| p.starts_with("serde: allowed as Normal")),
+        "{found:?}"
+    );
     assert!(found.iter().any(|p| p.contains("exact pin")), "{found:?}");
     assert_eq!(found.len(), 4, "{found:?}");
 
