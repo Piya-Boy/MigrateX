@@ -38,3 +38,8 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 - The same rules apply to it: a file-level `#![expect(unsafe_code)]`, a `// SAFETY:` comment on every block, query-only calls, and review before merge. `tests/architecture.rs` already confines `unsafe` to `src/platform/windows/`.
 - Added `windows-sys` features: `Win32_Storage_FileSystem`, `Win32_System_SystemInformation`, `Win32_System_WindowsProgramming` (for `DRIVE_FIXED`).
 - Any further FFI file under `src/platform/windows/` follows these rules and is listed here.
+
+## Amendment (2026-12-08): display adapters
+
+- `src/platform/windows/system.rs` also calls `EnumDisplayDevicesW` to list display adapter names for diagnostics. It is query-only and follows the same rules: `cb` set to the structure size, a capped index loop, and `DeviceString` read up to the first NUL or the end of the array, since its termination is not documented.
+- Added `windows-sys` feature: `Win32_Graphics_Gdi`.

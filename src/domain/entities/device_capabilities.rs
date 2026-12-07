@@ -39,6 +39,8 @@ pub struct DeviceCapabilities {
     pub os_build: Option<String>,
     pub cpu: Option<String>,
     pub memory_bytes: Option<u64>,
+    /// Display adapter names, primary first. A GPU that drives no display may be
+    /// missing.
     pub gpu: Option<String>,
     pub disks: Vec<Disk>,
     /// Version of the MigrateX agent, if one runs on the device.
