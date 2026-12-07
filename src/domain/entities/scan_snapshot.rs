@@ -141,7 +141,7 @@ impl ScanSnapshot {
                 carry_missing(
                     found,
                     &self.applications,
-                    |a| a.name.clone(),
+                    |a| a.key.clone(),
                     |a| &mut a.freshness,
                 )
             },
@@ -428,6 +428,7 @@ mod tests {
 
     fn app(name: &str) -> ApplicationInfo {
         ApplicationInfo {
+            key: name.to_owned(),
             name: name.to_owned(),
             version: None,
             publisher: None,
@@ -745,6 +746,41 @@ mod tests {
                 ("PATH", Freshness::Current),
                 ("TOKEN", Freshness::Unverified)
             ]
+        );
+    }
+
+    #[test]
+    fn applications_are_carried_by_key_not_name() {
+        // Two installs share a name; only one is found next to an unreadable entry.
+        let install = |key: &str| ApplicationInfo {
+            key: key.to_owned(),
+            ..app("Shared Name")
+        };
+        let before = ScanSnapshot::first(
+            DeviceId::new("local").expect("id"),
+            ScanResults {
+                applications: AreaScan::Scanned(Findings::complete(vec![
+                    install("one"),
+                    install("two"),
+                ])),
+                ..ok()
+            },
+        );
+        let after = before.refresh(ScanResults {
+            applications: AreaScan::Scanned(Findings {
+                found: vec![install("one")],
+                unreadable: vec!["x".to_owned()],
+            }),
+            ..ok()
+        });
+        let kept: Vec<_> = after
+            .applications()
+            .iter()
+            .map(|a| (a.key.as_str(), a.freshness))
+            .collect();
+        assert_eq!(
+            kept,
+            [("one", Freshness::Current), ("two", Freshness::Unverified)]
         );
     }
 

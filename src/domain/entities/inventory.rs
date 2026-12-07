@@ -32,6 +32,10 @@ impl Freshness {
 /// An installed application found on the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplicationInfo {
+    /// Identifies the application among those found: unique within one scan and the
+    /// same in every scan of the device while the application stays installed. Set by
+    /// the platform adapter; names are not unique (two installs can share one).
+    pub key: String,
     pub name: String,
     pub version: Option<String>,
     pub publisher: Option<String>,

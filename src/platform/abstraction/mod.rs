@@ -131,6 +131,7 @@ mod tests {
 
     fn app() -> ApplicationInfo {
         ApplicationInfo {
+            key: "Fixture Editor".to_owned(),
             name: "Fixture Editor".to_owned(),
             version: Some("1.0".to_owned()),
             publisher: None,

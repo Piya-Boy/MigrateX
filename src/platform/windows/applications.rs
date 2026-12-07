@@ -16,11 +16,11 @@ use super::{FingerprintBytes, entry_problem, platform_error};
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 /// The uninstall roots the scan and its fingerprint read: machine-wide 64-bit and 32-bit
-/// views, and the current user.
-const SOURCES: [(Hive, View); 3] = [
-    (Hive::LocalMachine, View::Bits64),
-    (Hive::LocalMachine, View::Bits32),
-    (Hive::CurrentUser, View::Bits64),
+/// views, and the current user. The label starts each application's key.
+const SOURCES: [(Hive, View, &str); 3] = [
+    (Hive::LocalMachine, View::Bits64, "HKLM64"),
+    (Hive::LocalMachine, View::Bits32, "HKLM32"),
+    (Hive::CurrentUser, View::Bits64, "HKCU"),
 ];
 
 /// Values read from one uninstall subkey.
@@ -34,10 +34,12 @@ pub struct UninstallEntry {
     pub estimated_size_kb: Option<u32>,
 }
 
-/// The application an entry describes. `None` without a display name: such entries are
-/// not applications a user can identify.
-pub fn to_application(entry: UninstallEntry) -> Option<ApplicationInfo> {
+/// The application an entry describes, identified by `key`: the root label and the
+/// uninstall subkey name, which together are unique. `None` without a display name:
+/// such entries are not applications a user can identify.
+pub fn to_application(key: String, entry: UninstallEntry) -> Option<ApplicationInfo> {
     Some(ApplicationInfo {
+        key,
         name: clean(entry.display_name)?,
         version: clean(entry.display_version),
         publisher: clean(entry.publisher),
@@ -47,12 +49,20 @@ pub fn to_application(entry: UninstallEntry) -> Option<ApplicationInfo> {
     })
 }
 
-/// Drops only entries identical in every field, which is how one key appears when both
-/// views lead to it. Entries that differ in any field are all kept.
+/// Drops only entries identical in every field but the key, which is how one key
+/// appears when both views lead to it; the first key is kept. Entries that differ in
+/// any other field are all kept.
 pub fn without_exact_duplicates(applications: Vec<ApplicationInfo>) -> Vec<ApplicationInfo> {
+    let unkeyed = |a: &ApplicationInfo| ApplicationInfo {
+        key: String::new(),
+        ..a.clone()
+    };
     let mut unique: Vec<ApplicationInfo> = Vec::with_capacity(applications.len());
     for application in applications {
-        if !unique.contains(&application) {
+        if !unique
+            .iter()
+            .any(|kept| unkeyed(kept) == unkeyed(&application))
+        {
             unique.push(application);
         }
     }
@@ -66,11 +76,19 @@ pub fn installed_applications() -> Result<Findings<Vec<ApplicationInfo>>, Platfo
     let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
     let mut applications = Vec::new();
     let mut unreadable = Vec::new();
-    for (hive, view) in SOURCES {
+    for (hive, view, label) in SOURCES {
         let Some(root) = Key::open(hive, UNINSTALL, view).map_err(error)? else {
             continue;
         };
         for name in root.subkey_names().map_err(error)? {
+            // A subkey name that is not valid UTF-16 cannot be a unique text key.
+            let Ok(subkey) = String::from_utf16(&name) else {
+                unreadable.push(entry_problem(
+                    "an uninstall entry",
+                    RegistryError::InvalidName,
+                ));
+                continue;
+            };
             let entry = match root.open_subkey(&name) {
                 Ok(Some(key)) => read_entry(&key),
                 // A key removed since it was listed is no longer installed.
@@ -78,7 +96,9 @@ pub fn installed_applications() -> Result<Findings<Vec<ApplicationInfo>>, Platfo
                 Err(e) => Err(e),
             };
             match entry {
-                Ok(entry) => applications.extend(to_application(entry)),
+                Ok(entry) => {
+                    applications.extend(to_application(format!("{label}\\{subkey}"), entry));
+                }
                 Err(e) => unreadable.push(entry_problem("an uninstall entry", e)),
             }
         }
@@ -115,7 +135,7 @@ fn clean(value: Option<String>) -> Option<String> {
 pub fn fingerprint() -> Result<Fingerprint, PlatformError> {
     let error = |e| platform_error(PlatformCapability::DiscoverApplications, e);
     let mut bytes = FingerprintBytes::default();
-    for (hive, view) in SOURCES {
+    for (hive, view, _) in SOURCES {
         let Some(root) = Key::open(hive, UNINSTALL, view).map_err(error)? else {
             bytes.missing();
             continue;
@@ -150,17 +170,21 @@ mod tests {
 
     #[test]
     fn entry_maps_to_application() {
-        let app = to_application(UninstallEntry {
-            display_name: Some("  Fixture Editor ".to_owned()),
-            display_version: Some("2.4.1".to_owned()),
-            publisher: Some("Fixture Corp".to_owned()),
-            install_location: Some(r"C:\Program Files\Fixture".to_owned()),
-            estimated_size_kb: Some(2048),
-        })
+        let app = to_application(
+            "HKLM64\\fixture".to_owned(),
+            UninstallEntry {
+                display_name: Some("  Fixture Editor ".to_owned()),
+                display_version: Some("2.4.1".to_owned()),
+                publisher: Some("Fixture Corp".to_owned()),
+                install_location: Some(r"C:\Program Files\Fixture".to_owned()),
+                estimated_size_kb: Some(2048),
+            },
+        )
         .expect("named entry");
         assert_eq!(
             app,
             ApplicationInfo {
+                key: "HKLM64\\fixture".to_owned(),
                 name: "Fixture Editor".to_owned(),
                 version: Some("2.4.1".to_owned()),
                 publisher: Some("Fixture Corp".to_owned()),
@@ -173,17 +197,23 @@ mod tests {
 
     #[test]
     fn unnamed_entries_are_not_applications() {
-        assert_eq!(to_application(UninstallEntry::default()), None);
-        assert_eq!(to_application(entry("   ")), None);
+        assert_eq!(
+            to_application("k".to_owned(), UninstallEntry::default()),
+            None
+        );
+        assert_eq!(to_application("k".to_owned(), entry("   ")), None);
     }
 
     #[test]
     fn blank_fields_become_none_and_size_cannot_overflow() {
-        let app = to_application(UninstallEntry {
-            display_version: Some(" ".to_owned()),
-            estimated_size_kb: Some(u32::MAX),
-            ..entry("Fixture")
-        })
+        let app = to_application(
+            "HKLM64\\fixture".to_owned(),
+            UninstallEntry {
+                display_version: Some(" ".to_owned()),
+                estimated_size_kb: Some(u32::MAX),
+                ..entry("Fixture")
+            },
+        )
         .expect("named entry");
         assert_eq!(app.version, None);
         assert_eq!(app.size_bytes, Some(u64::from(u32::MAX) * 1024));
@@ -191,10 +221,18 @@ mod tests {
 
     #[test]
     fn only_exact_duplicates_are_dropped() {
-        let a = to_application(entry("Fixture")).expect("named");
+        let a = to_application("k".to_owned(), entry("Fixture")).expect("named");
         let mut other_version = a.clone();
         other_version.version = Some("2".to_owned());
-        let list = without_exact_duplicates(vec![a.clone(), other_version.clone(), a.clone()]);
+        // The same key read through both views: identical but for the key.
+        let mut other_view = a.clone();
+        other_view.key = "HKLM32\\fixture".to_owned();
+        let list = without_exact_duplicates(vec![
+            a.clone(),
+            other_version.clone(),
+            a.clone(),
+            other_view,
+        ]);
         assert_eq!(list, [a, other_version]);
     }
 
@@ -208,6 +246,15 @@ mod tests {
         assert!(!apps.is_empty());
         assert!(apps.iter().all(|app| !app.name.trim().is_empty()));
         assert_eq!(without_exact_duplicates(apps.clone()).len(), apps.len());
+        // Keys are unique; names are not.
+        let keys: std::collections::HashSet<_> = apps.iter().map(|a| &a.key).collect();
+        let names: std::collections::HashSet<_> = apps.iter().map(|a| &a.name).collect();
+        assert_eq!(keys.len(), apps.len());
+        eprintln!(
+            "{} distinct keys, {} distinct names",
+            keys.len(),
+            names.len()
+        );
         eprintln!(
             "{} applications, {} unreadable, {} with a version, {} with a size",
             apps.len(),
