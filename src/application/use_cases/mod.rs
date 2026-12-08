@@ -12,5 +12,11 @@ pub mod scan_device;
 )]
 pub mod plan_migration;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the Plugins page (item 16)")
+)]
+pub mod manage_plugins;
+
 #[cfg(test)]
 mod tracked;

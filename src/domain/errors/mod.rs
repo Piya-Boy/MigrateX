@@ -206,6 +206,8 @@ pub enum PluginError {
     /// The id is not safe as a storage folder name (`Plugin::new`).
     UnsafeId,
     BlankVersion,
+    /// The version is longer than `plugin::MAX_VERSION_LEN` bytes.
+    VersionTooLong,
     /// The plugin already has this version.
     SameVersion,
     /// The plugin is pinned to its version; unpin it to update.
@@ -230,6 +232,7 @@ impl fmt::Display for PluginError {
                 "plugin id must be lowercase letters, digits, '-', '_' or '.', and not a device name",
             ),
             Self::BlankVersion => f.write_str("plugin version is blank"),
+            Self::VersionTooLong => f.write_str("plugin version is too long"),
             Self::SameVersion => f.write_str("the plugin already has this version"),
             Self::Pinned => f.write_str("the plugin is pinned to its version; unpin it to update"),
             Self::NotInHistory(v) => write!(f, "version {v:?} was not installed before"),

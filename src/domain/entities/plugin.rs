@@ -200,6 +200,11 @@ pub struct Plugin {
 /// Longest plugin id. The id names the plugin's storage folder.
 pub const MAX_ID_LEN: usize = 64;
 
+/// Longest version, in bytes. A version comes from the plugin's source and is
+/// recorded in the audit log, whose lines are bounded; the mockup's versions are short
+/// labels such as "0.3.0-beta".
+pub const MAX_VERSION_LEN: usize = 128;
+
 /// Whether `id` is safe as a folder name on every supported OS, so a plugin's isolated
 /// storage cannot point outside its own folder (`SECURITY.md` §9.1): 1 to
 /// [`MAX_ID_LEN`] lowercase ASCII letters, digits, `-`, `_` and `.`; starting with a
@@ -239,9 +244,7 @@ impl Plugin {
         if !is_safe_id(&id) {
             return Err(PluginError::UnsafeId);
         }
-        if release.version.trim().is_empty() {
-            return Err(PluginError::BlankVersion);
-        }
+        check_version(&release.version)?;
         Ok(Self {
             id,
             name: name.into(),
@@ -337,9 +340,7 @@ impl Plugin {
             dependencies,
             origin,
         } = release;
-        if version.trim().is_empty() {
-            return Err(PluginError::BlankVersion);
-        }
+        check_version(&version)?;
         if version == self.version {
             return Err(PluginError::SameVersion);
         }
@@ -437,6 +438,16 @@ impl Plugin {
             .find(|d| &d.permission == permission)
             .ok_or_else(|| PluginError::NotDeclared(permission.clone()))
     }
+}
+
+fn check_version(version: &str) -> Result<(), PluginError> {
+    if version.trim().is_empty() {
+        return Err(PluginError::BlankVersion);
+    }
+    if version.len() > MAX_VERSION_LEN {
+        return Err(PluginError::VersionTooLong);
+    }
+    Ok(())
 }
 
 /// The tools as declared, each once.
@@ -550,6 +561,30 @@ mod tests {
         assert!(p.dependencies().is_empty(), "2.1.0 declares none");
         assert_eq!(tool("winget 1.8").as_str(), "winget 1.8");
         assert_eq!(ToolDependency::new("  "), None);
+    }
+
+    #[test]
+    fn a_version_is_bounded() {
+        let longest = "1".repeat(MAX_VERSION_LEN);
+        let mut p = plugin();
+        p.update(release(&longest, vec![], community()))
+            .expect("the longest version");
+        let longer = "1".repeat(MAX_VERSION_LEN + 1);
+        assert_eq!(
+            p.update(release(&longer, vec![], community())),
+            Err(PluginError::VersionTooLong)
+        );
+        assert_eq!(
+            Plugin::new(
+                "other",
+                "x",
+                PluginRuntime::WebAssembly,
+                release(&longer, vec![], community()),
+                settings()
+            )
+            .map(|_| ()),
+            Err(PluginError::VersionTooLong)
+        );
     }
 
     #[test]

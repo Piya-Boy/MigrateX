@@ -170,3 +170,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 15 Plugin infrastructure: storage folders | In Progress | PluginStorage create and remove, junctions never followed.
 2026-12-08 | 15 Plugin infrastructure: sources | In Progress | PluginOrigin; Verified only official + valid signature.
 2026-12-08 | 15 Plugin infrastructure: PluginRelease refactor and tool dependencies | In Progress | per-version tools; duplicates refused.
+2026-12-08 | 15 Plugin infrastructure: install and update events | Blocked | manage_plugins use case records plugin events; only the runtime host (Q-004) remains.
