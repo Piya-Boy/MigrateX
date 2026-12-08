@@ -134,18 +134,25 @@ pub fn callout<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<R> {
     let p = theme::palette(ui);
-    let (fg, fill, border) = match tone {
-        Tone::Neutral => (p.text, p.surface2, p.border),
+    // A toned callout's border is transparent and its background shows under it: no
+    // stroke, and the border's 1px goes into the padding.
+    let (fg, fill, stroke, margin) = match tone {
+        Tone::Neutral => (
+            p.text,
+            p.surface2,
+            Stroke::new(1.0, p.border),
+            Margin::symmetric(14, 12),
+        ),
         _ => {
             let (fg, bg) = tone.colors(p);
-            (fg, bg, Color32::TRANSPARENT)
+            (fg, bg, Stroke::NONE, Margin::symmetric(15, 13))
         }
     };
     Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, border))
+        .stroke(stroke)
         .corner_radius(CornerRadius::same(BLOCK_RADIUS))
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(margin)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
@@ -402,10 +409,10 @@ pub fn timeline_item<R>(
 ) -> R {
     let p = theme::palette(ui);
     let (fg, bg, border) = match tone {
-        Tone::Neutral => (p.text2, p.surface2, p.border),
+        Tone::Neutral => (p.text2, p.surface2, Stroke::new(1.0, p.border)),
         _ => {
             let (fg, bg) = tone.colors(p);
-            (fg, bg, Color32::TRANSPARENT)
+            (fg, bg, Stroke::NONE)
         }
     };
     let InnerResponse { inner, response } =
@@ -413,7 +420,9 @@ pub fn timeline_item<R>(
             ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
             let painter = ui.painter();
-            painter.circle(rect.center(), 11.5, bg, Stroke::new(1.0, border));
+            // The background fills the whole 24px circle; a border is drawn over its edge.
+            painter.circle_filled(rect.center(), 12.0, bg);
+            painter.circle_stroke(rect.center(), 11.5, border);
             let r = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
             icons::paint(painter, r, icon, fg);
             ui.vertical(|ui| {
@@ -616,6 +625,38 @@ mod tests {
         assert_eq!(left.1 - left.0, 176.0);
     }
 
+    /// A toned `.tl-d` fills the whole 24px circle; a neutral one adds a `border` ring.
+    #[test]
+    fn timeline_dots_fill_the_whole_circle() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, eframe::egui::ThemePreference::Light);
+        let circles = |tone: Tone| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                timeline_item(ui, tone, Icon::Check, 13.0, true, |ui| ui.label("x"));
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|c| match c.shape {
+                    eframe::egui::Shape::Circle(c) => Some(c),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let ok = circles(Tone::Ok);
+        let fill = ok.iter().find(|c| c.fill == LIGHT.ok_bg).expect("fill");
+        assert_eq!(fill.radius, 12.0);
+        assert!(ok.iter().all(|c| c.stroke.color != LIGHT.border));
+        let neutral = circles(Tone::Neutral);
+        assert!(
+            neutral
+                .iter()
+                .any(|c| c.fill == LIGHT.surface2 && c.radius == 12.0)
+        );
+        assert!(neutral.iter().any(|c| c.stroke.color == LIGHT.border));
+    }
+
     /// Bar fill spans `pct` of the inside of the 1px border; stack segments are percent
     /// of the track, 2px apart; callouts fill with the tone background.
     #[test]
@@ -666,7 +707,16 @@ mod tests {
                 callout_text(ui, &[Run::plain("x")])
             });
         });
-        assert!(shapes.iter().any(|r| r.fill == LIGHT.inf_bg));
+        let info = shapes
+            .iter()
+            .find(|r| r.fill == LIGHT.inf_bg)
+            .expect("info");
+        assert_eq!(
+            info.rect.width(),
+            WIDTH,
+            "tone fills under the transparent border"
+        );
+        assert_eq!(info.corner_radius, CornerRadius::same(8));
         let shapes = in_column(&|ui| {
             callout(ui, Tone::Neutral, Icon::Info, |ui| {
                 callout_text(ui, &[Run::plain("x")])

@@ -35,7 +35,7 @@ The rendered mockups differ from a plain reading of the class rules. Computed st
 
 ## Surfaces and Content (2026-12-08)
 
-Compared: a fragment with each class, rendered by `scripts/fidelity/probe.py` in a 420px column, against the same layout in the app, Light and Dark, at 96 DPI. Boxes come from `getBoundingClientRect`; `scripts/fidelity/diff.ps1` lists differing tiles, and each was zoomed. Every listed tile is text antialiasing (ClearType in Edge, grayscale in egui); glyph positions and baselines agree. Unit tests in `src/ui/components/surface.rs` pin the measured heights.
+Compared: a fragment with each class, rendered by `scripts/fidelity/probe.py` in a 420px column, against the same layout in the app, Light and Dark, at 96 DPI. Boxes come from `getBoundingClientRect`. `scripts/fidelity/diff.ps1 -Threshold 16 -Mask` marked every differing pixel; each marked shape was zoomed or sampled. What remains is antialiasing: text (ClearType in Edge, grayscale in egui; glyph positions and baselines agree) and shape edges (egui feathers edges over about 1px, Edge draws circle and corner edges crisper; bar, meter, tile, and button edges sit on the same pixels with partial coverage within a few levels). Unit tests in `src/ui/components/surface.rs` pin the measured heights and fills.
 
 | Class | Size (Edge) | Color | Result |
 |---|---|---|---|
@@ -58,10 +58,13 @@ Compared: a fragment with each class, rendered by `scripts/fidelity/probe.py` in
 - `.stat b`, `.t-num`, and `.tbl .num` use `tabular-nums`. Inter's tabular figures differ in width (1328/2048 em) and in design: the tabular `1` has a foot. The app draws them from `assets/fonts/InterTabularFigures.ttf`.
 - A button inside `.empty` inherits `text2` (`color:inherit`), so `Button::color` sets the label color from the parent.
 - `.callout .ci` has a 1px top margin, so the icon sits 1px below the first line's top.
+- A transparent border still takes 1px, and the background shows under it (`.callout.info`, `.tl-d.ok`, and the other tones). The app draws these with no stroke: callouts take the 1px into their padding, and toned timeline dots fill the whole 24px circle. The first port filled the dots to 23px; sampling the dot edge found it.
+- A CSS `margin-top` after a flex `gap` maps to `ui.add_space(margin)`: egui has already added the item spacing (the gap) when the next item starts. For `.stat`'s `margin-top:6px` bar that is `add_space(6.0)` with the 2px gap.
 
 ### Approximations
 
 - Pages pass the tallest child's height to `card_header` and `card_footer`: egui centers a row's children as it places them, so it must know the row height first. CSS finds it after layout.
+- `columns` does not stretch its cells to the row height as CSS grid does, so a `.stat` in a grid row takes the row height as `min_height` (88 in the probe, where one stat holds a bar).
 - `.log` scrolls with egui's scroll bar, not the browser's.
 - `.stack` segments wider than the remaining track are cut at its end; CSS would shrink every segment (`flex-shrink`). The mockups' segments sum to 100% or less.
 
