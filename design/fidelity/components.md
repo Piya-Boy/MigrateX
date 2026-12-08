@@ -103,6 +103,39 @@ Compared: a fragment with each control (`.field` with a select and an input, a p
 - Text selection color and caret follow egui (caret 1px in `text`).
 - `.textarea` and radio inputs: no mockup uses them; not ported.
 
+## Table, Menu, Toast, Tooltip, Stepper (2026-12-08)
+
+Compared: a fragment with the Dashboard's packages table (link, `.num`, `.muted`, and icon-badge cells, one `tr.sel`), an Items-style table with the Conflicts page's inline border (`.cb` checkboxes, a `.th-b` sort header, a two-line name cell, an icon button), a `.menu` with a `.mh` heading, icon items and a `.sep`, a two-line `.toast`, a tooltip box, and two `.sg` stepper groups, in a 640px and a 360px column, Light and Dark, at 96 DPI. Table cells were also probed one kind at a time (text, link, plain badge, icon badge, icon button, checkbox, two-line). `diff.ps1 -Threshold 16 -Mask` marked the differences; element boxes, darkness centroids, and edge pixels were compared. Text columns land on the same pixels; vertical centroids agree within 0.5px; tooltip and current-step edges match exactly in Dark. Unit tests in `src/ui/components/table.rs`, `overlay.rs`, and `form.rs` pin the measured sizes and behavior.
+
+| Class | Size (Edge) | Color | Result |
+|---|---|---|---|
+| `.tbl`, `th`, `td`, `tr.sel`, hover | Match: header 36, rows 41 with a badge, 40 with text; column edges within 0.75px of 271.78/88.09/124.02/156.11 | Match | Match |
+| `.tbl` with inline border | Match: 155 for a header and two two-line rows | Match | Match; square corners as in Edge |
+| `.cb`, `.th-b`, `.num` | Match: `.cb` grows from 36 to 40; header 23 high with a checkbox | Match | Match |
+| `.menu`, `.mh`, `.sep`, items | Match: 240×143 | Match | Match |
+| `.toast`, `.toasts` | Match: 61 for two lines at 360; message 47px in | Match | Match |
+| `.tip`, `.tip-b` | Match: 24 high, 8px right or 6px below | Match | Match |
+| `.stepper`, `.sg`, `.st`, `.n` | Match: group 64, `Source` 82 wide, `Scan` 69.23 | Match | Match |
+
+### Findings
+
+- Table columns follow the browser's automatic layout: each column takes its widest cell, and the spare width goes to auto columns in proportion to that width. A `min-width` counts as content (Edge: 150px against "bbbb" in 400px splits 291.47/108.53). A set width (`.cb{width:36px}`) grows to content that cannot wrap (40) and takes no spare. Percent widths are exact.
+- Cell content sits on CSS line boxes, measured cell by cell: text and links make a 20px line, a 16px `.lnk` centered on it. A plain badge's baseline is 1px below the line's, so the line is 21px with the badge 1px down. A badge with a leading icon takes its baseline from the icon's bottom edge: 21px with the badge at the top. A checkbox's baseline is its bottom margin edge: 22px in a 13px cell, 23px in the 12px header, the box 1px down. `.th-b`'s 13px label makes a 21px header line.
+- `vertical-align:middle` keeps half pixels: a 20px line in a 21px row sits 0.5px down (darkness centroid 74.10 in Edge).
+- `:is(.mx,.page) button{font-size:13px}` outranks `.th-b{font:inherit}` and `.st{font-size:12px}`: sort headers and steps are 13px.
+- `border-radius` does not apply to a collapsed-border table: the Conflicts table has square corners.
+- `.st:hover:not([disabled])` outranks `.st.cur`: a hovered current step is `surface` text on `surface2`.
+- A flex item's `z-index` applies without positioning, so the probe's menu shadow falls over the toast below it. Pages open menus as popups, so this does not arise.
+
+### Approximations
+
+- Each table cell is drawn more than once a frame: hidden passes measure max-content (and min-content for set widths, or when columns overflow), then the visible pass draws. Min-content is measured at zero width, where egui breaks a word that does not fit; CSS keeps a word whole, so a text cell's min-content is smaller than Edge's. It matters only when a table is too narrow for its content.
+- Widgets that fill the available width (`Input`, `select` without a width, `bar`, `meter`) take the whole table in the max-content pass. CSS gives them their own min-content. The Methods table's `select.w-full` cell needs this handled when that page is ported.
+- `max-width` on table cells is not modeled; Edge's handling of it in automatic layout was not probed.
+- Menus open through egui's popup, which fades in over egui's animation time and spends its first frame on sizing; CSS shows them at once. Toasts disable the fade.
+- `title` tooltips on steps are not shown.
+- The stepper scrolls with egui's scroll bar.
+
 ### Not Yet Ported
 
-Insets (no mockup uses `.inset`), the drop zone (`.dz`), tables, menus, modals, drawers, toasts, tooltips, and the stepper. Each lands with its own section here.
+Insets (no mockup uses `.inset`), the drop zone (`.dz`), modals, drawers, and the scrim. Each lands with its own section here.

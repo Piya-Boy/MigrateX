@@ -4,7 +4,9 @@
 pub mod badge;
 pub mod button;
 pub mod form;
+pub mod overlay;
 pub mod surface;
+pub mod table;
 pub mod text;
 
 use std::f32::consts::{FRAC_PI_2, PI};

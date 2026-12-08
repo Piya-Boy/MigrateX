@@ -60,7 +60,7 @@ pub struct TextSpec {
 }
 
 impl TextSpec {
-    const fn new(size: f32, line_height: f32, weight: f32) -> Self {
+    pub const fn new(size: f32, line_height: f32, weight: f32) -> Self {
         Self {
             size,
             line_height: Some(line_height),

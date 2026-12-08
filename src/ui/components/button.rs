@@ -195,9 +195,14 @@ impl<'a> Button<'a> {
 ///
 /// `.icon-btn` declares `text2`, but `color:inherit` on buttons outranks it.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32) -> Response {
+    icon_button_sized(ui, icon, size, HEIGHT)
+}
+
+/// An `.icon-btn` resized by an inline `width`/`height` (24px in `.toast`).
+pub fn icon_button_sized(ui: &mut Ui, icon: Icon, size: f32, side: f32) -> Response {
     let p = theme::palette(ui);
     Inline {
-        height: HEIGHT,
+        height: side,
         pad_x: 0.0,
         min_width: 0.0,
         radius: RADIUS,
