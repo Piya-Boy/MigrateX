@@ -90,6 +90,7 @@ fn badge_box<'a>(icon: Option<Lead>, label: &'a str, border: Border) -> Inline<'
         trail: None,
         sense: Sense::hover(),
         square: false,
+        text_up: true,
     }
 }
 
@@ -133,6 +134,7 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
         trail: None,
         sense: Sense::hover(),
         square: false,
+        text_up: false,
     }
     .show(
         ui,
@@ -182,6 +184,7 @@ fn chip_with(
         trail: None,
         sense: Sense::click(),
         square: false,
+        text_up: false,
     }
     .show(
         ui,
@@ -222,6 +225,7 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
         trail: None,
         sense: Sense::click(),
         square: false,
+        text_up: false,
     }
     .show(
         ui,
@@ -270,6 +274,32 @@ mod tests {
         let iconed =
             measure(|ui| badge(ui, Tone::Ok, Some(Lead::Icon(Icon::Check, 12.0)), "Valid"));
         assert_eq!(size(&iconed)[0] - size(&plain)[0], 12.0 + 4.0);
+    }
+
+    /// Label tops inside the box, against Edge's glyph rows (`design/fidelity/
+    /// components.md`): a badge's 12px label goes to the pixel above its half-pixel
+    /// center, a count's 11px label stays on it for egui to round down.
+    #[test]
+    fn labels_sit_where_edge_draws_them() {
+        let label_top = |add: &dyn Fn(&mut Ui) -> Response| {
+            let ctx = Context::default();
+            crate::ui::theme::install(&ctx, ThemePreference::Light);
+            let mut boxed = None;
+            let mut output = ctx.run_ui(Default::default(), |ui| boxed = Some(add(ui).rect));
+            output.textures_delta.clear();
+            let text = output
+                .shapes
+                .into_iter()
+                .find_map(|c| match c.shape {
+                    eframe::egui::Shape::Text(t) => Some(t.pos.y),
+                    _ => None,
+                })
+                .expect("label");
+            text - boxed.expect("frame ran").top()
+        };
+        assert_eq!(label_top(&|ui| badge(ui, Tone::Ok, None, "Detected")), 2.0);
+        assert_eq!(label_top(&|ui| sim_badge(ui, None, "Simulated")), 2.0);
+        assert_eq!(label_top(&|ui| count(ui, "4")), 2.5);
     }
 
     /// Widths from `getBoundingClientRect` in Edge, for the same markup on `shared.css`

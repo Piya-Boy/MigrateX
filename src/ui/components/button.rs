@@ -182,6 +182,7 @@ impl<'a> Button<'a> {
                 Sense::hover()
             },
             square: self.label.is_empty(),
+            text_up: false,
         }
         .show(
             ui,
@@ -233,6 +234,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, size: f32, side: f32) -> Respo
         trail: None,
         sense: Sense::click(),
         square: true,
+        text_up: false,
     }
     .show(
         ui,
