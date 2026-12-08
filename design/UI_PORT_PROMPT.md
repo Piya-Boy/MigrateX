@@ -11,7 +11,7 @@ Port each mockup in `design/mockups/` to Rust + egui so that it matches the mock
 1. **Structure.** Same regions, same order, same nesting: page header, cards, rows, columns, tables, menus, dialogs.
 2. **Content.** Same text, character for character: titles, subtitles, labels, buttons, help text, empty states, badges, and units. Same icons (Lucide names from `<dc-import name="Icon" n="...">`) at the same sizes.
 3. **Measurements.** Same widths, heights, gaps, paddings, radii, borders, and font sizes and weights. Use the values in inline `style="..."` attributes, the board sizes in `canvas.json`, and the tokens in `DESIGN.md` §4.
-4. **Color.** Same colors in Light and Dark themes, taken from `DESIGN.md` §4.1. Never invent a color.
+4. **Color.** Same colors in Light and Dark themes, taken from `DESIGN.md` §4.1 and §4.5. Never invent a color.
 5. **States.** Every `sc-if` branch is reachable: hover, active, selected, disabled, focused, loading, empty, error, edit mode, open menus, and dialogs.
 6. **Behavior.** Every handler in the `DCLogic` script works the same way: clicks, toggles, drag to reorder, resize, add, remove, hide, show, reset, navigation, and persistence ("changes save automatically").
 
@@ -50,7 +50,7 @@ Port each mockup in `design/mockups/` to Rust + egui so that it matches the mock
 
 Do not paper over these. Research per `RESEARCH.md`. If a gap blocks an exact match, write it to `QUESTIONS.md` with the closest option you can build.
 
-1. **Missing stylesheet.** The canvas's shared stylesheet (`/_blob/481e2c95...`) was not exported. Class styles come from `DESIGN.md` §4 and §5 plus the inline styles. If a value is in neither, ask. Do not guess. Recovered 2026-12-08 as `design/mockups/shared.css`; its use is open question Q-002.
+1. **Missing stylesheet.** The canvas's shared stylesheet (`/_blob/481e2c95...`) was not exported. Class styles come from `DESIGN.md` §4 and §5 plus the inline styles. If a value is in neither, ask. Do not guess. Recovered 2026-12-08 as `design/mockups/shared.css`. Q-002 (answered 2026-12-08) makes it the source for every value `DESIGN.md` §4.1–§4.4 does not define (`DESIGN.md` §4.5).
 2. **Thai text shaping.** Check whether the egui version in use places Thai vowel and tone marks correctly with Noto Sans Thai. Test it with real Thai strings. If rendering is wrong, escalate. Checked 2026-12-08 with egui 0.38: correct, because egui shapes text with harfrust (`ui::theme::fonts` tests, `assets/fonts/README.md`).
 3. **CSS effects egui lacks.** Blurred shadows, gradients, transitions, and `backdrop-filter` need custom painting or an approved approximation. Record each approximation in the screen's fidelity notes.
 4. **Font rendering.** egui rasterizes text differently from a browser. Sub-pixel differences are acceptable. Differences in size, weight, line height, or wrapping are not.

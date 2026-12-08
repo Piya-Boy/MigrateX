@@ -138,7 +138,8 @@ Dark theme:
 - Surface: `slate-900`
 - Elevated surface: `slate-800`
 - Primary text: `slate-100`
-- Secondary text: `slate-400`
+- Secondary text: `slate-300`
+- Caption and placeholder text: `slate-400`
 - Border: `slate-800`
 
 System theme follows the operating system preference. Users can override it manually.
@@ -195,6 +196,31 @@ Design targets:
 - Keep essential controls accessible at smaller window sizes.
 - Avoid fixed widths for content areas unless needed for usability.
 - Respect Windows display scaling and multi-monitor window restoration.
+
+### 4.5 Stylesheet Tokens
+
+The mockups' shared stylesheet `design/mockups/shared.css` is the source of truth for every value this section does not define (Q-002, answered 2026-12-08). Its CSS variable names are the token names below. Component sizes, line heights, font weights, shadows, and per-class paddings come from its class rules.
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `surface2` | `slate-100` | `slate-800` | Hover fills, insets, segmented control track |
+| `border2` | `slate-300` | `slate-700` | Input, button, and overlay borders |
+| `text2` | `slate-600` | `slate-300` | Secondary text |
+| `text3` | `slate-500` | `slate-400` | Captions, placeholders, table headers |
+| `primary-h` | `slate-600` | `#7C8CA5` | Primary button hover |
+| `on-primary` | `#FFFFFF` | `#FFFFFF` | Text on primary fills |
+| `ok` / `ok-bg` | `#15803D` / `#DCFCE7` | `#4ADE80` / success at 18% | Success badge, callout, icon |
+| `warn` / `warn-bg` | `#B45309` / `#FEF3C7` | `#FBBF24` / warning at 20% | Warning badge, callout, icon |
+| `err` / `err-bg` | `#B91C1C` / `#FEE2E2` | `#F87171` / error at 20% | Error badge, callout, icon |
+| `inf` / `inf-bg` | `#1D4ED8` / `#DBEAFE` | `#60A5FA` / info at 22% | Info badge, callout, icon |
+| `mute-bg` | `slate-100` | `slate-800` | Neutral badge |
+| `shadow` | `0 1px 2px` slate-900 at 6% | none | Cards |
+| `pop` | `0 12px 32px` slate-900 at 18% | `0 12px 32px` black at 55% | Menus, dialogs, drawers, toasts |
+| `scrim` | slate-950 at 45% | black at 60% | Dialog and drawer backdrop |
+
+Fixed colors in class rules: danger button hover `#B91C1C`, white text on danger buttons, counts, and done steps, and the white switch knob.
+
+Component sizes from the class rules include: button 32px high (small 28px), icon button 32px, input and select 32px, badge 20px, chip 26px, segmented button 26px, tab 36px, nav item 36px, pill 28px, card radius 10px, button and input radius 7px, badge radius 6px, modal radius 12px, menu and toast radius 10px, modal width 480px (large 640px), drawer width 460px.
 
 ## 5. Component System
 

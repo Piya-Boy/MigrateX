@@ -175,3 +175,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 12 Job queue: slot held until the worker stops | In Progress | JobQueue hold/release; resume and retry refuse a held job; pause on a restore handed to item 16.
 2026-12-08 | 12 Job management: workers and graceful shutdown | Blocked | jobs::worker (std threads, bounded channel); late outcomes kept; only persistence (Q-003 (c)) remains.
 2026-12-08 | 1 UI shell: license notices | Blocked | Q-006 raised (where to show notices); item 9 backups marked Blocked (Q-003 (c), package payloads). Nothing else doable before 2026-12-10.
+2026-12-08 | 1 UI shell: Q-002 answered | In Progress | shared.css is the source for values DESIGN.md lacks; dark secondary text slate-300; DESIGN.md §4.5 added; four item 1 slices unblocked. | docs/q002-stylesheet-tokens
