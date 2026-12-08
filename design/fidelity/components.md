@@ -55,7 +55,7 @@ Compared: a fragment with each class, rendered by `scripts/fidelity/probe.py` in
 ### Findings
 
 - `<b>` asks for weight 700, but the mockups load Inter only up to 600, so it renders the 600 face. `typography::BOLD` is 600.
-- `.stat b`, `.t-num`, and `.tbl .num` use `tabular-nums`. Inter's tabular figures differ in width (1328/2048 em) and in design: the tabular `1` has a foot. The app draws them from `assets/fonts/InterTabularFigures.ttf`.
+- `.stat b`, `.t-num`, and `.tbl .num` use `tabular-nums`. Inter's tabular figures differ in width (1328/2048 em) and in design: the tabular `1` has a foot. The browser applies all of Inter's `tnum`, which also gives the hyphen the figure width and the space 550/2048 em (Inter's own is 576): in the probe, Validation's Package value (15px, 600, -0.15px letter spacing) is 105.11 wide as eleven zeros and 143.89 with a space between each, 3.878 a space, so 4.028 = 550/2048 em before the spacing; a no-break space measures the same. The app draws all 38 characters the feature covers from `assets/fonts/InterTabularFigures.ttf`: "dev-workstation-2026-12" in Validation's Package stat now spans the same ink as Edge (x 14 to 208).
 - A button inside `.empty` inherits `text2` (`color:inherit`), so `Button::color` sets the label color from the parent.
 - `.callout .ci` has a 1px top margin, so the icon sits 1px below the first line's top.
 - A transparent border still takes 1px, and the background shows under it (`.callout.info`, `.tl-d.ok`, and the other tones). The app draws these with no stroke: callouts take the 1px into their padding, and toned timeline dots fill the whole 24px circle. The first port filled the dots to 23px; sampling the dot edge found it.

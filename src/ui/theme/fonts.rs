@@ -95,9 +95,9 @@ mod tests {
         );
     }
 
-    /// `assets/fonts/InterTabularFigures.ttf` holds Inter's `.tf` figures: every digit has
-    /// the 1328/2048 em tabular advance the browser uses, and the face covers only
-    /// digits and `, . :` so letters still come from Inter.
+    /// `assets/fonts/InterTabularFigures.ttf` holds Inter's `tnum` glyphs: every digit has
+    /// the 1328/2048 em tabular advance the browser uses, the hyphen too, the space
+    /// 550/2048; the face covers no letters, so they still come from Inter.
     #[test]
     fn tabular_family_has_inter_tabular_figures() {
         let mut fonts = fonts();
@@ -109,10 +109,16 @@ mod tests {
                 .x
         };
         let tf = 100.0 * 1328.0 / 2048.0;
-        for digit in '0'..='9' {
+        for digit in ('0'..='9').chain(['-']) {
             let w = width(&mut view, &digit.to_string());
             assert!((w - tf).abs() < 0.01, "{digit}: {w}");
         }
+        let space = width(&mut view, "0 0") - 2.0 * tf;
+        // 26.86 in the font; egui keeps advances in 1/64 px steps. Inter's own is 28.13.
+        assert!(
+            (space - 100.0 * 550.0 / 2048.0).abs() < 0.02,
+            "space: {space}"
+        );
         let proportional = FontId::new(100.0, FontFamily::Proportional);
         let letters = view
             .layout_no_wrap("Ab".to_owned(), proportional, Color32::BLACK)

@@ -1,10 +1,12 @@
 """Build `assets/fonts/InterTabularFigures.ttf` from `assets/fonts/InterVariable.ttf`.
 
 The mockups set `font-variant-numeric:tabular-nums` on numbers (`.stat b`, `.t-num`,
-`.tbl .num`). Inter's `tnum` feature swaps the digits and `, . :` for their `.tf` glyphs,
-which have a fixed advance and a different design (the tabular `1` has a foot). egui's
+`.tbl .num`). Inter's `tnum` feature swaps every character it covers for its `.tf` glyph:
+the digits (a fixed advance, and the tabular `1` has a foot), and also the hyphen, space,
+punctuation, brackets and math signs, which get fixed advances of their own. egui's
 shaper applies no optional OpenType features, so this script freezes the feature: it maps
-those characters straight to their `.tf` glyphs and drops every other glyph. The app puts
+each of those characters straight to its `.tf` glyph and drops every other glyph. Private
+use code points (Inter's `.case` forms) are left out: text never holds them. The app puts
 the result in front of Inter for tabular text; characters it lacks fall back to Inter.
 
 The variable `wght` axis is kept. The output is reproducible: run it again after updating
@@ -22,7 +24,6 @@ from fontTools.ttLib import TTFont
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "assets" / "fonts" / "InterVariable.ttf"
 OUTPUT = ROOT / "assets" / "fonts" / "InterTabularFigures.ttf"
-CHARS = "0123456789,.:"
 FAMILY = "Inter Tabular Figures"
 
 
@@ -38,16 +39,23 @@ def tnum_mapping(font: TTFont) -> dict[str, str]:
     return mapping
 
 
+def is_private_use(code: int) -> bool:
+    return 0xE000 <= code <= 0xF8FF
+
+
 def main() -> None:
     font = TTFont(SOURCE, recalcTimestamp=False)
     mapping = tnum_mapping(font)
     cmap = dict(font.getBestCmap())
+    codes = sorted(
+        code for code, glyph in cmap.items() if glyph in mapping and not is_private_use(code)
+    )
+    print("tabular:", " ".join(f"U+{code:04X}" for code in codes))
     for table in font["cmap"].tables:
         if not table.isUnicode():
             continue
-        for char in CHARS:
-            glyph = mapping[cmap[ord(char)]]
-            table.cmap[ord(char)] = glyph
+        for code in codes:
+            table.cmap[code] = mapping[cmap[code]]
 
     options = subset.Options()
     options.layout_features = []
@@ -55,7 +63,7 @@ def main() -> None:
     options.notdef_outline = True
     options.glyph_names = True
     subsetter = subset.Subsetter(options)
-    subsetter.populate(unicodes=[ord(c) for c in CHARS])
+    subsetter.populate(unicodes=codes)
     subsetter.subset(font)
 
     name = font["name"]

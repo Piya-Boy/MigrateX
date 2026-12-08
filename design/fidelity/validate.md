@@ -6,7 +6,7 @@ Compared 2026-12-09.
 
 **App capture.** The app at 1440×900 and 96 DPI, driven by `capture.ps1` through the earlier steps as for `transfer.md`, then Continue on Transfer (not run), and a click on Validate package with a 10 s wait (done).
 
-**Measurement.** The probe at a 1464px viewport gives the app's 1152px page; at 984 it gives the 672px minimum. Screenshots are taken at 1440 and compare the page area (1152×760 from the top of the stepper). `diff.ps1 -Threshold 16` marks 4.8% of the pixels done in Light, 5.0% in Dark, and 3.2% not run in Light. What differs is text antialiasing (Edge draws ClearType fringes, egui grayscale), icon stroke edges (`components.md`), the package name's hyphens (below), and the seeded stepper. Stats, the bar, badges, tiles, the callout, the empty state and the rules match. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes on the fixture.
+**Measurement.** The probe at a 1464px viewport gives the app's 1152px page; at 984 it gives the 672px minimum. Screenshots are taken at 1440 and compare the page area (1152×760 from the top of the stepper). `diff.ps1 -Threshold 16` marks 4.8% of the pixels done in Light, 5.0% in Dark, and 3.2% not run in Light. What differs is text antialiasing (Edge draws ClearType fringes, egui grayscale), icon stroke edges (`components.md`), and the seeded stepper. The package name's hyphens were narrower until the tabular font took Inter's whole `tnum` feature (`components.md`); its ink now spans x 14 to 208 as in Edge. Stats, the bar, badges, tiles, the callout, the empty state and the rules match. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes on the fixture.
 
 | Region | Size and position (Edge) | Color | Result |
 |---|---|---|---|
@@ -29,10 +29,6 @@ Compared 2026-12-09.
 ### Open question
 
 - **Q-011.** A failed check does not hold the step, as in the mockup's `stepGate`, although the result callout says "Fix the failed check before continuing." Holding it would change an approved screen, so the owner decides. Until then Final Confirmation must refuse to start a migration whose validation failed or is not current (hand-off).
-
-### Approximations
-
-- **The package name's hyphens are narrower.** Inter's `tnum` also gives `-` the figure width, so Edge draws "dev-workstation-2026-12" 195px wide, the app 186px. The app's tabular face (`assets/fonts/InterTabularFigures.ttf`) holds only digits and `, . :`. The fix is in that font and its build script, so it is a separate ROADMAP item (Tabular hyphen).
 
 ### Not Compared
 
