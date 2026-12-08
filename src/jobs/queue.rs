@@ -47,8 +47,11 @@ pub enum QueueError {
     NotNew(JobId),
     /// The job is not waiting in the queue.
     NotQueued(JobId),
-    /// Every slot is taken by a preparing or running job.
+    /// Every slot is taken by a preparing or running job, or a worker still stopping.
     LimitReached(ParallelLimit),
+    /// The job's worker has not stopped yet; running it again, or retrying it, would
+    /// overlap that worker.
+    StillStopping(JobId),
     /// The job is not in the state the operation needs: running needs a prepared
     /// job, resuming a paused one.
     WrongState(JobId, JobState),
@@ -99,6 +102,13 @@ impl fmt::Display for QueueError {
             Self::OtherDestination(id) => {
                 write!(f, "job {} runs only on its own destination", id.as_str())
             }
+            Self::StillStopping(id) => {
+                write!(
+                    f,
+                    "job {} is still stopping; try again when it has stopped",
+                    id.as_str()
+                )
+            }
             Self::DestinationNotReady(id, blockers) => write!(
                 f,
                 "the destination of job {} cannot receive it now: {blockers:?}",
@@ -118,6 +128,10 @@ pub struct JobQueue {
     limit: ParallelLimit,
     /// For a retry job, the failed job it retries.
     retries: Vec<(JobId, JobId)>,
+    /// Jobs whose worker has not stopped. A paused, cancelled or failed job leaves its
+    /// state at once, but its worker may still be finishing a step that cannot be
+    /// interrupted; it keeps its slot until [`Self::release`].
+    held: Vec<JobId>,
 }
 
 impl JobQueue {
@@ -127,6 +141,7 @@ impl JobQueue {
             queued: Vec::new(),
             limit,
             retries: Vec::new(),
+            held: Vec::new(),
         }
     }
 
@@ -165,12 +180,38 @@ impl JobQueue {
         self.limit = limit;
     }
 
-    /// Jobs taking a slot: preparing or running.
+    /// Jobs taking a slot: preparing, running, or with a worker not yet stopped.
     pub fn active(&self) -> usize {
         self.jobs
             .iter()
-            .filter(|j| matches!(j.state(), JobState::Preparing | JobState::Running))
+            .filter(|j| {
+                matches!(j.state(), JobState::Preparing | JobState::Running)
+                    || self.held.contains(j.id())
+            })
             .count()
+    }
+
+    /// A worker started for the job: it keeps the job's slot until [`Self::release`].
+    pub fn hold(&mut self, id: &JobId) -> Result<(), QueueError> {
+        self.find(id)
+            .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
+        if !self.held.contains(id) {
+            self.held.push(id.clone());
+        }
+        Ok(())
+    }
+
+    /// The job's worker has stopped; its slot is free unless the job is still
+    /// preparing or running.
+    pub fn release(&mut self, id: &JobId) {
+        self.held.retain(|h| h != id);
+    }
+
+    fn ensure_stopped(&self, id: &JobId) -> Result<(), QueueError> {
+        if self.held.contains(id) {
+            return Err(QueueError::StillStopping(id.clone()));
+        }
+        Ok(())
     }
 
     /// Move a queued job one place earlier or later. At either end nothing changes.
@@ -262,6 +303,7 @@ impl JobQueue {
         at: SystemTime,
     ) -> Result<(), QueueError> {
         self.require(id, JobState::Paused)?;
+        self.ensure_stopped(id)?;
         self.check_destination(id, destination)?;
         self.ensure_slot()?;
         self.advance(id, JobState::Running, at)
@@ -313,6 +355,7 @@ impl JobQueue {
         if original.state() != JobState::Failed {
             return Err(QueueError::NotRetryable(failed.clone(), original.state()));
         }
+        self.ensure_stopped(failed)?;
         let mut plan = original.plan().clone();
         if plan.source.id != source.id || plan.destination.id != destination.id {
             return Err(QueueError::OtherDevices(failed.clone()));
@@ -569,6 +612,58 @@ mod tests {
         assert_eq!(job.started_at(), Some(UNIX_EPOCH));
         assert_eq!(state(&queue, "a"), JobState::Running);
         assert_eq!(queue.active(), 2);
+    }
+
+    #[test]
+    fn a_worker_keeps_its_slot_until_it_stops() {
+        let mut queue = queue(1, &["a", "b"]);
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
+        queue
+            .run(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("running");
+        queue.hold(&id("a")).expect("held");
+        assert_eq!(queue.active(), 1, "a held running job counts once");
+        queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
+        assert_eq!(queue.active(), 1);
+        assert!(
+            queue
+                .start_next(&devices(), UNIX_EPOCH)
+                .expect("none")
+                .is_empty()
+        );
+        assert_eq!(
+            queue.start(&id("b"), &destination(), UNIX_EPOCH),
+            Err(QueueError::LimitReached(
+                ParallelLimit::new(1).expect("limit")
+            ))
+        );
+        queue.set_limit(ParallelLimit::new(2).expect("limit"));
+        assert_eq!(
+            queue.resume(&id("a"), &destination(), UNIX_EPOCH),
+            Err(QueueError::StillStopping(id("a"))),
+            "a second worker would overlap the first"
+        );
+        queue.set_limit(ParallelLimit::new(1).expect("limit"));
+        queue.release(&id("a"));
+        assert_eq!(queue.active(), 0);
+        assert_eq!(
+            queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
+            [id("b")]
+        );
+    }
+
+    #[test]
+    fn a_failed_job_is_retried_only_once_its_worker_stopped() {
+        let mut queue = queue(2, &["a"]);
+        failed(&mut queue, "a");
+        queue.hold(&id("a")).expect("held");
+        let retry = |queue: &mut JobQueue| {
+            queue.retry(&id("a"), id("a2"), &source(), &destination(), &snapshot())
+        };
+        assert_eq!(retry(&mut queue), Err(QueueError::StillStopping(id("a"))));
+        queue.release(&id("a"));
+        retry(&mut queue).expect("retried");
+        assert_eq!(queue.hold(&id("zz")), Err(QueueError::UnknownJob(id("zz"))));
     }
 
     /// A queued job for another destination, `nas`.
