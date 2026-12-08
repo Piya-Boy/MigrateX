@@ -105,6 +105,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
+### Q-011 — Should a failed package validation hold the Validate step?
+
+- Raised: 2026-12-09
+- Trigger: §4.5 (a change to an approved UI screen) and §4.4 (documents conflict): `Main.dc.html` `stepGate('validate')` lets the step continue once validation is done, failed or not, while `Validation.dc.html`'s result callout says "Validation failed. Fix the failed check before continuing." and `SPEC.md` asks to validate compatibility before restore.
+- Blocks: nothing. The app follows the mockup's gate; a run is reset when the selection, a method or a dependency decision changes, and counts only for the destination it validated, so Continue never rests on checks of something else.
+- Question: Hold the Validate step on a failed check (footer: "Validation failed. Fix the failed check before continuing."), or keep the mockup's gate and refuse only at Final Confirmation?
+- Recommendation: Hold it on the Validate step. The callout already tells the user to fix it first, and Preview, Conflicts and Confirm built on a package that cannot fit or failed its hashes are wasted steps. Final Confirmation should refuse it as well.
+- Answer:
+
 ### Q-010 — String literals in the architecture guard
 
 - Raised: 2026-12-09

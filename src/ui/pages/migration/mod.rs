@@ -12,6 +12,7 @@ mod package;
 mod scanner;
 mod start;
 mod transfer;
+mod validate;
 
 use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -276,6 +277,7 @@ pub fn show(
             transfer::show(ui, page, ws);
             None
         }
+        "validate" => validate::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -416,6 +418,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         // `stepGate` has no Backup case: its settings all have defaults.
         "backup" => None,
         "transfer" => page.transfer.blocker(),
+        "validate" => validate::blocker(page, ws),
         _ => Some(NOT_BUILT),
     }
 }
@@ -572,6 +575,7 @@ mod tests {
     use super::methods::{self, method_note};
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::transfer;
+    use super::validate;
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::{Decision, Method, Workspace};
@@ -975,19 +979,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 9;
-        let (s, _, _) = foot(&ctx, route("validate"), &mut page, vec![]);
+        page.max_step = 10;
+        let (s, _, _) = foot(&ctx, route("preview"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Preview");
+        text(&s, "Continue to Conflicts");
         assert_eq!(
-            click_foot(&ctx, route("validate"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("preview"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("validate"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("transfer")))
+            click_foot(&ctx, route("preview"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("validate")))
         );
-        assert_eq!(page.max_step, 9);
+        assert_eq!(page.max_step, 10);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1652,6 +1656,242 @@ mod tests {
         run_on(&ctx, route("deps"), &mut page, width, vec![], ws);
         let (out, _) = run_on(&ctx, route("deps"), &mut page, width, vec![], ws);
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// The recommended items on their recommended methods (the Validation probe's seed),
+    /// validated for the destination when `done`.
+    fn validate_ws(done: bool) -> SimulatedWorkspace {
+        let mut ws = methods_ws();
+        ws.set_method("pg", None);
+        ws.apply_recommended_methods();
+        if done {
+            ws.start_validation(Some("d3"));
+            ws.advance(8);
+        }
+        ws
+    }
+
+    fn validate_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let mut page = approved();
+        run_on(&ctx, route("validate"), &mut page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("validate"), &mut page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Package Validation, the recommended
+    /// items seeded: four 276 stats, the Checks card with its empty state over eight
+    /// pending rows; once validated, the warn callout and the outcomes.
+    #[test]
+    fn validate_matches_edge_at_1152() {
+        let light = crate::ui::theme::colors::LIGHT;
+        let ws = validate_ws(false);
+        let s = validate_shapes(ws.state(), PAGE);
+        for x in [0.0, 292.0, 584.0, 876.0] {
+            assert_rect(&s, [x, 160.0, 276.0, 86.0]);
+        }
+        for r in [
+            [999.33, 86.0, 152.67, 32.0],
+            [889.0, 197.0, 58.69, 20.0],
+            [889.0, 227.0, 250.0, 6.0],
+            [0.0, 266.0, 1152.0, 718.0],
+            [1060.06, 281.0, 74.94, 20.0],
+            [556.0, 349.0, 40.0, 40.0],
+        ] {
+            assert_rect_within(&s, r, 0.02);
+        }
+        for (i, y) in [494.0, 556.0, 618.0, 680.0, 742.0, 804.0, 866.0, 928.0]
+            .into_iter()
+            .enumerate()
+        {
+            assert_rect(&s, [17.0, y, 28.0, 28.0]);
+            assert_rect(&s, [1072.0, y, 63.0, 20.0]);
+            let title = text(&s, &ws.state().validation.checks[i].title);
+            assert_eq!(title.min, pos2(57.0, y));
+        }
+        // 15/30 in the tabular face: 188 wide here, 9 short of Edge's tabular hyphens
+        // (`validate.md`).
+        let name = text(&s, "dev-workstation-2026-12");
+        assert_near(
+            &[name.min.x, name.min.y, name.width(), name.height()],
+            &[13.0, 191.0, 188.0, 30.0],
+            0.01,
+        );
+        assert_eq!(text(&s, "Not run").min.y, 199.0);
+        text(&s, "Not validated yet");
+        assert!(texts(&s).iter().all(|t| !t.0.starts_with("The package is")));
+        let s = validate_shapes(validate_ws(true).state(), PAGE);
+        for r in [
+            [1018.81, 86.0, 133.19, 32.0],
+            [889.0, 197.0, 141.45, 20.0],
+            [0.0, 266.0, 1152.0, 44.0],
+            [0.0, 330.0, 1152.0, 544.0],
+            [1071.09, 694.0, 63.91, 20.0],
+        ] {
+            assert_rect_within(&s, r, 0.02);
+        }
+        for y in [384.0, 446.0, 508.0, 570.0, 632.0, 756.0, 818.0] {
+            assert_rect_within(&s, [1077.14, y, 57.86, 20.0], 0.02);
+        }
+        // The bar fills in `warn` once done; the tiles take each outcome's tone.
+        let bar = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.min.y == 228.0 && r.rect.height() == 4.0)
+            .expect("bar fill");
+        assert_eq!(bar.fill, Tone::Warn.solid(&light));
+        let tile = |y: f32| {
+            rects(&s)
+                .into_iter()
+                .find(|r| r.rect.min == pos2(17.0, y) && r.rect.width() == 28.0)
+                .expect("tile")
+                .fill
+        };
+        assert_eq!(tile(384.0), Tone::Ok.colors(&light).1);
+        assert_eq!(tile(694.0), Tone::Warn.colors(&light).1);
+        text(&s, "Passed with warnings");
+        text(&s, validate::VALID_WITH_WARNINGS);
+        text(&s, "14 items listed, each with the method you chose.");
+        assert!(
+            texts(&s)
+                .iter()
+                .all(|t| t.0 != "Not validated yet" && t.0 != "Waiting")
+        );
+    }
+
+    /// Edge at 984: the stats wrap three and one, the card follows.
+    #[test]
+    fn validate_matches_edge_at_672() {
+        let s = validate_shapes(validate_ws(false).state(), NARROW);
+        assert_rect(&s, [0.0, 156.0, 152.67, 32.0]);
+        for x in [0.0, 229.33, 458.66] {
+            assert_rect_within(&s, [x, 208.0, 213.33, 74.0], 0.02);
+        }
+        assert_rect_within(&s, [0.0, 298.0, 213.33, 86.0], 0.02);
+        assert_rect(&s, [0.0, 404.0, 672.0, 718.0]);
+        assert_rect(&s, [592.0, 1066.0, 63.0, 20.0]);
+        let s = validate_shapes(validate_ws(true).state(), NARROW);
+        assert_rect(&s, [0.0, 404.0, 672.0, 44.0]);
+        assert_rect(&s, [0.0, 468.0, 672.0, 580.0]);
+        // The compatibility text wraps to two lines: the rows below move down 18.
+        assert_rect_within(&s, [591.09, 832.0, 63.91, 20.0], 0.02);
+        assert_rect_within(&s, [597.14, 912.0, 57.86, 20.0], 0.02);
+    }
+
+    /// Validate package starts the run for the chosen destination; the footer holds
+    /// until it is done, and holds on a failed check; Validate again starts it over.
+    #[test]
+    fn validate_controls() {
+        let ctx = ctx();
+        let mut page = approved();
+        let mut ws = validate_ws(false);
+        assert_eq!(
+            blocked("validate", &page, ws.state()).as_deref(),
+            Some(validate::GATE_IDLE)
+        );
+        let click = |page: &mut MigrationPage, ws: &WorkspaceState, at: Pos2| {
+            press(at)
+                .into_iter()
+                .filter_map(|e| run_on(&ctx, route("validate"), page, PAGE, e, ws).1)
+                .next()
+        };
+        assert_eq!(
+            click(&mut page, ws.state(), pos2(1075.0, 102.0)),
+            Some(Intent::StartValidation(Some("d3".to_owned())))
+        );
+        ws.start_validation(Some("d3"));
+        assert_eq!(
+            blocked("validate", &page, ws.state()).as_deref(),
+            Some(validate::GATE_RUNNING)
+        );
+        ws.advance(3);
+        let s = validate_shapes(ws.state(), PAGE);
+        text(&s, "Checking…");
+        text(&s, "Running");
+        assert_eq!(text(&s, "3").min, pos2(305.0, 191.0), "three passed so far");
+        // The running row's tile stays plain, and so does the bar until the run is done.
+        let light = crate::ui::theme::colors::LIGHT;
+        let neutral = Tone::Neutral.colors(&light).1;
+        let mut tiles: Vec<_> = rects(&s)
+            .into_iter()
+            .filter(|r| r.rect.min.x == 17.0 && r.rect.width() == 28.0 && r.rect.height() == 28.0)
+            .collect();
+        tiles.sort_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
+        let tile = &tiles[3];
+        assert_eq!(tiles[2].fill, Tone::Ok.colors(&light).1, "passed before it");
+        assert_eq!(tile.fill, neutral);
+        let fill = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.min.y == 228.0 && r.rect.height() == 4.0)
+            .expect("bar fill");
+        assert_ne!(fill.fill, Tone::Info.solid(&light));
+        assert_eq!(fill.fill, Tone::Neutral.solid(&light));
+        ws.advance(5);
+        assert_eq!(blocked("validate", &page, ws.state()), None);
+        assert_eq!(
+            click(&mut page, ws.state(), pos2(1085.0, 102.0)),
+            Some(Intent::StartValidation(Some("d3".to_owned())))
+        );
+        page.max_step = 9;
+        let continue_on = |page: &mut MigrationPage, state: &WorkspaceState| {
+            let [a, b, c] = press(pos2(1070.0, 872.0));
+            foot_on(&ctx, route("validate"), page, PAGE + 48.0, a, state);
+            foot_on(&ctx, route("validate"), page, PAGE + 48.0, b, state);
+            foot_on(&ctx, route("validate"), page, PAGE + 48.0, c, state).2
+        };
+        assert_eq!(
+            continue_on(&mut page, ws.state()),
+            Some(Intent::Go(route("preview")))
+        );
+        // A run for another destination does not count: the destination changed since.
+        page.choice.destination = Some("d4".into());
+        assert_eq!(
+            blocked("validate", &page, ws.state()).as_deref(),
+            Some(validate::GATE_IDLE)
+        );
+        assert_eq!(continue_on(&mut page, ws.state()), None);
+        run_on(&ctx, route("validate"), &mut page, PAGE, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("validate"), &mut page, PAGE, vec![], ws.state());
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        text(&s, "Not validated yet");
+        text(&s, "Validate package");
+        page.choice.destination = Some("d3".into());
+        assert_eq!(blocked("validate", &page, ws.state()), None);
+        // Changing a method forgets the run.
+        ws.set_method("python", Some(Method::Copy));
+        assert_eq!(
+            blocked("validate", &page, ws.state()).as_deref(),
+            Some(validate::GATE_IDLE)
+        );
+        // Validated for the source's 194 GB: the free space check fails. As in the
+        // mockup, the step goes on (Q-011); the result says to fix it first.
+        let mut small = validate_ws(false);
+        small.start_validation(Some("d1"));
+        small.advance(8);
+        page.choice.destination = Some("d1".into());
+        assert_eq!(blocked("validate", &page, small.state()), None);
+        run_on(
+            &ctx,
+            route("validate"),
+            &mut page,
+            PAGE,
+            vec![],
+            small.state(),
+        );
+        let (out, _) = run_on(
+            &ctx,
+            route("validate"),
+            &mut page,
+            PAGE,
+            vec![],
+            small.state(),
+        );
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        text(&s, "Failed");
+        text(&s, validate::FAILED);
+        text(
+            &s,
+            "Only 194.0 GB free; about 246.1 GB needed. Free space or remove items.",
+        );
     }
 
     /// Two frames of Package Configuration over the recommended items, with `page`.

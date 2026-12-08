@@ -7,7 +7,9 @@ use super::workspace::{
     ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Conflict, Decision,
     DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
     EventKind, JobStatus, JobSummary, Method, Metric, Metrics, Notice, PackageSummary,
-    PluginUpdate, RunStatus, Scan, ScanCategory, Support, Validation, Workspace, WorkspaceState,
+    PackageValidation, PluginUpdate, RunStatus, Scan, ScanCategory, Support, Validation,
+    ValidationCheck, ValidationOutcome, Workspace, WorkspaceState, format_size,
+    needed_dependencies,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -857,6 +859,12 @@ impl SimulatedWorkspace {
                 checks: vec![],
             },
             elevated: false,
+            validation: PackageValidation {
+                status: RunStatus::Idle,
+                completed: 0,
+                checks: vec![],
+                destination: None,
+            },
             scan: Scan {
                 status: RunStatus::Idle,
                 completed: 0,
@@ -938,7 +946,23 @@ impl SimulatedWorkspace {
         };
         ws.refresh_tasks();
         ws.state.diagnostics.checks = checks_for(ws.state.devices.first());
+        ws.state.validation.checks = validation_checks(&ws.state, None);
         ws
+    }
+
+    /// One validation check a second until all have run (`sims.val`).
+    fn step_validation(&mut self) {
+        let v = &mut self.state.validation;
+        if v.status != RunStatus::Running {
+            return;
+        }
+        let next = v.completed + 1;
+        if next >= v.checks.len() {
+            v.status = RunStatus::Done;
+            v.completed = v.checks.len();
+        } else {
+            v.completed = next;
+        }
     }
 
     /// One check a second; without administrator rights the run pauses on the first
@@ -1011,6 +1035,7 @@ impl SimulatedWorkspace {
         self.state.tick += 1;
         self.step_diagnostics();
         self.step_scan();
+        self.step_validation();
         let running = self
             .state
             .jobs
@@ -1192,6 +1217,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn toggle_item(&mut self, id: &str) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         if let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) {
             item.selected = !item.selected && !item.locked();
             if !item.selected {
@@ -1201,6 +1228,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn set_selected(&mut self, ids: &[String], on: bool) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             if ids.contains(&item.id) {
                 item.selected = on && !item.locked();
@@ -1212,6 +1241,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn select_recommended(&mut self) -> Notice {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             if !item.locked() && !NOT_RECOMMENDED.contains(&item.category.as_str()) {
                 item.selected = true;
@@ -1224,6 +1255,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn clear_selection(&mut self) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             item.selected = false;
             item.method = None;
@@ -1231,24 +1264,32 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn set_dependency(&mut self, id: &str, decision: Decision) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         if let Some(dep) = self.dependencies_mut().find(|d| d.id == id) {
             dep.decision = Some(decision);
         }
     }
 
     fn approve_dependencies(&mut self, ids: &[String]) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for dep in self.dependencies_mut().filter(|d| ids.contains(&d.id)) {
             dep.decision = Some(Decision::Install);
         }
     }
 
     fn reset_dependencies(&mut self) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for dep in &mut self.state.dependencies {
             dep.decision = None;
         }
     }
 
     fn set_method(&mut self, id: &str, method: Option<Method>) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) else {
             return;
         };
@@ -1259,6 +1300,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn apply_recommended_methods(&mut self) -> Notice {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             if item.selected && item.method.is_none() {
                 item.method = item.recommended;
@@ -1269,6 +1312,131 @@ impl Workspace for SimulatedWorkspace {
             kind: EventKind::Info,
         }
     }
+
+    fn start_validation(&mut self, destination: Option<&str>) {
+        let device = destination.and_then(|id| self.state.devices.iter().find(|d| d.id == id));
+        self.state.validation = PackageValidation {
+            status: RunStatus::Running,
+            completed: 0,
+            checks: validation_checks(&self.state, device),
+            destination: destination.map(str::to_owned),
+        };
+    }
+
+    fn reset_validation(&mut self) {
+        let v = &mut self.state.validation;
+        v.status = RunStatus::Idle;
+        v.completed = 0;
+    }
+}
+
+/// The package needs room for its items and their backups: 1.35 times their size
+/// (`selMB * 1.35`).
+const ROOM_FACTOR: f64 = 1.35;
+
+/// The validation checks (`Validation.dc.html` `CH`) for the selection, the dependency
+/// decisions and `destination`'s free space as they are now. The package's own
+/// checks (manifest, hashes, encryption, plugins) pass in the simulation.
+fn validation_checks(
+    state: &WorkspaceState,
+    destination: Option<&DeviceSummary>,
+) -> Vec<ValidationCheck> {
+    use ValidationOutcome::{Failed, Passed, Warning};
+    let selected = state.items.iter().filter(|i| i.selected).count();
+    let active_mb: u64 = state
+        .items
+        .iter()
+        .filter(|i| i.selected && i.method != Some(Method::Skip))
+        .map(|i| i.size_mb)
+        .sum();
+    let need = (active_mb as f64 * ROOM_FACTOR).round() as u64;
+    let free = destination.map_or(0, |d| d.free_gb * 1024);
+    let name = destination.map_or("destination", |d| d.name.as_str());
+    let space = if free >= need {
+        (
+            Passed,
+            format!(
+                "{} free on {name}. Needs about {} including backups.",
+                format_size(free),
+                format_size(need)
+            ),
+        )
+    } else {
+        (
+            Failed,
+            format!(
+                "Only {} free; about {} needed. Free space or remove items.",
+                format_size(free),
+                format_size(need)
+            ),
+        )
+    };
+    let skipped = needed_dependencies(state)
+        .iter()
+        .filter(|(d, _)| d.decision == Some(Decision::Skip))
+        .count();
+    let deps = if skipped > 0 {
+        (
+            Warning,
+            format!(
+                "{skipped} dependency was skipped by you. Dependent items may run with limits."
+            ),
+        )
+    } else {
+        (
+            Passed,
+            "All required dependencies are approved or already present.".to_owned(),
+        )
+    };
+    let check = |title: &str, (outcome, detail): (ValidationOutcome, String)| ValidationCheck {
+        title: title.to_owned(),
+        outcome,
+        detail,
+    };
+    vec![
+        check(
+            "Manifest schema and version",
+            (Passed, "Manifest v3 matches this MigrateX version.".to_owned()),
+        ),
+        check(
+            "Item inventory matches your selection",
+            (
+                Passed,
+                format!("{selected} items listed, each with the method you chose."),
+            ),
+        ),
+        check(
+            "Chunk hashes (SHA-256)",
+            (
+                Passed,
+                "All chunks verified against the manifest. No missing or extra parts.".to_owned(),
+            ),
+        ),
+        check(
+            "Encryption header and key derivation",
+            (
+                Passed,
+                "AES-256-GCM header valid. Argon2id parameters within documented limits."
+                    .to_owned(),
+            ),
+        ),
+        check("Destination free space", space),
+        check(
+            "Destination compatibility",
+            (
+                Warning,
+                "Windows 10 to Windows 11: Docker Desktop needs WSL 2 and the Chrome profile needs re-sign-in. Both are explained in the Preview.".to_owned(),
+            ),
+        ),
+        check("Dependencies follow your decisions", deps),
+        check(
+            "Plugin versions pinned",
+            (
+                Passed,
+                "winget-installer 1.4.2 and postgres-dump 2.1.0 are version-pinned with rollback available.".to_owned(),
+            ),
+        ),
+    ]
 }
 
 /// SplitMix64 (Steele, Lea, Flood 2014): a small, fast generator for the simulated
@@ -1439,6 +1607,100 @@ mod tests {
         ws.set_paused(FOCUS_JOB, true).expect("paused");
         assert_eq!(ws.state().job_counts().running, 1);
         assert_eq!(ws.state().background_tasks.len(), 3);
+    }
+
+    /// `sims.val`: one check a second, eight in all; the checks follow the selection,
+    /// the dependency decisions and the destination's free space when the run starts.
+    #[test]
+    fn validation_runs_one_check_a_second() {
+        use crate::application::services::workspace::{ValidationOutcome, ValidationState};
+        let mut ws = SimulatedWorkspace::new(1);
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
+        assert_eq!(ws.state().validation.checks.len(), 8, "titles before a run");
+        ws.set_selected(&["docker".to_owned(), "vscode".to_owned()], true);
+        ws.apply_recommended_methods();
+        ws.start_validation(Some("d3"));
+        let v = &ws.state().validation;
+        assert_eq!(v.states()[0], ValidationState::Running);
+        assert_eq!(v.states()[1], ValidationState::Pending);
+        assert_eq!(
+            v.checks[1].detail,
+            "2 items listed, each with the method you chose."
+        );
+        assert_eq!(v.checks[6].outcome, ValidationOutcome::Passed);
+        ws.advance(7);
+        let v = &ws.state().validation;
+        assert_eq!((v.status, v.completed), (RunStatus::Running, 7));
+        assert_eq!(v.summary().percent, 88);
+        ws.advance(1);
+        let v = &ws.state().validation;
+        assert_eq!((v.status, v.summary().percent), (RunStatus::Done, 100));
+        assert_eq!((v.summary().passed, v.summary().warnings), (7, 1));
+        // An item set to Skip takes no room.
+        let room = ws.state().validation.checks[4].detail.clone();
+        ws.set_method("vscode", Some(Method::Skip));
+        ws.start_validation(Some("d3"));
+        assert_ne!(ws.state().validation.checks[4].detail, room);
+        ws.set_method("vscode", None);
+        ws.apply_recommended_methods();
+        ws.start_validation(Some("d3"));
+        assert_eq!(ws.state().validation.checks[4].detail, room);
+        // Skipping a needed dependency turns its check into a warning on the next run.
+        ws.set_dependency("wsl2", Decision::Skip);
+        ws.start_validation(Some("d3"));
+        let v = &ws.state().validation;
+        assert_eq!(v.checks[6].outcome, ValidationOutcome::Warning);
+        assert_eq!(
+            v.checks[6].detail,
+            "1 dependency was skipped by you. Dependent items may run with limits."
+        );
+        // No destination: no free space, so the check fails.
+        ws.start_validation(None);
+        let v = &ws.state().validation;
+        assert_eq!(v.checks[4].outcome, ValidationOutcome::Failed);
+        assert!(v.checks[4].detail.starts_with("Only 0 MB free; about "));
+        ws.reset_validation();
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
+        assert_eq!(ws.state().validation.completed, 0);
+    }
+
+    /// What the validation checked changing forgets the run: every selection, method
+    /// and dependency change.
+    #[test]
+    fn validation_resets_when_its_inputs_change() {
+        type Change = (&'static str, fn(&mut SimulatedWorkspace));
+        let changes: [Change; 9] = [
+            ("toggle_item", |ws| ws.toggle_item("git")),
+            ("set_selected", |ws| {
+                ws.set_selected(&["git".to_owned()], true)
+            }),
+            ("select_recommended", |ws| {
+                ws.select_recommended();
+            }),
+            ("clear_selection", |ws| ws.clear_selection()),
+            ("set_method", |ws| ws.set_method("docker", None)),
+            ("apply_recommended_methods", |ws| {
+                ws.apply_recommended_methods();
+            }),
+            ("set_dependency", |ws| {
+                ws.set_dependency("wsl2", Decision::Skip)
+            }),
+            ("approve_dependencies", |ws| {
+                ws.approve_dependencies(&["wsl2".to_owned()]);
+            }),
+            ("reset_dependencies", |ws| ws.reset_dependencies()),
+        ];
+        for (name, change) in changes {
+            let mut ws = SimulatedWorkspace::new(1);
+            ws.set_selected(&["docker".to_owned()], true);
+            ws.apply_recommended_methods();
+            ws.start_validation(Some("d3"));
+            ws.advance(8);
+            assert_eq!(ws.state().validation.status, RunStatus::Done, "{name}");
+            change(&mut ws);
+            assert_eq!(ws.state().validation.status, RunStatus::Idle, "{name}");
+            assert_eq!(ws.state().validation.completed, 0, "{name}");
+        }
     }
 
     /// `sims.diag`: one check a second; without elevation the run pauses on the HKLM

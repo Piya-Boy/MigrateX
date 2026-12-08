@@ -285,6 +285,21 @@ pub fn stat(
     min_height: f32,
     extra: impl FnOnce(&mut Ui),
 ) -> Response {
+    stat_with(ui, label, min_height, |ui| {
+        let p = theme::palette(ui);
+        super::text::text(ui, typography::T_STAT, p.text, value);
+        extra(ui);
+    })
+}
+
+/// A `.stat` whose `body` follows the label, 2 apart: a value other than the 24px
+/// number, or none.
+pub fn stat_with(
+    ui: &mut Ui,
+    label: &str,
+    min_height: f32,
+    body: impl FnOnce(&mut Ui),
+) -> Response {
     let p = theme::palette(ui);
     Frame::new()
         .fill(p.surface)
@@ -297,8 +312,7 @@ pub fn stat(
                 ui.set_min_height((min_height - 2.0 * (12.0 + 1.0)).max(0.0));
                 ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                 super::text::text(ui, typography::T_CAP, p.text3, label);
-                super::text::text(ui, typography::T_STAT, p.text, value);
-                extra(ui);
+                body(ui);
             });
         })
         .response

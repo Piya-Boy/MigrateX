@@ -156,6 +156,7 @@ impl Shell {
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
             Intent::StartDiagnostics(device) => ws.start_diagnostics(&device),
+            Intent::StartValidation(destination) => ws.start_validation(destination.as_deref()),
             Intent::SourceChanged => {
                 ws.reset_diagnostics();
                 ws.reset_scan();
@@ -1555,6 +1556,23 @@ mod tests {
             !shell.pages.migration.choice.agent_approved(),
             "not the agent"
         );
+    }
+
+    /// The shell validates on the workspace for the destination given; a new migration
+    /// forgets the run.
+    #[test]
+    fn validation_runs_on_the_workspace() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::StartValidation(Some("d3".into())), &mut ws);
+        assert_eq!(ws.state().validation.status, RunStatus::Running);
+        let space = &ws.state().validation.checks[4].detail;
+        assert!(space.contains("free on WORKSTATION-NEW"), "{space}");
+        ws.advance(8);
+        assert_eq!(ws.state().validation.status, RunStatus::Done);
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
+        assert_eq!(ws.state().validation.completed, 0);
     }
 
     /// The shell runs the diagnostics on the workspace, toasts the elevation, and a new
