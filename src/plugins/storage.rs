@@ -70,6 +70,7 @@ mod tests {
             PluginRelease {
                 version: "1.0.0".to_owned(),
                 permissions: vec![],
+                dependencies: vec![],
                 origin: PluginOrigin {
                     source: PluginSource::LocalFile,
                     signature_valid: false,

@@ -137,13 +137,31 @@ impl ResourceLimits {
     }
 }
 
-/// What one version of a plugin brings: its version string, the permissions it
-/// declares and where it came from. Each version is reviewed and trusted on its own
-/// (`SECURITY.md` §9.2, §9.4).
+/// A tool a plugin needs on the PC, named with the version it needs, such as
+/// "PostgreSQL client tools 16" or "winget 1.8" (Plugins mockup). Not blank.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ToolDependency(String);
+
+impl ToolDependency {
+    pub fn new(name: impl Into<String>) -> Option<Self> {
+        let name = name.into();
+        (!name.trim().is_empty()).then_some(Self(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What one version of a plugin brings: its version string, the permissions and
+/// tools it declares, and where it came from. Each version is reviewed and trusted on
+/// its own (`SECURITY.md` §9.2, §9.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginRelease {
     pub version: String,
     pub permissions: Vec<PluginPermission>,
+    /// Tracked per version (`SECURITY.md` §9.4: track plugin dependencies).
+    pub dependencies: Vec<ToolDependency>,
     pub origin: PluginOrigin,
 }
 
@@ -169,6 +187,7 @@ pub struct Plugin {
     runtime: PluginRuntime,
     origin: PluginOrigin,
     permissions: Vec<Declared>,
+    dependencies: Vec<ToolDependency>,
     channel: ReleaseChannel,
     limits: ResourceLimits,
     enabled: bool,
@@ -230,6 +249,7 @@ impl Plugin {
             runtime,
             origin: release.origin,
             permissions: ungranted(release.permissions)?,
+            dependencies: distinct(release.dependencies)?,
             channel: settings.channel,
             limits: settings.limits,
             enabled: false,
@@ -314,6 +334,7 @@ impl Plugin {
         let PluginRelease {
             version,
             permissions,
+            dependencies,
             origin,
         } = release;
         if version.trim().is_empty() {
@@ -323,6 +344,7 @@ impl Plugin {
             return Err(PluginError::SameVersion);
         }
         let mut next = ungranted(permissions)?;
+        let dependencies = distinct(dependencies)?;
         for declared in &mut next {
             declared.granted = self
                 .permissions
@@ -334,6 +356,7 @@ impl Plugin {
         self.history.push(previous);
         self.permissions = next;
         self.origin = origin;
+        self.dependencies = dependencies;
         if self.ungranted().next().is_some() {
             self.enabled = false;
         }
@@ -386,6 +409,11 @@ impl Plugin {
         self.enabled
     }
 
+    /// Tools the current version needs.
+    pub fn dependencies(&self) -> &[ToolDependency] {
+        &self.dependencies
+    }
+
     pub fn channel(&self) -> &ReleaseChannel {
         &self.channel
     }
@@ -409,6 +437,16 @@ impl Plugin {
             .find(|d| &d.permission == permission)
             .ok_or_else(|| PluginError::NotDeclared(permission.clone()))
     }
+}
+
+/// The tools as declared, each once.
+fn distinct(tools: Vec<ToolDependency>) -> Result<Vec<ToolDependency>, PluginError> {
+    for (i, tool) in tools.iter().enumerate() {
+        if tools[..i].contains(tool) {
+            return Err(PluginError::DuplicateDependency(tool.clone()));
+        }
+    }
+    Ok(tools)
 }
 
 fn ungranted(permissions: Vec<PluginPermission>) -> Result<Vec<Declared>, PluginError> {
@@ -473,6 +511,7 @@ mod tests {
         PluginRelease {
             version: version.to_owned(),
             permissions,
+            dependencies: Vec::new(),
             origin,
         }
     }
@@ -489,6 +528,45 @@ mod tests {
             source: PluginSource::OfficialMarketplace,
             signature_valid: true,
         }
+    }
+
+    fn tool(name: &str) -> ToolDependency {
+        ToolDependency::new(name).expect("named")
+    }
+
+    #[test]
+    fn each_version_declares_its_own_tools() {
+        let mut p = plugin();
+        assert!(p.dependencies().is_empty());
+        let mut next = release("2.2.0", vec![], community());
+        next.dependencies = vec![tool("PostgreSQL client tools 16"), tool("winget 1.8")];
+        p.update(next).expect("updated");
+        assert_eq!(
+            p.dependencies(),
+            [tool("PostgreSQL client tools 16"), tool("winget 1.8")]
+        );
+        p.roll_back(release("2.1.0", vec![], community()))
+            .expect("rolled back");
+        assert!(p.dependencies().is_empty(), "2.1.0 declares none");
+        assert_eq!(tool("winget 1.8").as_str(), "winget 1.8");
+        assert_eq!(ToolDependency::new("  "), None);
+    }
+
+    #[test]
+    fn a_tool_declared_twice_is_refused() {
+        let mut twice = release("2.2.0", vec![], community());
+        twice.dependencies = vec![tool("winget 1.8"), tool("winget 1.8")];
+        let mut p = plugin();
+        assert_eq!(
+            p.update(twice.clone()),
+            Err(PluginError::DuplicateDependency(tool("winget 1.8")))
+        );
+        assert_eq!(p.version(), "2.1.0");
+        twice.version = "1.0".to_owned();
+        assert_eq!(
+            Plugin::new("other", "x", PluginRuntime::WebAssembly, twice, settings()).map(|_| ()),
+            Err(PluginError::DuplicateDependency(tool("winget 1.8")))
+        );
     }
 
     #[test]
