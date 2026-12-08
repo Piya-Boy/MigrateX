@@ -52,6 +52,66 @@ pub struct PluginPermission {
     pub risk: PermissionRisk,
 }
 
+/// The release channel a plugin is installed from and updated through (`SPEC.md` §16).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ReleaseChannel {
+    Stable,
+    Beta,
+    Nightly,
+    Custom(ChannelName),
+}
+
+/// The name of a custom channel: not blank.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ChannelName(String);
+
+impl ChannelName {
+    pub fn new(name: impl Into<String>) -> Option<Self> {
+        let name = name.into();
+        (!name.trim().is_empty()).then_some(Self(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// CPU and memory limits configured for a plugin, on the Plugins mockup's sliders:
+/// CPU 5 to 100 % in steps of 5, memory 64 to 2048 MB in steps of 64. Enforcing them
+/// belongs to the runtime host and differs by runtime and OS (`ARCHITECTURE.md` §13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ResourceLimits {
+    cpu_percent: u32,
+    memory_mb: u32,
+}
+
+impl ResourceLimits {
+    /// `None` outside the sliders' ranges or between their steps.
+    pub fn new(cpu_percent: u32, memory_mb: u32) -> Option<Self> {
+        let cpu = (5..=100).contains(&cpu_percent) && cpu_percent.is_multiple_of(5);
+        let memory = (64..=2048).contains(&memory_mb) && memory_mb.is_multiple_of(64);
+        (cpu && memory).then_some(Self {
+            cpu_percent,
+            memory_mb,
+        })
+    }
+
+    pub fn cpu_percent(self) -> u32 {
+        self.cpu_percent
+    }
+
+    pub fn memory_mb(self) -> u32 {
+        self.memory_mb
+    }
+}
+
+/// What the user chose when installing a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSettings {
+    pub channel: ReleaseChannel,
+    pub limits: ResourceLimits,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Declared {
     permission: PluginPermission,
@@ -67,6 +127,8 @@ pub struct Plugin {
     runtime: PluginRuntime,
     trust: PluginTrust,
     permissions: Vec<Declared>,
+    channel: ReleaseChannel,
+    limits: ResourceLimits,
     enabled: bool,
     pinned: bool,
     /// Versions installed before, in the order they were replaced, without the
@@ -109,6 +171,7 @@ impl Plugin {
         runtime: PluginRuntime,
         trust: PluginTrust,
         permissions: Vec<PluginPermission>,
+        settings: PluginSettings,
     ) -> Result<Self, PluginError> {
         let id = id.into();
         if id.trim().is_empty() {
@@ -128,6 +191,8 @@ impl Plugin {
             runtime,
             trust,
             permissions: ungranted(permissions)?,
+            channel: settings.channel,
+            limits: settings.limits,
             enabled: false,
             pinned: false,
             history: Vec::new(),
@@ -282,6 +347,20 @@ impl Plugin {
         self.enabled
     }
 
+    pub fn channel(&self) -> &ReleaseChannel {
+        &self.channel
+    }
+
+    pub fn limits(&self) -> ResourceLimits {
+        self.limits
+    }
+
+    /// New limits apply from the plugin's next run, as a revoked permission does
+    /// (Plugins mockup). They stay across updates and rollbacks.
+    pub fn set_limits(&mut self, limits: ResourceLimits) {
+        self.limits = limits;
+    }
+
     fn declared_mut(
         &mut self,
         permission: &PluginPermission,
@@ -344,8 +423,43 @@ mod tests {
             PluginRuntime::ExternalProcess,
             PluginTrust::Unverified,
             vec![start_tool(), connect()],
+            settings(),
         )
         .expect("valid plugin")
+    }
+
+    fn settings() -> PluginSettings {
+        PluginSettings {
+            channel: ReleaseChannel::Stable,
+            limits: ResourceLimits::new(25, 512).expect("in range"),
+        }
+    }
+
+    #[test]
+    fn channel_and_limits_are_kept() {
+        let mut p = plugin();
+        assert_eq!(p.channel(), &ReleaseChannel::Stable);
+        assert_eq!(p.limits(), ResourceLimits::new(25, 512).expect("in range"));
+        let wider = ResourceLimits::new(100, 2048).expect("the maximum");
+        p.set_limits(wider);
+        p.update("2.2.0", vec![]).expect("updated");
+        assert_eq!(p.limits(), wider);
+        assert_eq!(p.channel(), &ReleaseChannel::Stable);
+        p.roll_back("2.1.0", vec![]).expect("rolled back");
+        assert_eq!(p.limits(), wider);
+        assert_eq!(p.channel(), &ReleaseChannel::Stable);
+        assert_eq!(ChannelName::new(" "), None);
+        let team = ChannelName::new("team-qa").expect("named");
+        assert_eq!(team.as_str(), "team-qa");
+    }
+
+    #[test]
+    fn limits_follow_the_sliders() {
+        let limits = ResourceLimits::new(5, 64).expect("the minimum");
+        assert_eq!((limits.cpu_percent(), limits.memory_mb()), (5, 64));
+        for (cpu, memory) in [(0, 64), (105, 64), (7, 64), (5, 0), (5, 2112), (5, 100)] {
+            assert_eq!(ResourceLimits::new(cpu, memory), None, "{cpu}, {memory}");
+        }
     }
 
     #[test]
@@ -452,6 +566,7 @@ mod tests {
                 PluginRuntime::WebAssembly,
                 PluginTrust::Verified,
                 perms,
+                settings(),
             )
             .map(|_| ())
         };
@@ -478,6 +593,7 @@ mod tests {
                 PluginRuntime::ExternalProcess,
                 PluginTrust::Unverified,
                 vec![],
+                settings(),
             )
             .map(|_| ())
         };
