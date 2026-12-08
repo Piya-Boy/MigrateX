@@ -208,7 +208,7 @@ The mockups' shared stylesheet `design/mockups/shared.css` is the source of trut
 | `text2` | `slate-600` | `slate-300` | Secondary text |
 | `text3` | `slate-500` | `slate-400` | Captions, placeholders, table headers |
 | `primary-h` | `slate-600` | `#7C8CA5` | Primary button hover |
-| `on-primary` | `#FFFFFF` | `#FFFFFF` | Text on primary fills |
+| `on-primary` | `#FFFFFF` | `#FFFFFF` | Declared for text on primary fills; the cascade overrides it (see below, Q-007) |
 | `ok` / `ok-bg` | `#15803D` / `#DCFCE7` | `#4ADE80` / success at 18% | Success badge, callout, icon |
 | `warn` / `warn-bg` | `#B45309` / `#FEF3C7` | `#FBBF24` / warning at 20% | Warning badge, callout, icon |
 | `err` / `err-bg` | `#B91C1C` / `#FEE2E2` | `#F87171` / error at 20% | Error badge, callout, icon |
@@ -218,7 +218,9 @@ The mockups' shared stylesheet `design/mockups/shared.css` is the source of trut
 | `pop` | `0 12px 32px` slate-900 at 18% | `0 12px 32px` black at 55% | Menus, dialogs, drawers, toasts |
 | `scrim` | slate-950 at 45% | black at 60% | Dialog and drawer backdrop |
 
-Fixed colors in class rules: danger button hover `#B91C1C`, white text on danger buttons, counts, and done steps, and the white switch knob.
+Fixed colors in class rules: danger button hover `#B91C1C`, white text on counts and done steps, and the white switch knob.
+
+Computed styles in the rendered mockups are the reference when they differ from a class rule (`design/fidelity/components.md`). `:is(.mx,.page) button{color:inherit;font-size:13px}` outranks single-class rules, so every button label renders 13px in the inherited color, including primary and danger buttons, whose declared white does not apply. Whether to keep that is open question Q-007.
 
 Component sizes from the class rules include: button 32px high (small 28px), icon button 32px, input and select 32px, badge 20px, chip 26px, segmented button 26px, tab 36px, nav item 36px, pill 28px, card radius 10px, button and input radius 7px, badge radius 6px, modal radius 12px, menu and toast radius 10px, modal width 480px (large 640px), drawer width 460px.
 

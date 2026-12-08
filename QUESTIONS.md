@@ -62,6 +62,26 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: (c). The dialog keeps the notices with the single exe even when it is copied alone. The file serves the installer and anyone reading without running the app. Crate notices would be gathered from each crate's license files at build time, without a new dependency, or with a tool you approve.
 - Answer:
 
+### Q-007 — Button label color on primary and danger fills: follow the render or the declared white?
+
+- Raised: 2026-12-08
+- Trigger: §4.4 (documents conflict, approved decision unclear)
+- Blocks: nothing. Provisional default applied: the rendered mockup (labels in `text`). Changing it is one line in `ui::components::button::Kind::colors`.
+- Context: `shared.css` declares white labels on `.btn-p` (`--on-primary`) and `.btn-d` (`#fff`). The rule `:is(.mx,.page) button{color:inherit}` is more specific, so the rendered mockups show the inherited `text` color instead: slate-900 in Light, slate-100 in Dark (`design/fidelity/components.md`). The owner asked for a 100% match with the mockups. `DESIGN.md` §4.1 and §9 ask for readable contrast; no document gives a numeric floor.
+- WCAG contrast of the label (13px, weight 500), rendered vs declared:
+
+  | Fill | Light, rendered | Dark, rendered | Declared white |
+  |---|---|---|---|
+  | Primary `#64748B` | 3.75 | 4.34 | 4.76 |
+  | Primary hover (Light `#475569`, Dark `#7C8CA5`) | 2.36 | 3.12 | 7.58 (Light), 3.41 (Dark) |
+  | Danger `#DC2626` | 3.70 | 4.41 | 4.83 |
+  | Danger hover `#B91C1C` | 2.76 | 5.91 | 6.47 |
+
+  WCAG 2.2 AA asks 4.5:1 for text this size.
+- Question: Keep the rendered labels (exact match), or use the declared white on primary and danger fills (readable contrast, differs from the mockup render)?
+- Recommendation: the declared white. It is what the stylesheet intends, it passes 4.5:1 everywhere except the Dark primary hover (3.41:1, a stylesheet value), and the rendered Light hover (2.36:1) is hard to read.
+- Answer:
+
 ## Resolved
 
 ### Q-002 — Use the recovered mockup stylesheet for values DESIGN.md does not define?

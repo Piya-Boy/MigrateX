@@ -9,7 +9,7 @@ Compared: a probe page with the same markup on `shared.css` against the app, Lig
 | Class | Size | Color | States | Result |
 |---|---|---|---|---|
 | `.btn` | Match (widths within 0.05px of the browser) | Match | hover, `[disabled]`, `:focus-visible` | Match |
-| `.btn-p`, `.btn-d`, `.btn-g` | Match | Match | hover | Match |
+| `.btn-p`, `.btn-d`, `.btn-g` | Match | Match; label color pending Q-007 | hover | Match |
 | `.btn-s`, `.btn-i` | Match | Match | | Match |
 | `.icon-btn` | Match | Match | hover, focus | Match |
 | `.lnk` | Match (156.59×16 in Edge, 156.56×16 in the app) | Match | hover | Match |
