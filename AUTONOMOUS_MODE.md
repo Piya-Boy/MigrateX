@@ -161,3 +161,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 14 Reporting: restore results review fix | In Progress | table test over every restore result mapping; refused-restore reason hand-off; mutation count in 59f5e79 corrected (8, not 9).
 2026-12-08 | 14 Reporting: CSV items export; Q-005 raised (PDF needs a crate) | In Progress | merge of feature/report-csv
 2026-12-08 | 14 Reporting: CSV review fix | In Progress | Q-005 crate bullets limited to crates.io descriptions; SPEC.md 7 citation; BOM hand-off. PushNotification sent for Q-005.
+2026-12-08 | 14 Reporting: HTML report export | In Progress | merge of feature/report-html

@@ -5,3 +5,9 @@
     expect(dead_code, reason = "used by the Reports page export (item 16)")
 )]
 pub mod csv;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the Reports page export (item 16)")
+)]
+pub mod html;
+mod labels;
