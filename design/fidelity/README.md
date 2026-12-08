@@ -9,7 +9,7 @@ The `.dc.html` mockups need the design canvas runtime (`support.js`). It is not 
 1. Serve the mockups: `python -I scripts/fidelity/serve_mockups.py <dc-runtime.js> 8765 <probe-dir>`. It binds to 127.0.0.1 and maps the stylesheet blob to `design/mockups/shared.css`.
 2. Screenshot a board at its `canvas.json` size with Edge headless:
    `msedge --headless=new --disable-gpu --hide-scrollbars --window-size=1440,900 --virtual-time-budget=8000 --screenshot=<out.png> http://127.0.0.1:8765/Main.dc.html`
-3. Measure exact sizes and computed styles with a probe page in `<probe-dir>` that links the stylesheet blob, and `--dump-dom`. Computed styles are the ground truth: the stylesheet's cascade sometimes overrides a class rule (see `components.md`).
+3. Measure exact sizes and computed styles with a probe page in `<probe-dir>` that links the stylesheet blob, and `--dump-dom`. Computed styles are the ground truth: the stylesheet's cascade sometimes overrides a class rule (see `components.md`). A probe page must also link the Google Fonts stylesheet the mockups' `<helmet>` links; without it the browser measures a fallback font.
 4. Screenshot the app: `powershell -File scripts/fidelity/capture.ps1 -Exe target/debug/migratex.exe -Out <app.png>`. It prints the window DPI; match the browser with `--force-device-scale-factor` when it is not 96.
 5. Compare regions with `scripts/fidelity/crop.ps1` (nearest-neighbor zoom).
 

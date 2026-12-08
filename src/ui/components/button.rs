@@ -305,6 +305,9 @@ mod tests {
             measure(|ui| Button::new("Small").small().show(ui)),
             55.89
         ));
+        let lnk = measure(|ui| link(ui, "dev-workstation-2026-11", 13.0, LIGHT.text, true));
+        assert_eq!(size(&lnk)[1], 16.0, "line-height:normal of 13px Inter");
+        assert!(close(lnk, 156.59));
     }
 
     #[test]
