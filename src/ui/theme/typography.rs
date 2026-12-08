@@ -157,10 +157,6 @@ impl<'a> Run<'a> {
         Self { text, bold: false }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by pages as they are ported (item 1)")
-    )]
     pub const fn bold(text: &'a str) -> Self {
         Self { text, bold: true }
     }

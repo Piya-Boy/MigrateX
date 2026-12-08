@@ -84,6 +84,19 @@ pub enum Span {
 }
 
 impl Span {
+    /// The size picker's order: `S`, `M`, `L`, `XL`.
+    pub const ALL: [Span; 4] = [Span::Small, Span::Medium, Span::Large, Span::Full];
+
+    /// The picker's label and its `title`.
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Span::Small => ("S", "Small"),
+            Span::Medium => ("M", "Medium"),
+            Span::Large => ("L", "Large"),
+            Span::Full => ("XL", "Full width"),
+        }
+    }
+
     /// Columns out of 12 when the grid is `width` wide (`.dash` container queries).
     pub fn columns(self, width: f32) -> usize {
         if width <= 620.0 {
@@ -189,6 +202,36 @@ impl Layout {
         }
     }
 
+    /// `dashSpan`.
+    pub fn set_span(&mut self, id: WidgetId, span: Span) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.id == id) {
+            slot.span = span;
+        }
+    }
+
+    /// `dashShift`: swaps the widget with its neighbor in the whole list (hidden and
+    /// removed widgets included), `-1` earlier or `1` later; nothing past either end.
+    pub fn shift(&mut self, id: WidgetId, dir: isize) {
+        let Some(i) = self.slots.iter().position(|s| s.id == id) else {
+            return;
+        };
+        if let Some(j) = i.checked_add_signed(dir).filter(|&j| j < self.slots.len()) {
+            self.slots.swap(i, j);
+        }
+    }
+
+    /// `dashMove`: takes `from` out and puts it at `to`'s index (a drop on a widget).
+    pub fn move_to(&mut self, from: WidgetId, to: WidgetId) {
+        let i = self.slots.iter().position(|s| s.id == from);
+        let j = self.slots.iter().position(|s| s.id == to);
+        if let (Some(i), Some(j)) = (i, j)
+            && i != j
+        {
+            let slot = self.slots.remove(i);
+            self.slots.insert(j, slot);
+        }
+    }
+
     /// `overview:m:shown;devices:m:shown;…`, in order.
     pub fn encode(&self) -> String {
         self.slots
@@ -209,9 +252,7 @@ impl Layout {
             }
             Some(Slot {
                 id: *WidgetId::ALL.iter().find(|w| w.key() == id)?,
-                span: *[Span::Small, Span::Medium, Span::Large, Span::Full]
-                    .iter()
-                    .find(|s| s.key() == span)?,
+                span: *Span::ALL.iter().find(|s| s.key() == span)?,
                 visibility: *[Visibility::Shown, Visibility::Hidden, Visibility::Removed]
                     .iter()
                     .find(|v| v.key() == visibility)?,
@@ -229,6 +270,41 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn order(layout: &Layout) -> Vec<WidgetId> {
+        layout.slots.iter().map(|s| s.id).collect()
+    }
+
+    /// `dashShift` swaps neighbors and stops at the ends; `dashMove` splices.
+    #[test]
+    fn shifting_and_moving_reorder_the_list() {
+        use WidgetId::*;
+        let mut l = Layout::default();
+        l.shift(Overview, -1);
+        assert_eq!(l, Layout::default());
+        l.shift(Overview, 1);
+        assert_eq!(order(&l)[..3], [Devices, Overview, Packages]);
+        l.shift(Attention, 1);
+        assert_eq!(order(&l)[7], Attention);
+        // Moving later puts it where the target was; the target moves up.
+        let mut l = Layout::default();
+        l.move_to(Overview, Quick);
+        assert_eq!(order(&l)[..4], [Devices, Packages, Quick, Overview]);
+        // Moving earlier puts it before the target.
+        let mut l = Layout::default();
+        l.move_to(System, Devices);
+        assert_eq!(order(&l)[..3], [Overview, System, Devices]);
+        l.move_to(System, System);
+        assert_eq!(order(&l)[..3], [Overview, System, Devices]);
+    }
+
+    #[test]
+    fn a_new_span_survives_encoding() {
+        let mut l = Layout::default();
+        l.set_span(WidgetId::Quick, Span::Full);
+        assert!(l.encode().contains("quick:x:shown"));
+        assert_eq!(Layout::decode(&l.encode()), Some(l));
+    }
 
     #[test]
     fn spans_follow_the_container_queries() {

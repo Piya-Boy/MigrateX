@@ -16,6 +16,10 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 | System Status | Match: values at 920/968/1036/1084, RAM wraps; sparklines 394×36 at 741; rule at 1116; agent row at 1129; note's "just now" at 1078.67, two lines | Match | Match |
 | Active Job | Match: id row at 1314, title at 1346, bar at 1376, buttons at 1398 | Match | Match |
 | Needs Attention | Match: rows 61 apart from 1314, `.ico` at 1324; buttons at the row end | Match | Match |
+| Customize: callout | Match (`--replace "edit: false" "edit: true"`): `.callout.info` at 74, 80 tall; with Quick Actions hidden, `Hidden:` at 41,119; chip at 91.06 (162.97×26); Reset layout at 260.03 (117.2×28). With every widget hidden the chips wrap to a second line and the callout is 112 tall. At 672: 98 tall, Reset at 41,197 | Match | Match |
+| Customize: card headers | Match: rows at 174/575/977, cards 385/386/406 (headers 32); grip 17, icon 41, title 65; `.seg` at 282.28,189 (132.72×32, labels 0.06px narrower); buttons at 423/457/491/525, y 192; Live badge before the `.seg`. Small cards: the title shrinks to its longest word and wraps (header 40), the tools run past the card's edge (Quick Actions: `.seg` at 911.17, Hide at 1119.89). At 672: cards at 258/847/1249/1799, 573/386/534/471 tall | Match | Match |
+| Customize: header buttons | Match: Add widget at 804 (two widgets are removed by default); Done (primary, check icon) at 928.88, 78.70 wide | Match | Match |
+| Customize: empty state | Match: `.card` at 206 (1152×216), icon 40 at 556,247, title at 295, primary Reset layout at 524.89,349 (102.2×32) | Match | Match |
 
 ### Findings
 
@@ -27,15 +31,22 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 - Narrow pages (672, the app's minimum window): device rows grow with their wrapped name and caption instead of a fixed 53; the "5 online · 1 offline" count keeps its longest word's width (min-content), wraps to four lines, and runs 20px past the card's edge, as in the browser; the `.g2` agent rows stack 10 apart. `.content` clips at its padding box, so the overflowing count stays visible (shell test at 960).
 - Tiles, device rows, and Quick Actions carry their button text as an accessible name ("Running: 1", "WORKSTATION-OLD, Online", "View Notifications, 4 unread").
 - Completion toasts last 5 ticks and action toasts 4 (`ttl`); both count down before new ones arrive.
+- Customize mode: `Show {{h.title}}` is two flex items 4px apart, like the legend; the chip was 0.57px narrow as one string. `Inline` labels split at `BINDING` to draw them so.
+- A card header is a flex row 8 apart in which only the title shrinks (to its longest word, `min-width:auto`) and wraps; the `.sp` takes what is left and the badge and tools keep their width, running past the card's edge in Small cards. The header row grows to the wrapped title (40). The overflowing tools must not widen the card's body, so the header is laid out in a child UI.
+- egui gives a trailing space that does not fit a row of its own, so "Migration Overview" wrapped at "Migration"'s width became three lines. The title wraps one space wider, which matches the browser's hanging trailing space, but at most its natural width less 2px: egui keeps a row up to a pixel past its wrap width, and a title shrunk by less than a space must still break (Edge at a 1010 page: "Migration Overview" gives up 2px, two lines, cards 393).
+- egui sizes a `horizontal` row by `interact_size` (here 28 or more): the `.seg` came out 35 tall and pushed edit headers 3px down. The `.seg` row is now its buttons' 26.
+- Reset layout says "Dashboard layout reset to default." in an info toast (`dashReset`); `Intent::Inform` replaces the placeholder intent.
 
 ### Approximations
 
 - `table-layout:auto` column starts in Packages & Storage are within 0.2px.
 - egui wraps only past `width + 0.5`, and its glyphs run about 0.2px narrower than Edge's, so a flex item shrunk by under a pixel would keep its line. A shrunk caption item wraps 1px inside its width (never below its longest word), which reproduces Edge's breaks at 1152 and 672; a word ending within that pixel would break one word early.
 - The data moves once per second of app time; after the window sleeps, the missed seconds run at once.
+- The drop outline is a 2px dashed line with 6px dashes and gaps (3× the width, as for 1px borders) along the card's rounded corners; Edge's dash pattern for `outline:2px dashed` was not measured.
+- The drag uses egui's pointer drag, not HTML drag and drop: no drag image follows the pointer, the target outline follows on the next frame, and over a gap between widgets no widget is outlined (Edge keeps the last one until the next `dragover`). Releasing over a gap moves nothing in both.
 
 ### Not Compared
 
-- Customize mode (sizes, order, drag, hide, remove, reset, the hidden-widget chips, the empty state): the next slice. Its button shows a "not built yet" tip and, when used, a toast saying so.
+- Customize mode while dragging (dimmed card, outline) and the tooltips on the grip, `.seg` buttons, and tools: checked by unit tests against the CSS values, not by screenshot. Customize mode itself was compared by screenshot, Light and Dark, at 1152 (`diff.ps1`: text antialiasing only).
 - Hover and focus states of tiles and rows (`.rowbtn`) were checked in code against `shared.css`, not by screenshot.
 - Device, package, job, and recovery targets open their pages without the item selected until those pages land (marked PLACEHOLDER in the code).

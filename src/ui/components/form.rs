@@ -509,11 +509,22 @@ pub fn range(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32) -> Res
 pub struct Item<'a> {
     pub label: &'a str,
     pub icon: Option<Icon>,
+    /// The button's `title`: a tip below it, and its accessible name.
+    pub title: Option<&'a str>,
 }
 
 impl<'a> Item<'a> {
     pub const fn new(label: &'a str) -> Self {
-        Self { label, icon: None }
+        Self {
+            label,
+            icon: None,
+            title: None,
+        }
+    }
+
+    pub const fn title(mut self, title: &'a str) -> Self {
+        self.title = Some(title);
+        self
     }
 
     pub const fn icon(mut self, icon: Icon) -> Self {
@@ -521,6 +532,9 @@ impl<'a> Item<'a> {
         self
     }
 }
+
+/// `.seg button{height:26px}`.
+const SEG_BUTTON_HEIGHT: f32 = 26.0;
 
 /// `.seg`: a `surface2` group (2px padding and gap, a `border` border, radius 8) of
 /// 26px buttons in 12px 500 `text2`; the selected one is `surface` (`border2` in Dark)
@@ -537,12 +551,14 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            // The row is as tall as its buttons, not `interact_size`.
+            ui.spacing_mut().interact_size.y = SEG_BUTTON_HEIGHT;
             ui.horizontal(|ui| {
                 for (i, item) in items.iter().enumerate() {
                     let on = i == *selected;
                     let shadow = ui.painter().add(Shape::Noop);
                     let r = super::Inline {
-                        height: 26.0,
+                        height: SEG_BUTTON_HEIGHT,
                         pad_x: 10.0,
                         min_width: 0.0,
                         radius: 6,
@@ -576,6 +592,10 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
                         };
                         ui.painter()
                             .set(shadow, s.as_shape(r.rect, CornerRadius::same(6)));
+                    }
+                    if let Some(title) = item.title {
+                        overlay::tip(ui, &r, title, overlay::TipSide::Below);
+                        super::button_name(&r, title);
                     }
                     if r.clicked() {
                         picked = Some(i);

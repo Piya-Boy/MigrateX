@@ -1,6 +1,7 @@
 //! The Dashboard (`design/mockups/Dashboard.dc.html`, `DESIGN.md` §6): the page header
 //! and the `.dash` grid of widgets, fed by the workspace (simulated, and labeled so).
 
+mod customize;
 pub mod layout;
 mod widgets;
 
@@ -8,10 +9,12 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use eframe::egui::{
-    Align, Layout as EguiLayout, Rect, RectAlign, Sense, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, CursorIcon, Id, Layout as EguiLayout, Rect, RectAlign, Sense, Ui, UiBuilder, Vec2, pos2,
+    vec2,
 };
 
-use self::layout::{Layout, Visibility, WidgetId};
+use self::customize::Change;
+use self::layout::{Layout, Slot, Visibility, WidgetId};
 use super::Intent;
 use crate::application::services::workspace::WorkspaceState;
 use crate::ui::components::badge::{self, Tone};
@@ -32,27 +35,64 @@ const HEADER_GAP: f32 = SPACE_4;
 /// Header button icons, `size="14"`; the Add widget menu, `width:240px`.
 const HEADER_ICON: f32 = 14.0;
 const ADD_MENU_WIDTH: f32 = 240.0;
-/// The card header's 16px icon on the title's 20px line.
+/// The card header's 16px icon on the title's 20px line; in Customize mode the 32px
+/// `.seg` sets the line.
 const WIDGET_ICON: f32 = 16.0;
 const WIDGET_HEADER_HEIGHT: f32 = 20.0;
+pub(super) const EDIT_HEADER_HEIGHT: f32 = 32.0;
+/// How far past its wrap width egui keeps text on one row.
+const EGUI_WRAP_SLACK: f32 = 1.0;
+/// `.card-h{gap:8px}`.
+const HEADER_ITEM_GAP: f32 = SPACE_2;
 /// `section.card` border, inside its rect.
 const CARD_BORDER: f32 = 1.0;
-const CUSTOMIZE_NOT_BUILT: &str = "Customize mode is not built yet";
 const SUBTITLE: &str = "Overview of migrations, devices, packages and this PC. Data shown is simulated and refreshes every second.";
 
 /// The Dashboard's view state.
 #[derive(Default)]
 pub struct DashboardPage {
     pub layout: Layout,
+    /// Customize mode.
+    edit: bool,
+    /// The widget being dragged, and the one under the pointer while it is.
+    drag: Option<WidgetId>,
+    over: Option<WidgetId>,
 }
 
 /// Draws the Dashboard; returns what the user asked for.
 pub fn show(ui: &mut Ui, page: &mut DashboardPage, ws: &WorkspaceState) -> Option<Intent> {
     let mut intent = None;
+    let mut change = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     header(ui, page, &mut intent);
-    grid(ui, &page.layout, ws, &mut intent);
+    if page.edit {
+        customize::callout(ui, &page.layout, &mut change);
+    }
+    if page.layout.shown().next().is_none() {
+        customize::empty(ui, &mut change);
+    }
+    grid(ui, page, ws, &mut intent, &mut change);
+    drop_dragged(ui, page, &mut change);
+    if let Some(inform) = change.and_then(|c| c.apply(&mut page.layout)) {
+        intent = Some(inform);
+    }
     intent
+}
+
+/// Ends a drag on release: a drop on another widget moves the dragged one there
+/// (`dashMove`); anywhere else it stays.
+fn drop_dragged(ui: &Ui, page: &mut DashboardPage, change: &mut Option<Change>) {
+    let Some(from) = page.drag else {
+        return;
+    };
+    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    if ui.input(|i| !i.pointer.any_down()) {
+        if let Some(to) = page.over.filter(|to| *to != from) {
+            *change = Some(Change::Move(from, to));
+        }
+        page.drag = None;
+        page.over = None;
+    }
 }
 
 /// `.ph`: the title and subtitle, then the actions at the end of the row; when both do
@@ -124,13 +164,18 @@ fn actions(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
             }
         });
     }
-    // PLACEHOLDER: Customize mode (sizes, order, hide, remove, reset) is the next slice.
-    let customize = Button::new("Customize")
-        .icon(Icon::Sliders, HEADER_ICON)
-        .show(ui);
-    overlay::tip(ui, &customize, CUSTOMIZE_NOT_BUILT, overlay::TipSide::Below);
-    if customize.clicked() {
-        *intent = Some(Intent::NotBuilt(CUSTOMIZE_NOT_BUILT));
+    let (label, icon) = if page.edit {
+        ("Done", Icon::Check)
+    } else {
+        ("Customize", Icon::Sliders)
+    };
+    let mut toggle = Button::new(label).icon(icon, HEADER_ICON);
+    if page.edit {
+        toggle = toggle.primary();
+    }
+    if toggle.show(ui).clicked() {
+        page.edit = !page.edit;
+        page.drag = None;
     }
     if Button::new("New Migration")
         .icon(Icon::Plus, HEADER_ICON)
@@ -144,7 +189,8 @@ fn actions(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
 
 /// The width `add` takes in a row, from a hidden pass.
 fn measure_width(ui: &mut Ui, salt: impl Hash + Debug, add: impl FnOnce(&mut Ui)) -> f32 {
-    let rect = Rect::from_min_size(ui.cursor().min, vec2(f32::INFINITY, 0.0));
+    // Only the width counts; a right-to-left cursor has no finite left edge.
+    let rect = Rect::from_min_size(ui.max_rect().min, vec2(f32::INFINITY, 0.0));
     let mut m = ui.new_child(
         UiBuilder::new()
             .id_salt(salt)
@@ -197,12 +243,18 @@ pub(super) fn stretch_row(
 
 /// `.dash`: widgets in order, each `span` columns wide, starting a new row when it does
 /// not fit in the current one (no dense packing).
-fn grid(ui: &mut Ui, layout: &Layout, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+fn grid(
+    ui: &mut Ui,
+    page: &mut DashboardPage,
+    ws: &WorkspaceState,
+    intent: &mut Option<Intent>,
+    change: &mut Option<Change>,
+) {
     let width = ui.available_width();
     let column = (width - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
-    let mut rows: Vec<Vec<(WidgetId, f32, f32)>> = Vec::new();
+    let mut rows: Vec<Vec<(Slot, f32, f32)>> = Vec::new();
     let mut used = COLUMNS;
-    for slot in layout.shown() {
+    for slot in page.layout.shown() {
         let span = slot.span.columns(width);
         if used + span > COLUMNS {
             rows.push(Vec::new());
@@ -211,51 +263,188 @@ fn grid(ui: &mut Ui, layout: &Layout, ws: &WorkspaceState, intent: &mut Option<I
         let x = used as f32 * (column + GAP);
         let w = span as f32 * column + (span - 1) as f32 * GAP;
         if let Some(row) = rows.last_mut() {
-            row.push((slot.id, x, w));
+            row.push((*slot, x, w));
         }
         used += span;
     }
+    let mut over = None;
     ui.spacing_mut().item_spacing = vec2(0.0, GAP);
     for row in &rows {
         let cells: Vec<(f32, f32)> = row.iter().map(|&(_, x, w)| (x, w)).collect();
-        stretch_row(ui, ("dash", row[0].0 as u8), &cells, |i, ui, height| {
-            let id = row[i].0;
+        stretch_row(ui, ("dash", row[0].0.id as u8), &cells, |i, ui, height| {
+            let slot = row[i].0;
             let mut asked = None;
-            widget(ui, id, height, ws, &mut asked);
+            let mut changed = None;
+            if height.is_some() && page.edit {
+                drag_target(ui, page, slot.id, &mut over);
+            }
+            widget(ui, slot, height, ws, page.edit, &mut asked, &mut changed);
+            if height.is_some() && page.edit && page.drag.is_some() && page.over == Some(slot.id) {
+                customize::drop_outline(ui, ui.max_rect());
+            }
             // Only the visible pass acts.
-            if height.is_some() && asked.is_some() {
-                *intent = asked;
+            if height.is_some() {
+                *intent = asked.or(intent.take());
+                *change = changed.or(change.take());
             }
         });
     }
+    if page.drag.is_some() {
+        page.over = over;
+    }
 }
 
-/// `section.card.widget`: the header (icon, title, Live badge) and the body, stretched
-/// to `height` (the border box) when given.
+/// In Customize mode a whole widget is draggable (`draggable="true"`): the card's rect
+/// takes drags not claimed by a control in it. Notes the widget under a drag, and dims
+/// the one being dragged.
+fn drag_target(ui: &mut Ui, page: &mut DashboardPage, id: WidgetId, over: &mut Option<WidgetId>) {
+    let rect = ui.max_rect();
+    let response = ui.interact(rect, Id::unique(("dash-drag", id as u8)), Sense::drag());
+    if response.drag_started() {
+        page.drag = Some(id);
+    }
+    if let Some(from) = page.drag {
+        if from == id {
+            ui.set_opacity(customize::DRAG_OPACITY);
+        } else if ui.rect_contains_pointer(rect) {
+            *over = Some(id);
+        }
+    }
+}
+
+/// `section.card.widget`: the header (icon, title, Live badge, and in Customize mode
+/// the grip and the edit tools) and the body, stretched to `height` (the border box)
+/// when given.
 fn widget(
     ui: &mut Ui,
-    id: WidgetId,
+    slot: Slot,
     height: Option<f32>,
     ws: &WorkspaceState,
+    edit: bool,
     intent: &mut Option<Intent>,
+    change: &mut Option<Change>,
 ) {
     let p = theme::palette(ui);
+    let id = slot.id;
     surface::card(ui, |ui| {
         if let Some(h) = height {
             ui.set_min_height(h - 2.0 * CARD_BORDER);
         }
-        surface::card_header(ui, WIDGET_HEADER_HEIGHT, |ui| {
+        let header = HeaderLayout::new(ui, slot, edit);
+        // Tools that run past the card's edge must not widen the card's body: lay the
+        // header out in a child and take only the card's width from it.
+        let origin = ui.cursor().min;
+        let width = ui.available_width();
+        let mut row = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(origin, vec2(width, f32::INFINITY)))
+                .layout(EguiLayout::top_down(Align::Min)),
+        );
+        surface::card_header(&mut row, header.height, |ui| {
+            if edit {
+                customize::grip(ui, WIDGET_ICON);
+            }
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(WIDGET_ICON), Sense::hover());
             icons::paint(ui.painter(), rect, id.icon(), p.text3);
-            surface::card_title(ui, id.title());
-            if id.live() {
-                ui.with_layout(EguiLayout::right_to_left(Align::Center), |ui| {
-                    badge::badge(ui, Tone::Info, Some(Lead::Dot(colors::INFO)), "Live");
-                });
+            let title = typography::T_CARD.galley(ui, id.title(), p.text, header.wrap);
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(header.title, title.size().y), Sense::hover());
+            ui.painter().galley(rect.min, title, p.text);
+            if header.trailing > 0.0 {
+                // `.sp`: what the title leaves; then the Live badge and the edit tools,
+                // past the card's edge when they do not fit.
+                // `add_space` takes no item gap of its own: add the one after the `.sp`.
+                ui.add_space(header.spacer + HEADER_ITEM_GAP);
+                header_end(ui, slot, edit, change);
             }
         });
+        let used = vec2(width, row.min_rect().height());
+        ui.allocate_rect(Rect::from_min_size(origin, used), Sense::hover());
         surface::card_body(ui, false, |ui| widgets::body(ui, id, ws, intent));
     });
+}
+
+/// The card header's end: the Live badge, then the edit tools.
+fn header_end(ui: &mut Ui, slot: Slot, edit: bool, change: &mut Option<Change>) {
+    if slot.id.live() {
+        badge::badge(ui, Tone::Info, Some(Lead::Dot(colors::INFO)), "Live");
+    }
+    if edit {
+        customize::tools(ui, slot, change);
+    }
+}
+
+/// A card header row as flex items 8 apart: the grip and the icon keep their size, the
+/// `.sp` takes what is left, and only the title shrinks, down to its longest word,
+/// wrapping (`.card-h`). The row is as tall as the wrapped title when that is taller.
+struct HeaderLayout {
+    height: f32,
+    /// The title's width, and its wrap width when it shrinks.
+    title: f32,
+    wrap: Option<f32>,
+    /// The `.sp`'s width, and the badge and tools' together (0 without either).
+    spacer: f32,
+    trailing: f32,
+}
+
+impl HeaderLayout {
+    fn new(ui: &mut Ui, slot: Slot, edit: bool) -> Self {
+        let p = theme::palette(ui);
+        let gap = HEADER_ITEM_GAP;
+        let row = ui.available_width() - 2.0 * f32::from(surface::CARD_PADDING);
+        let trailing = if slot.id.live() || edit {
+            measure_width(ui, ("card-h", slot.id as u8), |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                header_end(ui, slot, edit, &mut None);
+            })
+        } else {
+            0.0
+        };
+        let grip = if edit { WIDGET_ICON + gap } else { 0.0 };
+        // The `.sp` and the end group each come one gap after what precedes them.
+        let end = if trailing > 0.0 {
+            2.0 * gap + trailing
+        } else {
+            0.0
+        };
+        let room = row - grip - WIDGET_ICON - gap - end;
+        let measure = |text: &str| typography::T_CARD.galley(ui, text, p.text, None).size();
+        let natural = measure(slot.id.title());
+        let longest_word = slot
+            .id
+            .title()
+            .split_whitespace()
+            .map(|w| measure(w).x)
+            .fold(0.0, f32::max);
+        let title = room.clamp(longest_word, natural.x.max(longest_word));
+        // A line's trailing space hangs past the browser's line end, but egui wraps a
+        // space that does not fit onto a row of its own: give it room for one. A title
+        // shrunk by less than a space must still break, and egui keeps a row up to a
+        // pixel past its wrap width: stay a pixel inside that, never below the longest
+        // word.
+        let space = measure("x x").x - measure("xx").x;
+        let wrap = (title < natural.x).then(|| {
+            (title + space)
+                .min(natural.x - EGUI_WRAP_SLACK - widgets::SHRUNK_WRAP_INSET)
+                .max(longest_word)
+        });
+        let lines = typography::T_CARD
+            .galley(ui, slot.id.title(), p.text, wrap)
+            .size()
+            .y;
+        let base = if edit {
+            EDIT_HEADER_HEIGHT
+        } else {
+            WIDGET_HEADER_HEIGHT
+        };
+        Self {
+            height: base.max(lines),
+            title,
+            wrap,
+            spacer: (room - title).max(0.0),
+            trailing,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -271,6 +460,7 @@ mod tests {
     use crate::application::services::workspace::Workspace;
     use crate::ui::components::DOT;
     use crate::ui::navigation::{Page, Route};
+    use crate::ui::pages::dashboard::layout::Span;
     use crate::ui::theme::colors::LIGHT;
 
     /// The probe's `.page` (`dash_probe.py` at a 1176px viewport): 1152 wide.
@@ -711,6 +901,355 @@ mod tests {
         assert_near(&[button.rect.left()], &[448.14], 0.05);
     }
 
+    fn editing() -> DashboardPage {
+        let mut page = DashboardPage {
+            edit: true,
+            ..Default::default()
+        };
+        page.layout
+            .set_visibility(WidgetId::Quick, Visibility::Hidden);
+        page
+    }
+
+    /// Customize mode with Quick Actions hidden, against Edge's board with
+    /// `edit: true` (`board_probe.py … 1176 --replace "edit: false" "edit: true"`).
+    #[test]
+    fn customize_mode_matches_the_probe() {
+        let ctx = ctx();
+        let shapes = settle(&ctx, &mut editing(), PAGE);
+        let all = rects(&shapes);
+        let rect_at = |left: f32, top: f32| {
+            all.iter()
+                .find(|r| (r.rect.left() - left).abs() < 0.2 && (r.rect.top() - top).abs() < 0.05)
+                .map(|r| [r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()])
+                .unwrap_or_else(|| panic!("nothing at {left},{top}"))
+        };
+        // `.callout.info` under the header, 20 apart from it and the grid.
+        assert_near(&rect_at(0.0, 74.0), &[0.0, 74.0, 1152.0, 80.0], 0.01);
+        let at = |label: &str| {
+            let r = text(&shapes, label);
+            [r.left(), r.top()]
+        };
+        assert_near(&at("Hidden:"), &[41.0, 119.0], 0.01);
+        // `Show {{h.title}}`: two items 4 apart; the chip 26 high, Reset 6 after it.
+        assert_near(&rect_at(91.06, 114.0), &[91.06, 114.0, 162.97, 26.0], 0.05);
+        assert_near(&rect_at(260.03, 113.0), &[260.03, 113.0, 117.2, 28.0], 0.05);
+        // The grid moves down; card headers are 32 high, so cards grow by 12.
+        let expected = [
+            [0.0, 174.0, 568.0, 385.0],
+            [584.0, 174.0, 568.0, 385.0],
+            [0.0, 575.0, 762.66, 386.0],
+            [0.0, 977.0, 568.0, 406.0],
+            [584.0, 977.0, 568.0, 406.0],
+        ];
+        for (g, e) in cards(&shapes).iter().zip(expected) {
+            assert_near(g, &e, 0.01);
+        }
+        // Grip, icon, title; the `.seg` with M on; ↑ ↓ hide remove, 8 apart.
+        assert_near(&at("Migration Overview"), &[65.0, 195.0], 0.01);
+        // The S, M, L, XL glyphs run 0.06px narrower in egui.
+        assert_near(&rect_at(282.28, 189.0), &[282.28, 189.0, 132.72, 32.0], 0.1);
+        assert_near(&rect_at(315.05, 192.0), &[315.05, 192.0, 30.95, 26.0], 0.1);
+        for x in [423.0, 457.0, 491.0, 525.0] {
+            assert_near(&rect_at(x, 192.0), &[x, 192.0, 26.0, 26.0], 0.01);
+        }
+        // A live widget keeps its badge before the `.seg` (0.06 narrower, as above).
+        assert_near(&rect_at(222.75, 998.0), &[222.75, 998.0, 51.53, 20.0], 0.1);
+        // Done (primary) where Customize was, after Add widget.
+        assert_near(&at("Done"), &[961.88, 8.0], 0.05);
+    }
+
+    /// A Small card in Customize mode: the title shrinks to "Actions" and wraps, the
+    /// header grows to 40, and the tools run past the card's edge (Edge, default layout).
+    #[test]
+    fn a_narrow_header_wraps_its_title_like_the_probe() {
+        let ctx = ctx();
+        let mut page = DashboardPage {
+            edit: true,
+            ..Default::default()
+        };
+        let shapes = settle(&ctx, &mut page, PAGE);
+        let title = text(&shapes, "Quick Actions");
+        assert_near(
+            &[title.left(), title.top(), title.height()],
+            &[843.66, 590.0, 40.0],
+            0.05,
+        );
+        let boxes: Vec<[f32; 4]> = rects(&shapes)
+            .iter()
+            .map(|r| [r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()])
+            .collect();
+        // The body keeps the card's width: New Migration ends 17 inside it.
+        let label = texts(&shapes)
+            .into_iter()
+            .find(|t| t.0 == "New Migration" && t.1.top() > 600.0)
+            .expect("Quick Actions' New Migration")
+            .1;
+        let button = rects(&shapes)
+            .into_iter()
+            .filter(|r| r.rect.contains(label.center()) && r.rect.height() >= 28.0)
+            .map(|r| r.rect)
+            .min_by(|a, b| a.width().total_cmp(&b.width()))
+            .expect("New Migration button");
+        assert!((button.right() - 1135.0).abs() < 0.01, "{button:?}");
+        // Hide at 1119.89; Remove follows at 1153.89, past the 1152px test screen.
+        for e in [[911.17, 594.0, 132.72, 32.0], [1119.89, 597.0, 26.0, 26.0]] {
+            assert!(
+                boxes
+                    .iter()
+                    .any(|b| b.iter().zip(e).all(|(a, e)| (a - e).abs() <= 0.1)),
+                "no box at {e:?}"
+            );
+        }
+    }
+
+    /// Customize mode on the 672 page: titles wrap beside the tools, so headers grow
+    /// to 40 and the cards by 20 (Edge, `board_probe.py … 696`, default layout).
+    #[test]
+    fn customize_mode_matches_the_probe_on_the_minimum_page() {
+        let ctx = ctx();
+        let mut page = DashboardPage {
+            edit: true,
+            ..Default::default()
+        };
+        let shapes = settle(&ctx, &mut page, 672.0);
+        let expected = [
+            [0.0, 258.0, 328.0, 573.0],
+            [344.0, 258.0, 328.0, 573.0],
+            [0.0, 847.0, 672.0, 386.0],
+            [0.0, 1249.0, 328.0, 534.0],
+            [344.0, 1249.0, 328.0, 534.0],
+            [0.0, 1799.0, 328.0, 471.0],
+        ];
+        let got = cards(&shapes);
+        assert_eq!(got.len(), expected.len(), "{got:?}");
+        for (g, e) in got.iter().zip(expected) {
+            assert_near(g, &e, 0.01);
+        }
+        let boxes: Vec<[f32; 4]> = rects(&shapes)
+            .iter()
+            .map(|r| [r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()])
+            .collect();
+        for e in [
+            [0.0, 140.0, 672.0, 98.0],
+            [41.0, 197.0, 117.2, 28.0],
+            [145.5, 277.0, 132.72, 32.0],
+            [386.28, 862.0, 132.72, 32.0],
+            [132.52, 1268.0, 132.72, 32.0],
+        ] {
+            assert!(
+                boxes
+                    .iter()
+                    .any(|b| b.iter().zip(e).all(|(a, e)| (a - e).abs() <= 0.1)),
+                "no box at {e:?}"
+            );
+        }
+    }
+
+    /// A title shrunk by less than a space still wraps: at a 1010 page "Migration
+    /// Overview" gives up 2px and breaks, the header grows to 40 and the row to 393
+    /// (Edge, `board_probe.py … 1034`).
+    #[test]
+    fn a_title_shrunk_by_a_little_still_wraps() {
+        let ctx = ctx();
+        let mut page = DashboardPage {
+            edit: true,
+            ..Default::default()
+        };
+        let shapes = settle(&ctx, &mut page, 1010.0);
+        for label in ["Migration Overview", "Connected Devices"] {
+            assert_near(&[text(&shapes, label).height()], &[40.0], 0.01);
+        }
+        assert_near(&cards(&shapes)[0], &[0.0, 222.0, 497.0, 393.0], 0.01);
+    }
+
+    /// Press at `from`, move to `to` in steps, release; what the page asked for.
+    fn drag(ctx: &Context, page: &mut DashboardPage, from: Pos2, to: Pos2) -> Option<Intent> {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, page, PAGE, vec![Event::PointerMoved(from)]);
+        frame(ctx, page, PAGE, vec![button(from, true)]);
+        for k in 1..=4 {
+            let at = from + (to - from) * (k as f32 / 4.0);
+            frame(ctx, page, PAGE, vec![Event::PointerMoved(at)]);
+        }
+        frame(ctx, page, PAGE, vec![]);
+        frame(ctx, page, PAGE, vec![button(to, false)]).1
+    }
+
+    fn order(page: &DashboardPage) -> Vec<WidgetId> {
+        page.layout.shown().map(|s| s.id).collect()
+    }
+
+    fn span_of(page: &DashboardPage, id: WidgetId) -> Span {
+        page.layout
+            .shown()
+            .find(|s| s.id == id)
+            .expect("shown")
+            .span
+    }
+
+    /// Each header tool changes its widget; the chip shows a hidden one again; Reset
+    /// layout restores the default and says so; Done leaves Customize mode.
+    #[test]
+    fn customize_tools_change_the_layout() {
+        let ctx = ctx();
+        let header = 205.0;
+        let fresh = || {
+            let mut page = editing();
+            settle(&ctx, &mut page, PAGE);
+            page
+        };
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(361.0, header));
+        assert_eq!(span_of(&page, WidgetId::Overview), Span::Large);
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(470.0, header));
+        assert_eq!(order(&page)[..2], [WidgetId::Devices, WidgetId::Overview]);
+        // Devices' ↑ (1007): earlier, before Overview.
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(1020.0, header));
+        assert_eq!(order(&page)[..2], [WidgetId::Devices, WidgetId::Overview]);
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(504.0, header));
+        assert_eq!(
+            page.layout.with(Visibility::Hidden).collect::<Vec<_>>(),
+            [WidgetId::Overview, WidgetId::Quick]
+        );
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(538.0, header));
+        assert!(
+            page.layout
+                .with(Visibility::Removed)
+                .any(|id| id == WidgetId::Overview)
+        );
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(170.0, 127.0));
+        assert!(order(&page).contains(&WidgetId::Quick));
+        let mut page = fresh();
+        assert_eq!(
+            click(&ctx, &mut page, pos2(318.0, 127.0)),
+            Some(Intent::Inform("Dashboard layout reset to default."))
+        );
+        assert_eq!(page.layout, Layout::default());
+        let mut page = fresh();
+        click(&ctx, &mut page, pos2(965.0, 16.0));
+        assert!(!page.edit);
+    }
+
+    /// Customize starts from the header; a widget dragged onto another takes its place
+    /// (`dashMove`); dropped on no widget, it stays.
+    #[test]
+    fn dragging_a_widget_moves_it() {
+        let ctx = ctx();
+        let mut page = DashboardPage::default();
+        settle(&ctx, &mut page, PAGE);
+        // Not in Customize mode: a drag does nothing.
+        drag(&ctx, &mut page, pos2(300.0, 300.0), pos2(800.0, 300.0));
+        assert_eq!(order(&page)[0], WidgetId::Overview);
+        click(&ctx, &mut page, pos2(950.0, 16.0));
+        assert!(page.edit);
+        settle(&ctx, &mut page, PAGE);
+        drag(&ctx, &mut page, pos2(300.0, 400.0), pos2(800.0, 400.0));
+        assert_eq!(order(&page)[..2], [WidgetId::Devices, WidgetId::Overview]);
+        assert_eq!(page.drag, None);
+        // Released in the gap between rows: no move.
+        settle(&ctx, &mut page, PAGE);
+        drag(&ctx, &mut page, pos2(300.0, 400.0), pos2(300.0, 567.0));
+        assert_eq!(order(&page)[..2], [WidgetId::Devices, WidgetId::Overview]);
+    }
+
+    /// While dragging, the dragged card is dimmed and the target gets a dashed outline.
+    #[test]
+    fn a_drag_dims_its_widget_and_outlines_the_target() {
+        let ctx = ctx();
+        let mut page = editing();
+        settle(&ctx, &mut page, PAGE);
+        page.drag = Some(WidgetId::Overview);
+        page.over = Some(WidgetId::Devices);
+        // One frame: with no button down, the drag ends after it.
+        let shapes = frame(&ctx, &mut page, PAGE, vec![]).0;
+        assert_eq!(page.drag, None);
+        let primary = LIGHT.primary;
+        let dashes = |s: &Shape| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == primary && stroke.width == 2.0);
+        let outline: Vec<Pos2> = shapes
+            .iter()
+            .filter(|s| dashes(s))
+            .flat_map(|s| match s {
+                Shape::LineSegment { points, .. } => points.to_vec(),
+                _ => vec![],
+            })
+            .collect();
+        assert!(!outline.is_empty(), "no outline");
+        // Dashes as long as the 2px line is wide, times three: 6 on, 6 off.
+        let longest = outline
+            .chunks(2)
+            .map(|d| d[0].distance(d[1]))
+            .fold(0.0, f32::max);
+        assert!((longest - 6.0).abs() < 0.01, "{longest}");
+        let left = outline.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        // `outline-offset:2px` and 2px wide: centered 3 outside the card.
+        assert!((left - (584.0 - 3.0)).abs() < 0.01, "{left}");
+        let card = rects(&shapes)
+            .into_iter()
+            .find(|r| r.rect.left() == 0.0 && r.rect.top() == 174.0 && r.rect.height() > 250.0)
+            .expect("dragged card");
+        assert_eq!(
+            card.fill.a(),
+            (255.0 * customize::DRAG_OPACITY).round() as u8
+        );
+    }
+
+    /// With every widget hidden, `.empty` offers Reset layout.
+    #[test]
+    fn an_empty_dashboard_offers_a_reset() {
+        let ctx = ctx();
+        let mut page = editing();
+        for id in WidgetId::ALL {
+            page.layout.set_visibility(id, Visibility::Hidden);
+        }
+        let shapes = settle(&ctx, &mut page, PAGE);
+        // Edge with every widget hidden: the chips wrap to a second line (26 + 6 + 28),
+        // and `.card > .empty` follows 20 below.
+        let boxes: Vec<[f32; 4]> = rects(&shapes)
+            .iter()
+            .map(|r| [r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()])
+            .collect();
+        for e in [
+            [0.0, 74.0, 1152.0, 112.0],
+            [91.06, 113.0, 198.03, 26.0],
+            [41.0, 146.0, 165.98, 26.0],
+            [544.33, 145.0, 117.2, 28.0],
+            [0.0, 206.0, 1152.0, 216.0],
+            [556.0, 247.0, 40.0, 40.0],
+            [524.89, 349.0, 102.2, 32.0],
+        ] {
+            assert!(
+                boxes
+                    .iter()
+                    .any(|b| b.iter().zip(e).all(|(a, e)| (a - e).abs() <= 0.1)),
+                "no box at {e:?}"
+            );
+        }
+        let title = text(&shapes, "No widgets on the dashboard");
+        assert!((title.top() - 295.0).abs() < 0.01, "{title:?}");
+        let reset = texts(&shapes)
+            .into_iter()
+            .filter(|t| t.0 == "Reset layout")
+            .map(|t| t.1)
+            .next_back()
+            .expect("empty state's reset");
+        assert_eq!(
+            click(&ctx, &mut page, reset.center()),
+            Some(Intent::Inform("Dashboard layout reset to default."))
+        );
+        assert_eq!(page.layout, Layout::default());
+    }
+
     /// When the title and the actions do not fit side by side, the actions wrap below.
     #[test]
     fn the_header_actions_wrap_on_a_narrow_page() {
@@ -729,11 +1268,6 @@ mod tests {
         assert_eq!(
             click(&ctx, &mut page, pos2(1080.0, 16.0)),
             Some(Intent::NewMigration)
-        );
-        // Customize is a marked placeholder: it says so.
-        assert_eq!(
-            click(&ctx, &mut page, pos2(950.0, 16.0)),
-            Some(Intent::NotBuilt(CUSTOMIZE_NOT_BUILT))
         );
         // Quick Actions: Settings, the last button.
         assert_eq!(
@@ -788,6 +1322,43 @@ mod tests {
             "DEV-LAPTOP-2022, Offline",
             "Settings",
             "View Notifications, 4 unread",
+        ] {
+            assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
+        }
+    }
+
+    /// Customize mode's icon buttons and size picks are named by their `title`.
+    #[test]
+    fn customize_tools_have_accessible_names() {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let mut page = editing();
+        frame(&ctx, &mut page, PAGE, vec![]);
+        let ws = SimulatedWorkspace::new(1);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 1600.0));
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                show(ui, &mut page, ws.state());
+            },
+        );
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        for name in [
+            "Move earlier",
+            "Move later",
+            "Hide widget",
+            "Remove widget",
+            "Small",
+            "Full width",
+            "Show Quick Actions",
         ] {
             assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
         }
