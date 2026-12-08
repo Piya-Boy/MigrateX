@@ -669,6 +669,7 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
                         trail: None,
                         sense: Sense::click(),
                         square: false,
+                        text_up: false,
                     }
                     .show(
                         ui,
@@ -1427,6 +1428,28 @@ mod tests {
             focused,
             "an enabled input takes focus from a click on its box"
         );
+    }
+
+    /// A segment's 12px label on `line-height:normal` (a `<button>`): half a pixel
+    /// below its 26px button's grid, which egui rounds down the screen as Edge does
+    /// (`design/fidelity/components.md`).
+    #[test]
+    fn a_segment_label_stays_half_a_pixel_down() {
+        let ctx = ctx(ThemePreference::Light);
+        let mut s = 0;
+        let mut top = 0.0;
+        let shapes = frame(&ctx, vec![], &mut |ui| {
+            top = seg(ui, &mut s, &[Item::new("Skip")]).rect.top();
+        });
+        let label = shapes
+            .into_iter()
+            .find_map(|s| match s {
+                Shape::Text(t) => Some(t.pos.y),
+                _ => None,
+            })
+            .expect("label");
+        // The seg's 1px border and 2px padding, then (26 - 15) / 2.
+        assert_eq!(label - top, 3.0 + 5.5);
     }
 
     #[test]

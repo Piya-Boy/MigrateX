@@ -1794,7 +1794,7 @@ mod tests {
         assert_rect(&s, [0.0, 794.0, 672.0, 312.0]);
         let found = texts(&s)
             .into_iter()
-            .any(|t| t.0 == "Detected" && t.1.min.y == 193.5 && (t.1.min.x - 596.91).abs() < 0.05);
+            .any(|t| t.0 == "Detected" && t.1.min.y == 193.0 && (t.1.min.x - 596.91).abs() < 0.05);
         assert!(found);
         let note = starting(&s, "The package is already encrypted.");
         assert_near(&[note.min.y, note.height()], &[1040.0, 36.0], 0.01);

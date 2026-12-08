@@ -121,6 +121,11 @@ pub struct Inline<'a> {
     pub sense: Sense,
     /// Square box with no padding: `.btn-i`.
     pub square: bool,
+    /// A label half a pixel off the grid goes to the pixel above, not below:
+    /// `.badge`, whose 12px text sits on the page's 20px line in Edge. `<button>`
+    /// labels (`line-height:normal`) and `.count` land on the pixel below there,
+    /// as egui rounds.
+    pub text_up: bool,
 }
 
 /// What an [`Inline`] box shows before its label.
@@ -237,13 +242,22 @@ impl Inline<'_> {
             if let Some(lead) = self.lead {
                 x += mark(x, lead);
             }
+            let ppp = ui.pixels_per_point();
+            let text_y = |h: f32| {
+                let y = rect.center().y - h / 2.0;
+                if self.text_up {
+                    (y * ppp).floor() / ppp
+                } else {
+                    y
+                }
+            };
             for g in galleys {
-                let pos = pos2(x, rect.center().y - g.size().y / 2.0);
+                let pos = pos2(x, text_y(g.size().y));
                 x += g.size().x + self.gap;
                 painter.galley(pos, g, fade(c.content));
             }
             if let Some((g, color)) = note {
-                let pos = pos2(x + NOTE_MARGIN, rect.center().y - g.size().y / 2.0);
+                let pos = pos2(x + NOTE_MARGIN, text_y(g.size().y));
                 x += NOTE_MARGIN + g.size().x + self.gap;
                 painter.galley(pos, g, fade(color));
             }

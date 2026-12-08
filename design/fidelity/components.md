@@ -13,7 +13,7 @@ Compared: a probe page with the same markup on `shared.css` against the app, Lig
 | `.btn-s`, `.btn-i` | Match | Match | | Match |
 | `.icon-btn` | Match | Match | hover, focus | Match |
 | `.lnk` | Match (156.59×16 in Edge, 156.56×16 in the app) | Match | hover | Match |
-| `.badge` and `b-ok`, `b-warn`, `b-err`, `b-info` | Box: Match. Text: 12px glyphs 1px lower than Edge's (found in `transfer.md`; ROADMAP: Badge text vertical position) | Match | | Match |
+| `.badge` and `b-ok`, `b-warn`, `b-err`, `b-info` | Match. The 12px label, half a pixel off the grid in its 20px box, goes to the pixel above (`Inline::text_up`), as Edge draws a span on the page's 20px line; glyph rows match on Transfer (178 to 186), Package (440 to 451), and Dependencies (356 to 367); on the Dashboard a table cell's "Valid" and a device row's "LAN" start 5px under the fill's top, as in Edge | Match | | Match |
 | `.badge.b-sim` | Match | Match | | Match |
 | `.dot`, `.count` | Match | Match | | Match |
 | `.chip`, `.chip.on` | Match | Match | | Match |
@@ -163,3 +163,5 @@ Compared: the Devices page's "Add device manually" modal (`.modal-h` with an `.i
 ### Not Yet Ported
 
 Insets (no mockup uses `.inset`) and the drop zone (`.dz`, with the Packages page). Each lands with its own section here.
+
+- **Half-pixel labels (2026-12-09).** A 12px `.badge` label is centered 2.5px into its 20px box. Edge draws it on the pixel above (a span on the page's `line-height:20px`); egui rounds it to the pixel below, so `Inline` floors it for badges only (`text_up`). A `.seg` button's 12px label (5.5px into 26, `line-height:normal`) and an 11px `.count` (2.5px into 18) land on the pixel below in Edge too, so they keep egui's rounding: compared row by row on the Dependencies screenshots. Tests: `labels_sit_where_edge_draws_them` (badge.rs) and `a_segment_label_stays_half_a_pixel_down` (form.rs).
