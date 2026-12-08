@@ -7,6 +7,7 @@ mod deps;
 mod diagnostics;
 mod items;
 mod methods;
+mod package;
 mod scanner;
 mod start;
 
@@ -52,6 +53,8 @@ pub struct MigrationPage {
     pub max_step: usize,
     /// Item Selection's filters, sort, and open drawer.
     pub items: items::ItemsView,
+    /// Package Configuration's settings (`w.pkg`), passphrase included.
+    pub package: package::PackageForm,
     /// Whether `choice` has its first picks (`freshW`): the first source and the first
     /// destination in the workspace.
     seeded: bool,
@@ -73,6 +76,9 @@ impl MigrationPage {
         // unmounts when the wizard leaves it).
         if route.sub != "items" {
             self.items = items::ItemsView::default();
+        }
+        if route.sub != "package" {
+            self.package.show = false;
         }
         self.seed(ws);
     }
@@ -259,6 +265,7 @@ pub fn show(
         "items" => items::show(ui, page, ws),
         "methods" => methods::show(ui, ws),
         "deps" => deps::show(ui, page, ws),
+        "package" => package::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -395,6 +402,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         "items" => {
             (!ws.items.iter().any(|i| i.selected)).then_some("Select at least one item to migrate.")
         }
+        "package" => page.package.blocker(),
         _ => Some(NOT_BUILT),
     }
 }
@@ -893,19 +901,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 6;
-        let (s, _, _) = foot(&ctx, route("package"), &mut page, vec![]);
+        page.max_step = 7;
+        let (s, _, _) = foot(&ctx, route("backup"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Backup");
+        text(&s, "Continue to Transfer");
         assert_eq!(
-            click_foot(&ctx, route("package"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("backup"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("package"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("deps")))
+            click_foot(&ctx, route("backup"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("package")))
         );
-        assert_eq!(page.max_step, 6);
+        assert_eq!(page.max_step, 7);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1570,6 +1578,336 @@ mod tests {
         run_on(&ctx, route("deps"), &mut page, width, vec![], ws);
         let (out, _) = run_on(&ctx, route("deps"), &mut page, width, vec![], ws);
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Two frames of Package Configuration over the recommended items, with `page`.
+    fn package_shapes(page: &mut MigrationPage, width: f32) -> Vec<Shape> {
+        let mut ws = methods_ws();
+        // As the probe: every item on its recommended method, PostgreSQL dumped.
+        ws.set_method("pg", Some(Method::Dump));
+        ws.apply_recommended_methods();
+        let ctx = ctx();
+        run_on(&ctx, route("package"), page, width, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("package"), page, width, vec![], ws.state());
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Package Configuration with the
+    /// recommended items on their recommended methods and a 14-character passphrase.
+    #[test]
+    fn package_matches_edge_at_1152() {
+        let mut page = approved();
+        page.package.passphrase.replace("abcdefghijklmn");
+        let s = package_shapes(&mut page, PAGE);
+        for r in [
+            [0.0, 160.0, 816.0, 242.0],
+            [0.0, 418.0, 816.0, 212.0],
+            [0.0, 646.0, 816.0, 122.0],
+            [832.0, 160.0, 320.0, 275.0],
+            [17.0, 237.0, 782.0, 32.0],
+            [17.0, 331.0, 384.0, 32.0],
+            [415.0, 331.0, 384.0, 32.0],
+            [17.0, 433.0, 24.0, 24.0],
+        ] {
+            assert_rect(&s, r);
+        }
+        // The passphrase row: the input grows; Show and Generate keep their widths.
+        assert_rect_within(&s, [17.0, 549.0, 602.25, 32.0], 0.05);
+        assert_rect_within(&s, [627.25, 549.0, 60.64, 32.0], 0.05);
+        assert_rect_within(&s, [695.89, 549.0, 103.11, 32.0], 0.05);
+        // The meter: four bars, two lit in `warning` for a 14-character passphrase.
+        let light = crate::ui::theme::colors::LIGHT;
+        for (i, x) in [17.0, 213.5, 410.0, 606.5].into_iter().enumerate() {
+            let bar = rects(&s)
+                .into_iter()
+                .find(|r| r.rect.min == pos2(x, 587.0) && r.rect.height() == 4.0)
+                .expect("bar");
+            assert!((bar.rect.width() - 192.5).abs() <= 0.01);
+            let lit = if i < 2 {
+                Tone::Warn.solid(&light)
+            } else {
+                light.border2
+            };
+            assert_eq!(bar.fill, lit, "bar {i}");
+        }
+        for (label, y) in [
+            ("Package name", 211.0),
+            ("Structure", 305.0),
+            ("Passphrase (at least 12 characters)", 523.0),
+        ] {
+            assert_eq!(text(&s, label).min, pos2(17.0, y), "{label}");
+        }
+        assert_eq!(text(&s, "Compression").min, pos2(415.0, 305.0));
+        text(
+            &s,
+            "Saved as dev-workstation-2026-12.mxpkg in the package store.",
+        );
+        text(&s, "Easiest to move and validate.");
+        let sub = text(&s, &package::encryption_text());
+        assert_near(
+            &[sub.min.x, sub.min.y, sub.height()],
+            &[17.0, 473.0, 36.0],
+            0.01,
+        );
+        let help = text(
+            &s,
+            "Acceptable. Longer is stronger. MigrateX cannot recover a lost passphrase, so \
+             the package cannot be restored without it.",
+        );
+        assert_eq!(help.min, pos2(17.0, 597.0));
+        assert_eq!(text(&s, package::SECRETS_TITLE).min, pos2(41.0, 697.0));
+        let note = texts(&s)
+            .into_iter()
+            .find(|t| t.0.starts_with("Off by default."))
+            .expect("note");
+        assert_near(
+            &[note.1.min.x, note.1.min.y, note.1.height()],
+            &[41.0, 715.0, 36.0],
+            0.01,
+        );
+        // The summary's `.kv`: rows 28 apart from 224, Encryption on two lines.
+        for (label, value, y) in [
+            ("Data size", "182.3 GB", 252.0),
+            ("Estimated", "124.0 GB", 280.0),
+            ("Parts", "1", 308.0),
+        ] {
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == label && t.1.min == pos2(849.0, y));
+            assert!(found, "{label}");
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == value && t.1.min == pos2(975.0, y));
+            assert!(found, "{value}");
+        }
+        assert_eq!(text(&s, "14 (0 skipped)").min, pos2(975.0, 224.0));
+        let aes = text(&s, "AES-256-GCM + Argon2id");
+        assert_near(
+            &[aes.min.x, aes.min.y, aes.height()],
+            &[975.0, 336.0, 40.0],
+            0.01,
+        );
+        text(&s, "Excluded");
+        // "est." sits on the value's baseline: 12/16 against 13/20.
+        let est = text(&s, "est.");
+        assert_near(&[est.min.x, est.min.y], &[1033.11, 283.0], 0.5);
+    }
+
+    /// Edge at 984: one column, Structure and Compression stacked, the summary last.
+    #[test]
+    fn package_matches_edge_at_672() {
+        let mut page = approved();
+        page.package.passphrase.replace("abcdefghijklmn");
+        let s = package_shapes(&mut page, NARROW);
+        for r in [
+            [0.0, 160.0, 672.0, 336.0],
+            [0.0, 512.0, 672.0, 228.0],
+            [0.0, 756.0, 672.0, 122.0],
+            [0.0, 894.0, 672.0, 255.0],
+            [17.0, 331.0, 638.0, 32.0],
+            [17.0, 425.0, 638.0, 32.0],
+        ] {
+            assert_rect(&s, r);
+        }
+        assert_rect_within(&s, [17.0, 643.0, 458.25, 32.0], 0.05);
+        let help = texts(&s)
+            .into_iter()
+            .find(|t| t.0.starts_with("Acceptable."))
+            .expect("help");
+        assert_near(&[help.1.min.y, help.1.height()], &[691.0, 32.0], 0.01);
+        let found = texts(&s)
+            .into_iter()
+            .any(|t| t.0 == "Items" && t.1.min == pos2(17.0, 958.0));
+        assert!(found);
+        assert_eq!(text(&s, "AES-256-GCM + Argon2id").min, pos2(143.0, 1070.0));
+    }
+
+    /// The passphrase is drawn as bullets, never as text, until Show; Show flips to Hide;
+    /// leaving the step hides it again.
+    #[test]
+    fn the_passphrase_is_masked() {
+        const SECRET: &str = "orchid-quartz-7";
+        let mut page = approved();
+        page.package.passphrase.replace(SECRET);
+        let s = package_shapes(&mut page, PAGE);
+        assert!(texts(&s).iter().all(|t| !t.0.contains(SECRET)));
+        text(&s, &"\u{2022}".repeat(SECRET.chars().count()));
+        assert!(!format!("{page:?}").contains(SECRET), "Debug hides it");
+        let show = text(&s, package::SHOW).center();
+        let mut ws = methods_ws();
+        ws.apply_recommended_methods();
+        let ctx = ctx();
+        for events in press(show) {
+            run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state());
+        }
+        assert!(page.package.show);
+        let s = package_shapes(&mut page, PAGE);
+        text(&s, SECRET);
+        let hide = text(&s, package::HIDE).center();
+        for events in press(hide) {
+            run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state());
+        }
+        assert!(!page.package.show, "Hide masks it again");
+        page.package.show = true;
+        run_on(&ctx, route("deps"), &mut page, PAGE, vec![], ws.state());
+        assert!(!page.package.show);
+    }
+
+    /// Generate and the Secrets checkbox ask the shell; unchecking applies at once.
+    #[test]
+    fn package_controls_ask() {
+        let mut ws = methods_ws();
+        ws.apply_recommended_methods();
+        let ctx = ctx();
+        let mut page = approved();
+        let s = package_shapes(&mut page, PAGE);
+        let mut intents = Vec::new();
+        for at in [text(&s, package::GENERATE).center(), pos2(25.0, 706.0)] {
+            for events in press(at) {
+                intents
+                    .extend(run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state()).1);
+            }
+        }
+        assert_eq!(
+            intents,
+            [
+                Intent::GeneratePassphrase,
+                Intent::Confirm(crate::ui::pages::Confirmation::IncludeSecrets)
+            ]
+        );
+        assert!(!page.package.secrets, "only the dialog turns it on");
+        page.package.secrets = true;
+        let s = package_shapes(&mut page, PAGE);
+        text(&s, "Included, encrypted");
+        for events in press(pos2(25.0, 706.0)) {
+            let (_, asked) = run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state());
+            assert_eq!(asked, None);
+        }
+        assert!(!page.package.secrets);
+        // The selects pick a structure and a compression.
+        for at in [pos2(200.0, 347.0), pos2(200.0, 415.0)] {
+            for events in press(at) {
+                run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state());
+            }
+        }
+        assert_eq!(page.package.structure, package::Structure::Category);
+    }
+
+    /// The gate needs a usable name and 12 characters; Thai counts by character.
+    #[test]
+    fn package_gate_and_strength() {
+        let mut page = approved();
+        let ws = SimulatedWorkspace::new(1);
+        let gate = || Some(package::GATE);
+        assert_eq!(blocked("package", &page, ws.state()).as_deref(), gate());
+        page.package.passphrase.replace("abcdefghijk");
+        assert_eq!(blocked("package", &page, ws.state()).as_deref(), gate());
+        page.package.passphrase.replace("abcdefghijkl");
+        assert_eq!(blocked("package", &page, ws.state()), None);
+        page.package.passphrase.replace("กขคฆงจฉชซฌญฎ");
+        assert_eq!(blocked("package", &page, ws.state()), None);
+        // Eleven Thai characters are 33 bytes, and still too short.
+        page.package.passphrase.replace("กขคฆงจฉชซฌญ");
+        assert_eq!(blocked("package", &page, ws.state()).as_deref(), gate());
+        for name in ["  ", "a/b", "con:1", "tab\there"] {
+            page.package.name = name.into();
+            assert_eq!(
+                blocked("package", &page, ws.state()).as_deref(),
+                gate(),
+                "{name:?}"
+            );
+        }
+        page.package.name = "  ".into();
+        assert_eq!(page.package.name_problem(), Some(package::NAME_REQUIRED));
+        page.package.name = "a|b".into();
+        assert_eq!(page.package.name_problem(), Some(package::NAME_INVALID));
+        page.package.name = " ok ".into();
+        assert_eq!(page.package.name_problem(), None);
+        for (pass, score, text) in [
+            ("", 0, "No passphrase yet."),
+            ("abcdefghijk", 1, "Too short: 11 of 12 characters."),
+            ("abcdefghijklmno", 2, "Acceptable. Longer is stronger."),
+            ("abcdefghijklmnop", 3, "Strong."),
+            ("abcdefghijklmn1!", 4, "Strong."),
+            ("abcdefghijklmnopqrst", 4, "Strong."),
+            ("abcdefghijklmnopqrs", 3, "Strong."),
+            ("abcdefghijklmno1", 3, "Strong."),
+            (
+                "😀😀😀😀😀😀😀😀😀😀😀",
+                1,
+                "Too short: 11 of 12 characters.",
+            ),
+            // Thai letters are symbols to the mockup's ASCII test: with a digit, Strong.
+            ("กกกกกกกกกกกกกกก1", 4, "Strong."),
+        ] {
+            assert_eq!(package::strength(pass), score, "{pass}");
+            assert_eq!(package::strength_text(pass), text, "{pass}");
+        }
+        assert_eq!(
+            package::encryption_text(),
+            "Sensitive package data is encrypted automatically with AES-256-GCM. The key \
+             comes from your passphrase through Argon2id (64 MiB memory, 3 passes, 4 lanes). \
+             Encryption cannot be turned off."
+        );
+    }
+
+    /// The summary follows the selection, the compression, and the structure.
+    #[test]
+    fn package_summary_follows_the_choices() {
+        let mut page = approved();
+        let mut ws = methods_ws();
+        ws.apply_recommended_methods();
+        ws.set_method("docs", Some(Method::Skip));
+        page.package.compression = package::Compression::None;
+        page.package.structure = package::Structure::Split;
+        let ctx = ctx();
+        run_on(&ctx, route("package"), &mut page, PAGE, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("package"), &mut page, PAGE, vec![], ws.state());
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        text(&s, "14 (2 skipped)");
+        let size = texts(&s)
+            .into_iter()
+            .find(|t| t.1.min == pos2(975.0, 252.0))
+            .expect("size");
+        let estimate = texts(&s)
+            .into_iter()
+            .find(|t| t.1.min == pos2(975.0, 280.0))
+            .expect("estimate");
+        assert_eq!(size.0, estimate.0, "no compression");
+        let parts = texts(&s)
+            .into_iter()
+            .find(|t| t.1.min == pos2(975.0, 308.0))
+            .expect("parts");
+        assert!(parts.0.ends_with(" of up to 4 GB"), "{}", parts.0);
+        page.package.structure = package::Structure::Category;
+        run_on(&ctx, route("package"), &mut page, PAGE, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("package"), &mut page, PAGE, vec![], ws.state());
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        text(&s, "5 (by category)");
+        text(&s, "Lets you restore one category at a time.");
+        assert_ne!(size.0, "182.3 GB", "skipped items are not packaged");
+        for (structure, mb, want) in [
+            (package::Structure::Split, 4096.0, "1 of up to 4 GB"),
+            (package::Structure::Split, 4097.0, "2 of up to 4 GB"),
+            (package::Structure::Split, 0.0, "1 of up to 4 GB"),
+            (package::Structure::Single, 9000.0, "1"),
+        ] {
+            assert_eq!(package::parts(structure, mb), want);
+        }
+        for (mb, want) in [
+            (1023.4, "1023 MB"),
+            (1024.0, "1.0 GB"),
+            (126_976.0, "124.0 GB"),
+            (1_572_864.0, "1.5 TB"),
+        ] {
+            assert_eq!(package::format_estimate(mb), want);
+        }
+        // The help names the trimmed file.
+        page.package.name = " ok ".into();
+        run_on(&ctx, route("package"), &mut page, PAGE, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("package"), &mut page, PAGE, vec![], ws.state());
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        text(&s, "Saved as ok.mxpkg in the package store.");
     }
 
     /// Clicks each point in turn on Dependencies at 1152; the intents they raise.

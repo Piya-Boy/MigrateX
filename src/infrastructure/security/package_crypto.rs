@@ -16,9 +16,9 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use zeroize::Zeroizing;
 
 /// The approved Package step's settings: 64 MiB memory, 3 passes, 4 lanes.
-const ARGON2_MEMORY_KIB: u32 = 64 * 1024;
-const ARGON2_PASSES: u32 = 3;
-const ARGON2_LANES: u32 = 4;
+pub const ARGON2_MEMORY_KIB: u32 = 64 * 1024;
+pub const ARGON2_PASSES: u32 = 3;
+pub const ARGON2_LANES: u32 = 4;
 const KEY_LEN: usize = 32;
 pub const SALT_LEN: usize = 16;
 pub const NONCE_LEN: usize = 12;
@@ -71,6 +71,40 @@ impl fmt::Debug for Passphrase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Passphrase(..)")
     }
+}
+
+/// Letters and digits that cannot be mistaken for one another (no 0/o, 1/l/i).
+const GENERATED_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+/// Five groups of five, hyphen-joined: 25 symbols of log2(31) bits, about 124 bits.
+const GENERATED_GROUPS: usize = 5;
+const GENERATED_GROUP_LEN: usize = 5;
+
+/// A random passphrase such as `k7mq2-x9frt-…`, from the operating system's secure
+/// generator. Each symbol is drawn by rejection sampling, so none is more likely than
+/// another. The buffers are cleared when dropped.
+pub fn generate_passphrase() -> Result<Zeroizing<String>, CryptoError> {
+    let symbols = GENERATED_ALPHABET.len();
+    // The largest multiple of the alphabet size a byte can hold: bytes at or above it
+    // would favour the first symbols, so they are drawn again.
+    let limit = 256 - 256 % symbols;
+    let wanted = GENERATED_GROUPS * GENERATED_GROUP_LEN;
+    let mut out = Zeroizing::new(String::with_capacity(wanted + GENERATED_GROUPS));
+    let mut drawn = 0;
+    let mut bytes = Zeroizing::new([0u8; 64]);
+    while drawn < wanted {
+        getrandom::fill(&mut bytes[..]).map_err(|_| CryptoError::Random)?;
+        for &b in bytes.iter().filter(|&&b| usize::from(b) < limit) {
+            if drawn == wanted {
+                break;
+            }
+            if drawn > 0 && drawn % GENERATED_GROUP_LEN == 0 {
+                out.push('-');
+            }
+            out.push(char::from(GENERATED_ALPHABET[usize::from(b) % symbols]));
+            drawn += 1;
+        }
+    }
+    Ok(out)
 }
 
 /// An encrypted entry: the nonce it was sealed with and the ciphertext with its tag.
@@ -181,6 +215,49 @@ mod tests {
 
     fn passphrase() -> Passphrase {
         Passphrase::new("correct horse battery".to_owned()).expect("long enough")
+    }
+
+    #[test]
+    fn generated_passphrases_are_long_and_random() {
+        let a = generate_passphrase().expect("random");
+        let b = generate_passphrase().expect("random");
+        assert_ne!(*a, *b);
+        for p in [&a, &b] {
+            let groups: Vec<&str> = p.split('-').collect();
+            assert_eq!(groups.len(), GENERATED_GROUPS, "{}", p.len());
+            assert!(groups.iter().all(|g| g.len() == GENERATED_GROUP_LEN));
+            assert!(
+                p.bytes()
+                    .all(|c| c == b'-' || GENERATED_ALPHABET.contains(&c))
+            );
+            assert!(Passphrase::new(p.to_string()).is_ok());
+        }
+        // Every symbol turns up: none is excluded by the sampling.
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            seen.extend(generate_passphrase().expect("random").bytes());
+        }
+        seen.remove(&b'-');
+        assert_eq!(seen.len(), GENERATED_ALPHABET.len());
+    }
+
+    /// No symbol is favoured: with a byte taken modulo 31, the first 8 symbols would
+    /// come up 9/8 as often as the rest. 400,000 draws keep chance spread under 5%.
+    #[test]
+    fn generated_symbols_are_unbiased() {
+        let mut counts = [0u32; 256];
+        for _ in 0..16_000 {
+            for b in generate_passphrase().expect("random").bytes() {
+                counts[usize::from(b)] += 1;
+            }
+        }
+        let used: Vec<u32> = GENERATED_ALPHABET
+            .iter()
+            .map(|&c| counts[usize::from(c)])
+            .collect();
+        let (min, max) = (used.iter().min().copied(), used.iter().max().copied());
+        let (min, max) = (f64::from(min.unwrap_or(0)), f64::from(max.unwrap_or(0)));
+        assert!(max / min < 1.08, "{min} .. {max}");
     }
 
     #[test]

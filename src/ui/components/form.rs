@@ -79,6 +79,7 @@ pub struct Input<'a> {
     enabled: bool,
     mono: bool,
     search: bool,
+    password: bool,
 }
 
 impl<'a> Input<'a> {
@@ -91,7 +92,15 @@ impl<'a> Input<'a> {
             enabled: true,
             mono: false,
             search: false,
+            password: false,
         }
+    }
+
+    /// `type="password"`: each character drawn as a bullet, copying refused, and the
+    /// field announced as a password.
+    pub fn password(mut self, password: bool) -> Self {
+        self.password = password;
+        self
     }
 
     /// `placeholder`, in `text3`.
@@ -156,14 +165,22 @@ impl<'a> Input<'a> {
                     .with_clip_rect(text_rect)
                     .galley(text_rect.min, g, p.text3);
             }
+            let password = self.password;
+            // A layouter replaces egui's, which is where egui masks a password.
             let mut layouter = |ui: &Ui, buf: &dyn eframe::egui::TextBuffer, _wrap: f32| {
-                spec.galley(ui, buf.as_str(), p.text, None)
+                if password {
+                    let masked = PASSWORD_BULLET.repeat(buf.as_str().chars().count());
+                    spec.galley(ui, &masked, p.text, None)
+                } else {
+                    spec.galley(ui, buf.as_str(), p.text, None)
+                }
             };
             let edit = TextEdit::singleline(self.text)
                 .frame(Frame::NONE)
                 .margin(Margin::ZERO)
                 .desired_width(text_rect.width())
                 .text_color(p.text)
+                .password(self.password)
                 .layouter(&mut layouter);
             // A child at the text rect: `put` or `scope` would count as a layout item and
             // add item spacing after the box.
@@ -337,6 +354,10 @@ const CHECK_DARK: CheckColors = CheckColors {
 
 /// Side of the native checkbox (`.chk input{width:16px;height:16px}`).
 pub const CHECKBOX: f32 = 16.0;
+/// `.chk{gap:8px}` between the box and its label.
+const CHECK_GAP: f32 = 8.0;
+/// Chromium's mask for each character of a password field.
+const PASSWORD_BULLET: &str = "•";
 
 /// Draws Edge's checkbox in the 16px `rect`: radius 2; checked, an `accent-color`
 /// (`primary`) fill with a white check.
@@ -427,6 +448,33 @@ pub fn check(ui: &mut Ui, checked: &mut bool, label: &[Run<'_>], enabled: bool) 
         CursorIcon::Default
     };
     response.on_hover_cursor(cursor)
+}
+
+/// `.chk` whose label is a bold title, a line break, and a `.t-sub` note in `text2`.
+/// Clicking the label toggles too.
+pub fn check_note(ui: &mut Ui, checked: &mut bool, title: &str, note: &str) -> Response {
+    let p = theme::palette(ui);
+    let width = ui.available_width();
+    let wrap = Some(width - CHECKBOX - CHECK_GAP);
+    let head = typography::T_SUB.rich(ui, &[Run::bold(title)], p.text, wrap);
+    let body = typography::T_SUB.rich(ui, &[Run::plain(note)], p.text2, wrap);
+    let head_height = head.size().y;
+    let height = (head_height + body.size().y).max(CHECKBOX + 1.0);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    let boxed = Rect::from_min_size(rect.min + vec2(0.0, 1.0), Vec2::splat(CHECKBOX));
+    paint_checkbox(ui, boxed, *checked, true);
+    let x = rect.left() + CHECKBOX + CHECK_GAP;
+    ui.painter().galley(pos2(x, rect.top()), head, p.text);
+    ui.painter()
+        .galley(pos2(x, rect.top() + head_height), body, p.text2);
+    if response.has_focus() {
+        focus_ring(ui.painter(), boxed, 2);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// `.switch`: a 36×20 pill, `primary` when on, `border2` when off, with a 16px white

@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::application::services::workspace::{
-    EventKind, JobStatus, Notice, Workspace, WorkspaceState,
+    EventKind, JobStatus, Notice, Workspace, WorkspaceState, generate_passphrase,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -71,6 +71,13 @@ const CONNECTION_MIN_BAR: f32 = 980.0;
 /// Seconds a toast stays: 5 for one the data raised, 4 for one an action raised.
 const TOAST_TICKS: u64 = 5;
 const ACTION_TOAST_TICKS: u64 = 4;
+/// `gen`'s toast, and the Include secrets confirmation (`toggleSecrets`).
+const PASSPHRASE_GENERATED: &str =
+    "Passphrase generated. Store it somewhere safe: MigrateX cannot recover it.";
+const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
+const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
+     the encrypted package. Anyone with the package and passphrase can use them.\n\nOnly \
+     continue if you need them on the destination.";
 
 impl Default for Shell {
     fn default() -> Self {
@@ -171,6 +178,25 @@ impl Shell {
             Intent::SetMethod(id, method) => ws.set_method(&id, method),
             Intent::SetDependency(id, decision) => ws.set_dependency(&id, decision),
             Intent::ApproveDependencies(ids) => ws.approve_dependencies(&ids),
+            Intent::GeneratePassphrase => {
+                let notice = match generate_passphrase() {
+                    Ok(passphrase) => {
+                        self.pages.migration.package.passphrase.replace(&passphrase);
+                        Notice {
+                            text: PASSPHRASE_GENERATED.to_owned(),
+                            kind: EventKind::Warn,
+                        }
+                    }
+                    Err(e) => Notice {
+                        text: format!("Could not generate a passphrase: {e}."),
+                        kind: EventKind::Err,
+                    },
+                };
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
             Intent::ApplyRecommendedMethods => {
                 let notice = ws.apply_recommended_methods();
                 self.toasts.push(Toast {
@@ -686,6 +712,24 @@ impl Shell {
                     }
                 });
             }
+            Dialog::Confirm(Confirmation::IncludeSecrets) => {
+                overlay::modal_header(ui, Tone::Err, Icon::Alert, INCLUDE_SECRETS_TITLE);
+                overlay::modal_body(ui, |ui| {
+                    overlay::modal_text(ui, INCLUDE_SECRETS_BODY);
+                });
+                overlay::modal_footer(ui, |ui| {
+                    if Button::new("Cancel").show(ui).clicked() {
+                        close = true;
+                    }
+                    if Button::new("Include secrets")
+                        .kind(Kind::Danger)
+                        .show(ui)
+                        .clicked()
+                    {
+                        yes = true;
+                    }
+                });
+            }
             Dialog::Confirm(Confirmation::ApproveAgent) => {
                 let title = format!("Start the MigrateX Agent on {destination_name}?");
                 overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -708,8 +752,16 @@ impl Shell {
         });
         if yes {
             self.dialog = None;
-            // The approval holds for this destination only.
-            self.pages.migration.choice.agent_approved_for = destination;
+            match dialog {
+                // The approval holds for this destination only.
+                Dialog::Confirm(Confirmation::ApproveAgent) => {
+                    self.pages.migration.choice.agent_approved_for = destination;
+                }
+                Dialog::Confirm(Confirmation::IncludeSecrets) => {
+                    self.pages.migration.package.secrets = true;
+                }
+                Dialog::About | Dialog::Quit => {}
+            }
         }
         if close || response.should_close() {
             self.dialog = None;
@@ -1404,6 +1456,53 @@ mod tests {
 
         shell.apply(Intent::NewMigration, &mut ws);
         assert!(!shell.pages.migration.choice.agent_approved());
+    }
+
+    /// Generate fills the passphrase with a strong one and warns, without the passphrase
+    /// in the toast; a new migration drops it.
+    #[test]
+    fn a_generated_passphrase_fills_the_form() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::GeneratePassphrase, &mut ws);
+        let generated = shell.pages.migration.package.passphrase.as_str().to_owned();
+        assert_eq!(generated.chars().count(), 29);
+        let toast = shell.toasts.last().expect("toast");
+        assert_eq!(toast.notice.text, PASSPHRASE_GENERATED);
+        assert_eq!(toast.notice.kind, EventKind::Warn);
+        shell.apply(Intent::GeneratePassphrase, &mut ws);
+        let again = shell.pages.migration.package.passphrase.as_str();
+        assert_ne!(again, generated);
+        assert_eq!(again.chars().count(), 29, "replaced, not appended");
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert_eq!(shell.pages.migration.package.passphrase.as_str(), "");
+    }
+
+    /// `toggleSecrets`: only "Include secrets" in the danger dialog turns secrets on.
+    #[test]
+    fn secrets_are_included_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, INCLUDE_SECRETS_TITLE);
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
+        assert_eq!(shell.dialog, None);
+        assert!(!shell.pages.migration.package.secrets);
+        shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(
+            &ctx,
+            &mut shell,
+            text_rect(&shapes, "Include secrets").center(),
+        );
+        assert_eq!(shell.dialog, None);
+        assert!(shell.pages.migration.package.secrets);
+        assert!(
+            !shell.pages.migration.choice.agent_approved(),
+            "not the agent"
+        );
     }
 
     /// The shell runs the diagnostics on the workspace, toasts the elevation, and a new

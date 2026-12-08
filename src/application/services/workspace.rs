@@ -445,6 +445,12 @@ impl CatalogItem {
     }
 }
 
+/// The package's encryption parameters, and the passphrase generator, for the Package
+/// step (`infrastructure::security::package_crypto`).
+pub use crate::infrastructure::security::package_crypto::{
+    ARGON2_LANES, ARGON2_MEMORY_KIB, ARGON2_PASSES, MIN_PASSPHRASE_CHARS, generate_passphrase,
+};
+
 /// Whether the destination already has a dependency (`dest` in the mockup).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DepState {

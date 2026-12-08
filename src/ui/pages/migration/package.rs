@@ -1,0 +1,505 @@
+//! Package Configuration (`PackageCfg.dc.html` in the wizard): the package's name,
+//! structure, and compression; the passphrase its encryption key comes from; whether
+//! secrets go in; and a summary of what the package will hold.
+//!
+//! The passphrase stays in this page's state, never in the workspace's DTOs, an intent,
+//! or a notice. It is cleared from memory when replaced or dropped (`SECURITY.md` §6).
+
+use std::fmt;
+
+use eframe::egui::{Align, Galley, Layout, Sense, Ui, pos2, vec2};
+use zeroize::{Zeroize, Zeroizing};
+
+use super::MigrationPage;
+use crate::application::services::workspace::{
+    ARGON2_LANES, ARGON2_MEMORY_KIB, ARGON2_PASSES, MIN_PASSPHRASE_CHARS, Method, WorkspaceState,
+    format_size,
+};
+use crate::ui::components::badge::{self, Tone};
+use crate::ui::components::button::Button;
+use crate::ui::components::form::{self, Input};
+use crate::ui::components::{measure_width, surface, text};
+use crate::ui::pages::{Confirmation, Intent, page_header};
+use crate::ui::theme;
+use crate::ui::theme::icons::Icon;
+use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2, SPACE_4};
+use crate::ui::theme::typography::{self, Run};
+
+const TITLE: &str = "Package Configuration";
+const SUBTITLE: &str = "The package holds everything you selected. It is encrypted \
+                        automatically and checked before any restore.";
+/// `freshW().pkg.name`.
+pub(super) const DEFAULT_NAME: &str = "dev-workstation-2026-12";
+pub(super) const NAME_REQUIRED: &str = "A name is required.";
+pub(super) const NAME_INVALID: &str =
+    "Remove characters that Windows does not allow in file names.";
+/// Characters Windows refuses in file names; control characters are refused too.
+const FORBIDDEN: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+pub(super) const GATE: &str = "Enter a package name and a passphrase of at least 12 characters.";
+pub(super) const SHOW: &str = "Show";
+pub(super) const HIDE: &str = "Hide";
+pub(super) const GENERATE: &str = "Generate";
+pub(super) const SECRETS_TITLE: &str = "Include private keys and saved credentials";
+const SECRETS_NOTE: &str = "Off by default. When on, SSH private keys and browser-saved \
+                            logins are added to the encrypted package. They are never \
+                            exported silently and never logged.";
+const LOST: &str =
+    "MigrateX cannot recover a lost passphrase, so the package cannot be restored without it.";
+/// `.card-b.col{gap:14px}` and `.g2{gap:14px}`; the column's cards 16 apart.
+const BODY_GAP: f32 = 14.0;
+const CARD_GAP: f32 = SPACE_4;
+/// `.g2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}`.
+const G2_MIN: f32 = 320.0;
+/// The passphrase row's `.row{gap:8px}`.
+const ROW_GAP: f32 = SPACE_2;
+const BUTTON_ICON: f32 = 14.0;
+/// The Encryption header's `.ico` is 24 square with a 14px lock.
+const LOCK_TILE: f32 = 24.0;
+/// How far the summary's Secrets badge sits below its row's top.
+const BADGE_DROP: f32 = 1.0;
+/// `.kv{grid-template-columns:110px minmax(0,1fr)}` in the summary.
+const KV_LABEL: f32 = 110.0;
+/// Room for a long passphrase before the buffer grows: growing would leave a copy that
+/// is not cleared.
+const DRAFT_CAPACITY: usize = 256;
+/// `.split` of Structure parts: 4 GB.
+const PART_MB: f64 = 4096.0;
+/// `parts` for one part per category: the mockup's fixed count.
+const CATEGORY_PARTS: &str = "5 (by category)";
+
+/// `pkg.structure`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Structure {
+    #[default]
+    Single,
+    Category,
+    Split,
+}
+
+const STRUCTURES: [(Structure, &str, &str); 3] = [
+    (
+        Structure::Single,
+        "Single package file",
+        "Easiest to move and validate.",
+    ),
+    (
+        Structure::Category,
+        "One part per category",
+        "Lets you restore one category at a time.",
+    ),
+    (
+        Structure::Split,
+        "Split into 4 GB parts",
+        "Fits FAT32 drives and resumes quickly.",
+    ),
+];
+
+/// `pkg.compress`, with the mockup's estimate factor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compression {
+    None,
+    Fast,
+    #[default]
+    Balanced,
+}
+
+const COMPRESSIONS: [(Compression, &str, f64); 3] = [
+    (Compression::None, "None (fastest)", 1.0),
+    (Compression::Fast, "Fast", 0.82),
+    (Compression::Balanced, "Balanced", 0.68),
+];
+
+/// The passphrase being typed. Cleared from memory when replaced or dropped; `Debug`
+/// hides it.
+pub struct Draft(Zeroizing<String>);
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self(Zeroizing::new(String::with_capacity(DRAFT_CAPACITY)))
+    }
+}
+
+impl fmt::Debug for Draft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Draft(..)")
+    }
+}
+
+impl Draft {
+    /// Its length in characters, as `Passphrase::new` counts them.
+    pub fn chars(&self) -> usize {
+        self.0.chars().count()
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The text to edit in place, in the buffer that is cleared on drop.
+    pub fn text_mut(&mut self) -> &mut String {
+        &mut self.0
+    }
+
+    /// Clears the old text from memory, then holds `text`.
+    pub fn replace(&mut self, text: &str) {
+        self.0.zeroize();
+        self.0.push_str(text);
+    }
+}
+
+/// `w.pkg` and the step's Show state.
+#[derive(Debug)]
+pub struct PackageForm {
+    pub name: String,
+    pub structure: Structure,
+    pub compression: Compression,
+    pub passphrase: Draft,
+    /// The passphrase is shown as text (the component's `show`, reset when the step is
+    /// left).
+    pub show: bool,
+    pub secrets: bool,
+}
+
+impl Default for PackageForm {
+    fn default() -> Self {
+        Self {
+            name: DEFAULT_NAME.to_owned(),
+            structure: Structure::default(),
+            compression: Compression::default(),
+            passphrase: Draft::default(),
+            show: false,
+            secrets: false,
+        }
+    }
+}
+
+impl PackageForm {
+    /// Why the name cannot be used, if it cannot.
+    pub fn name_problem(&self) -> Option<&'static str> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            Some(NAME_REQUIRED)
+        } else if name
+            .chars()
+            .any(|c| FORBIDDEN.contains(&c) || c.is_control())
+        {
+            Some(NAME_INVALID)
+        } else {
+            None
+        }
+    }
+
+    /// `stepGate`: a usable name and a passphrase long enough to seal with.
+    pub fn blocker(&self) -> Option<&'static str> {
+        let short = self.passphrase.chars() < MIN_PASSPHRASE_CHARS;
+        (self.name_problem().is_some() || short).then_some(GATE)
+    }
+}
+
+/// `score`: 0 when empty, 1 when too short, 2 below 16, then 4 with an ASCII digit and
+/// another symbol or at 20 and over, else 3. Lengths count characters.
+pub(super) fn strength(pass: &str) -> usize {
+    let len = pass.chars().count();
+    let digit = pass.chars().any(|c| c.is_ascii_digit());
+    let symbol = pass.chars().any(|c| !c.is_ascii_alphanumeric());
+    match len {
+        0 => 0,
+        n if n < MIN_PASSPHRASE_CHARS => 1,
+        n if n < 16 => 2,
+        n if (digit && symbol) || n >= 20 => 4,
+        _ => 3,
+    }
+}
+
+/// `meter.text`.
+pub(super) fn strength_text(pass: &str) -> String {
+    let len = pass.chars().count();
+    match strength(pass) {
+        0 => "No passphrase yet.".to_owned(),
+        1 => format!("Too short: {len} of {MIN_PASSPHRASE_CHARS} characters."),
+        2 => "Acceptable. Longer is stronger.".to_owned(),
+        _ => "Strong.".to_owned(),
+    }
+}
+
+/// The Encryption card's text, from the parameters the package is sealed with.
+pub(super) fn encryption_text() -> String {
+    format!(
+        "Sensitive package data is encrypted automatically with AES-256-GCM. The key \
+         comes from your passphrase through Argon2id ({} MiB memory, {} passes, {} lanes). \
+         Encryption cannot be turned off.",
+        ARGON2_MEMORY_KIB / 1024,
+        ARGON2_PASSES,
+        ARGON2_LANES
+    )
+}
+
+/// `f`: the mockup's size format for an estimate in MB.
+/// `parts`: how many files the package is written as, for an estimate in MB.
+pub(super) fn parts(structure: Structure, estimate: f64) -> String {
+    match structure {
+        Structure::Single => "1".to_owned(),
+        Structure::Category => CATEGORY_PARTS.to_owned(),
+        Structure::Split => {
+            let n = (estimate / PART_MB).ceil().max(1.0);
+            format!("{n} of up to 4 GB")
+        }
+    }
+}
+
+pub(super) fn format_estimate(mb: f64) -> String {
+    if mb >= 1024.0 * 1024.0 {
+        format!("{:.1} TB", mb / (1024.0 * 1024.0))
+    } else if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{} MB", mb.round())
+    }
+}
+
+/// What the summary shows, read before the form is borrowed for editing.
+struct Summary {
+    items: String,
+    size: String,
+    estimate: String,
+    parts: String,
+    secrets: bool,
+}
+
+fn summary(form: &PackageForm, ws: &WorkspaceState) -> Summary {
+    let selected: Vec<_> = ws.items.iter().filter(|i| i.selected).collect();
+    let skipped = selected
+        .iter()
+        .filter(|i| i.method == Some(Method::Skip))
+        .count();
+    let active_mb: u64 = selected
+        .iter()
+        .filter(|i| i.method != Some(Method::Skip))
+        .map(|i| i.size_mb)
+        .sum();
+    let factor = COMPRESSIONS
+        .iter()
+        .find(|c| c.0 == form.compression)
+        .map_or(1.0, |c| c.2);
+    let estimate = active_mb as f64 * factor;
+    Summary {
+        items: format!("{} ({skipped} skipped)", selected.len()),
+        size: format_size(active_mb),
+        estimate: format_estimate(estimate),
+        parts: parts(form.structure, estimate),
+        secrets: form.secrets,
+    }
+}
+
+pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
+    let form = &mut page.package;
+    let summary = summary(form, ws);
+    let mut intent = None;
+    ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
+    page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |_| {});
+    super::split(
+        ui,
+        "package",
+        CARD_GAP,
+        |ui| {
+            package_card(ui, form);
+            if let Some(asked) = encryption_card(ui, form) {
+                intent = Some(asked);
+            }
+            if let Some(asked) = secrets_card(ui, form) {
+                intent = Some(asked);
+            }
+        },
+        |ui| summary_card(ui, &summary),
+    );
+    intent
+}
+
+/// `.help`: 12/16 `text3`, `err` when it reports a problem.
+fn help(ui: &mut Ui, s: &str, error: bool) {
+    let p = theme::palette(ui);
+    let color = if error { p.err } else { p.text3 };
+    text::text(ui, typography::T_CAP, color, s);
+}
+
+/// A titled card: `.card-h` with `title`, then `.card-b` with `body`.
+fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    surface::card(ui, |ui| {
+        surface::card_header(ui, 20.0, |ui| surface::card_title(ui, title));
+        surface::card_body(ui, false, body)
+    })
+    .inner
+}
+
+/// Package: the name with its help, then Structure and Compression side by side (`.g2`),
+/// or stacked when two 320px columns do not fit.
+fn package_card(ui: &mut Ui, form: &mut PackageForm) {
+    titled(ui, "Package", |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, BODY_GAP);
+        let problem = form.name_problem();
+        form::field(ui, &[Run::plain("Package name")], |ui| {
+            Input::new(&mut form.name)
+                .placeholder("e.g. dev-workstation-2026-12")
+                .error(problem.is_some())
+                .show(ui);
+            let saved = format!("Saved as {}.mxpkg in the package store.", form.name.trim());
+            help(ui, problem.unwrap_or(&saved), problem.is_some());
+        });
+        let mut structure = STRUCTURES
+            .iter()
+            .position(|s| s.0 == form.structure)
+            .unwrap_or(0);
+        let mut compression = COMPRESSIONS
+            .iter()
+            .position(|c| c.0 == form.compression)
+            .unwrap_or(0);
+        let mut field = |i: usize, ui: &mut Ui| {
+            if i == 0 {
+                form::field(ui, &[Run::plain("Structure")], |ui| {
+                    let labels = STRUCTURES.map(|s| s.1);
+                    form::select(ui, "pk-struct", &mut structure, &labels, None, true);
+                    help(ui, STRUCTURES[structure].2, false);
+                });
+            } else {
+                form::field(ui, &[Run::plain("Compression")], |ui| {
+                    let labels = COMPRESSIONS.map(|c| c.1);
+                    form::select(ui, "pk-comp", &mut compression, &labels, None, true);
+                    help(
+                        ui,
+                        "Files that are already compressed are stored as they are.",
+                        false,
+                    );
+                });
+            }
+        };
+        if ui.available_width() >= 2.0 * G2_MIN + BODY_GAP {
+            surface::columns(ui, 2, BODY_GAP, &mut field);
+        } else {
+            field(0, ui);
+            field(1, ui);
+        }
+        form.structure = STRUCTURES[structure].0;
+        form.compression = COMPRESSIONS[compression].0;
+    });
+}
+
+/// Encryption: always on; the passphrase with Show and Generate, its strength meter,
+/// and the warning that a lost passphrase cannot be recovered.
+fn encryption_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
+    let mut intent = None;
+    surface::card(ui, |ui| {
+        surface::card_header(ui, LOCK_TILE, |ui| {
+            surface::ico(ui, Tone::Ok, Icon::Lock, LOCK_TILE, BUTTON_ICON);
+            surface::card_title(ui, "Encryption");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                badge::badge(ui, Tone::Ok, None, "Always on");
+            });
+        });
+        surface::card_body(ui, false, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, BODY_GAP);
+            let p = theme::palette(ui);
+            text::text(ui, typography::T_SUB, p.text2, &encryption_text());
+            form::field(
+                ui,
+                &[Run::plain("Passphrase (at least 12 characters)")],
+                |ui| {
+                    let toggle = Button::new(if form.show { HIDE } else { SHOW });
+                    let generate = Button::new(GENERATE).icon(Icon::Key, BUTTON_ICON);
+                    let buttons = measure_width(ui, "pk-show", |ui| {
+                        toggle.show(ui);
+                    }) + measure_width(ui, "pk-gen", |ui| {
+                        generate.show(ui);
+                    });
+                    let input = ui.available_width() - buttons - 2.0 * ROW_GAP;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = ROW_GAP;
+                        Input::new(form.passphrase.text_mut())
+                            .placeholder("Choose a passphrase you can recover")
+                            .password(!form.show)
+                            .width(input)
+                            .show(ui);
+                        if toggle.show(ui).clicked() {
+                            form.show = !form.show;
+                        }
+                        if generate.show(ui).clicked() {
+                            intent = Some(Intent::GeneratePassphrase);
+                        }
+                    });
+                    let pass = form.passphrase.as_str();
+                    let score = strength(pass);
+                    let tone = match score {
+                        0 | 1 => Tone::Err,
+                        2 => Tone::Warn,
+                        _ => Tone::Ok,
+                    };
+                    surface::meter(ui, score, 4, tone);
+                    help(ui, &format!("{} {LOST}", strength_text(pass)), false);
+                },
+            );
+        });
+    });
+    intent
+}
+
+/// Secrets: off by default; turning it on asks first (`toggleSecrets`).
+fn secrets_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
+    titled(ui, "Secrets", |ui| {
+        let mut on = form.secrets;
+        if form::check_note(ui, &mut on, SECRETS_TITLE, SECRETS_NOTE).changed() {
+            if on {
+                return Some(Intent::Confirm(Confirmation::IncludeSecrets));
+            }
+            form.secrets = false;
+        }
+        None
+    })
+}
+
+/// Package summary: items, sizes, parts, encryption, and whether secrets go in.
+fn summary_card(ui: &mut Ui, s: &Summary) {
+    titled(ui, "Package summary", |ui| {
+        surface::kv(ui, KV_LABEL, |kv| {
+            kv.text("Items", &s.items);
+            kv.text("Data size", &s.size);
+            kv.row("Estimated", |ui| estimate(ui, &s.estimate));
+            kv.text("Parts", &s.parts);
+            kv.text("Encryption", "AES-256-GCM + Argon2id");
+            kv.row("Secrets", |ui| {
+                // The inline badge sits on the 20px line's baseline: 1px down, the row 21.
+                ui.add_space(BADGE_DROP);
+                if s.secrets {
+                    badge::badge(ui, Tone::Warn, None, "Included, encrypted");
+                } else {
+                    badge::badge(ui, Tone::Ok, None, "Excluded");
+                }
+            });
+        });
+    });
+}
+
+/// `{{estimate}} <span class="t-cap">est.</span>`: the caption after a 13px space, on
+/// the value's baseline.
+fn estimate(ui: &mut Ui, value: &str) {
+    let p = theme::palette(ui);
+    let v = typography::T_BODY13.galley(ui, value, p.text, None);
+    let cap = typography::T_CAP.galley(ui, "est.", p.text3, None);
+    let space = typography::T_BODY13
+        .galley(ui, "0 0", p.text, None)
+        .size()
+        .x
+        - typography::T_BODY13.galley(ui, "00", p.text, None).size().x;
+    let width = v.size().x + space + cap.size().x;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, v.size().y), Sense::hover());
+    let cap_y = rect.top() + baseline(&v) - baseline(&cap);
+    let cap_x = rect.left() + v.size().x + space;
+    ui.painter().galley(rect.min, v, p.text);
+    ui.painter().galley(pos2(cap_x, cap_y), cap, p.text3);
+}
+
+/// The first row's baseline, from the galley's top.
+fn baseline(g: &Galley) -> f32 {
+    g.rows
+        .first()
+        .and_then(|row| row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y))
+        .unwrap_or(0.0)
+}
