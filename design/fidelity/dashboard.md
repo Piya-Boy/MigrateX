@@ -6,7 +6,7 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 |---|---|---|---|
 | `.ph` | Match: title 24/32 at 0,0; subtitle at 36; buttons at 770.67, 895.55, 1015.58 (within 0.05px) | Match | Match |
 | `.dash` grid | Match: 12 columns 16 apart; rows at 74, 463, 853 (and 1263 with all widgets); rows as tall as their tallest widget | Match | Match |
-| Container queries | Match at the app's minimum 672px page (probe at 696): cards at 140/709/1099/1629, 553/374/514/451 tall; tiles 2×2; device rows 73–89 with wrapped text; legend wraps to 451; agent rows stack 10 apart. At most 620 stacks all (unit math at 600, not compared) | n/a | Match |
+| Container queries | Match at the app's minimum 672px page (probe at 696): cards at 140/709/1099/1629, 553/374/514/451 tall; tiles 2×2; device rows 73–89 with wrapped text; legend wraps to 451; agent rows stack 10 apart; with all widgets, Active Job beside System Status and Needs Attention at 2096, its rows 77/61/61/77. At most 620 stacks all (unit math at 600, not compared) | n/a | Match |
 | `.card-h` | Match: title at card + 41, 15 down; Live badge 17 from the right | Match | Match |
 | Migration Overview | Match: tiles 126 wide at 17/153/289/425, wrapped caption, values at 174/158; stack at 251 | Match | Match |
 | Connected Devices | Match: rows 53 high from 125; status column 72; buttons at 402 | Match | Match |
@@ -24,7 +24,7 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 - `.top` does not clip: when the right-hand group does not fit beside the 120px search, it follows the search and runs past the window's edge, as in the browser. The shell's connection pill was missing (`main-shell.md`, Findings) and lands with this slice.
 - A legend item is a `.row{gap:4px}` of the dot, the label, and the figure: `{{g.label}} {{g.n}}` makes two flex items, so the space between them collapses into the 4px gap. Drawing "Running 1" as one string drifted 0.6px per item.
 - A `{{binding}}` inside text renders as its own element, so `GPU temperature: … updated {{w.fresh}}.` is three flex items 6px apart. They shrink like flex items: even at 1152 "just now" gives up 0.67px and wraps to two lines. `icon_caption` lays the parts out with the same shrink rule (`flex_shrink`).
-- Narrow pages (672, the app's minimum window): device rows grow with their wrapped name and caption instead of a fixed 53; the "5 online · 1 offline" count keeps its longest word's width (min-content), wraps to four lines, and runs 20px past the card's edge, as in the browser; the `.g2` agent rows stack 10 apart.
+- Narrow pages (672, the app's minimum window): device rows grow with their wrapped name and caption instead of a fixed 53; the "5 online · 1 offline" count keeps its longest word's width (min-content), wraps to four lines, and runs 20px past the card's edge, as in the browser; the `.g2` agent rows stack 10 apart. `.content` clips at its padding box, so the overflowing count stays visible (shell test at 960).
 - Tiles, device rows, and Quick Actions carry their button text as an accessible name ("Running: 1", "WORKSTATION-OLD, Online", "View Notifications, 4 unread").
 - Completion toasts last 5 ticks and action toasts 4 (`ttl`); both count down before new ones arrive.
 

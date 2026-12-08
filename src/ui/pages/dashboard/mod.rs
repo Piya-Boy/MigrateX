@@ -291,7 +291,7 @@ mod tests {
         events: Vec<Event>,
     ) -> (Vec<Shape>, Option<Intent>) {
         let ws = SimulatedWorkspace::new(1);
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 2400.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 3000.0));
         let input = RawInput {
             screen_rect: Some(screen),
             events,
@@ -669,6 +669,46 @@ mod tests {
             &[159.72, 451.0],
             0.05,
         );
+    }
+
+    /// Active Job and Needs Attention at the 672px page (Edge, all widgets shown).
+    #[test]
+    fn the_optional_widgets_match_the_probe_on_the_minimum_page() {
+        let ctx = ctx();
+        let shapes = settle(&ctx, &mut all_shown(), 672.0);
+        let cards = cards(&shapes);
+        assert_eq!(cards.len(), 8);
+        assert_near(&cards[6], &[344.0, 1629.0, 328.0, 451.0], 0.01);
+        assert_near(&cards[7], &[0.0, 2096.0, 328.0, 340.0], 0.01);
+        // In Needs Attention, not the package table above it.
+        let top = |label: &str| {
+            texts(&shapes)
+                .into_iter()
+                .find(|t| t.0 == label && t.1.top() > 2096.0)
+                .map(|t| t.1.top())
+                .unwrap_or_else(|| panic!("no {label} in Needs Attention"))
+        };
+        // Attention rows grow with their wrapped captions and names: 77, 61, 61, 77.
+        let names: Vec<f32> = [
+            "MX-2038 was interrupted",
+            "laptop-baseline-2026-10",
+            "studio-pc-config",
+            "docker-image-exporter 0.3.1-beta",
+        ]
+        .map(top)
+        .to_vec();
+        assert_near(&names, &[2155.0, 2232.0, 2293.0, 2354.0], 0.01);
+        // Buttons centered on their rows: Edge's 28px buttons at 2167 and 2368.
+        assert_near(&[text(&shapes, "Recover").center().y], &[2181.0], 0.05);
+        assert_near(&[text(&shapes, "Review").center().y], &[2382.0], 0.05);
+        // Active Job's buttons at 1764, the second at 448.14.
+        assert_near(&[text(&shapes, "Pause").center().y], &[1778.0], 0.05);
+        let label = text(&shapes, "Open progress");
+        let button = rects(&shapes)
+            .into_iter()
+            .find(|r| r.rect.height() == 28.0 && r.rect.contains(label.center()))
+            .expect("Open progress button");
+        assert_near(&[button.rect.left()], &[448.14], 0.05);
     }
 
     /// When the title and the actions do not fit side by side, the actions wrap below.

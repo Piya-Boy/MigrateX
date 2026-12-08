@@ -1292,6 +1292,33 @@ mod tests {
         assert!(!texts(&shapes).iter().any(|t| t.0 == label));
     }
 
+    /// At the minimum window the Dashboard's device count runs past its card into the
+    /// page padding; `.content` clips at its padding box, so it stays visible.
+    #[test]
+    fn the_content_clips_at_its_padding_box() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let size = vec2(960.0, 2400.0);
+        frame(&ctx, &mut shell, size, vec![]);
+        let out = frame(&ctx, &mut shell, size, vec![]);
+        let count = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text() == "5 online · 1 offline" => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("device count");
+        let (text, clip) = count;
+        assert!(
+            text.right() > 240.0 + 24.0 + 672.0,
+            "overflows the page: {text:?}"
+        );
+        assert!(clip.right() >= text.right(), "{clip:?} cuts {text:?}");
+    }
+
     /// Icon-only controls carry the mockup's `aria-label`s.
     #[test]
     fn icon_controls_have_accessible_names() {

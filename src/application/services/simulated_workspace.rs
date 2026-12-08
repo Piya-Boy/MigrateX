@@ -690,6 +690,16 @@ mod tests {
         assert!((ws.state().jobs[0].pct - 45.2).abs() < 1e-4);
     }
 
+    /// `bgText` follows `jobsC.running`, which counts paused jobs too (Main.dc.html):
+    /// pausing never changes it, so `set_paused` leaves the tasks as they are.
+    #[test]
+    fn a_paused_job_keeps_the_agent_busy() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.set_paused(FOCUS_JOB, true).expect("paused");
+        assert_eq!(ws.state().job_counts().running, 1);
+        assert_eq!(ws.state().background_tasks.len(), 3);
+    }
+
     #[test]
     fn the_same_seed_gives_the_same_data() {
         let mut a = SimulatedWorkspace::new(11);
