@@ -525,6 +525,30 @@ pub fn needed_dependencies(state: &WorkspaceState) -> Vec<(&Dependency, Vec<&str
         .collect()
 }
 
+/// Something on the destination an item would overwrite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub id: String,
+    /// The id of the item that would overwrite it.
+    pub item: String,
+    /// What backing up the destination's copy takes, estimated, in MB.
+    pub backup_mb: u64,
+}
+
+/// The conflicts of the items to migrate (selected, and not set to Skip), in order.
+pub fn active_conflicts(state: &WorkspaceState) -> Vec<&Conflict> {
+    state
+        .conflicts
+        .iter()
+        .filter(|c| {
+            state
+                .items
+                .iter()
+                .any(|i| i.id == c.item && i.selected && i.method != Some(Method::Skip))
+        })
+        .collect()
+}
+
 /// Needed dependencies still waiting for a decision.
 pub fn pending_dependencies(state: &WorkspaceState) -> usize {
     needed_dependencies(state)
@@ -582,6 +606,8 @@ pub struct WorkspaceState {
     pub items: Vec<CatalogItem>,
     /// What the items need on the destination, with the user's decisions.
     pub dependencies: Vec<Dependency>,
+    /// What the items would overwrite on the destination.
+    pub conflicts: Vec<Conflict>,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -848,6 +874,7 @@ mod tests {
             },
             items: vec![],
             dependencies: vec![],
+            conflicts: vec![],
             tick: 0,
         };
         assert_eq!(

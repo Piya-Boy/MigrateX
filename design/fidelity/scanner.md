@@ -22,7 +22,7 @@ Compared 2026-12-08: the `Main.dc.html` board on the Scan step (`board_probe.py 
 
 ### Deviations
 
-- PLACEHOLDER: steps 8 to 16 (4 since `items.md`, 5 since `methods.md`, 6 since `deps.md`, 7 since `package.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 9 to 16 (4 since `items.md`, 5 since `methods.md`, 6 since `deps.md`, 7 since `package.md`, 8 since `backup.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - Simulate source change is the mockup's simulation control and is kept as it is; the real scanner must detect source changes itself.
 
 ### Approximations

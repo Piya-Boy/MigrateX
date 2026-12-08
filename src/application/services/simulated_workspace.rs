@@ -4,10 +4,10 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Decision, DepState,
-    Dependency, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind,
-    JobStatus, JobSummary, Method, Metric, Metrics, Notice, PackageSummary, PluginUpdate,
-    RunStatus, Scan, ScanCategory, Support, Validation, Workspace, WorkspaceState,
+    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Conflict, Decision,
+    DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
+    EventKind, JobStatus, JobSummary, Method, Metric, Metrics, Notice, PackageSummary,
+    PluginUpdate, RunStatus, Scan, ScanCategory, Support, Validation, Workspace, WorkspaceState,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -599,6 +599,18 @@ const CATALOG: [CatalogRow; 17] = {
 
 /// Categories Select recommended leaves alone (`selRec`).
 /// The mockup's `D.deps`: id, name, the items that need it, on the destination, info.
+/// `D.conflicts`: id and item; the backup size is `BackupCfg`'s estimate (`docs` 4200,
+/// `projects` 1800, anything else 40 MB).
+const CONFLICTS: [(&str, &str, u64); 7] = [
+    ("c1", "git", 40),
+    ("c2", "vscode", 40),
+    ("c3", "terminal", 40),
+    ("c4", "psprofile", 40),
+    ("c5", "docs", 4200),
+    ("c6", "projects", 1800),
+    ("c7", "chrome", 40),
+];
+
 const DEPENDENCIES: [(&str, &str, &[&str], DepState, &str); 7] = [
     (
         "wsl2",
@@ -903,6 +915,14 @@ impl SimulatedWorkspace {
                     dest,
                     info: info.to_owned(),
                     decision: None,
+                })
+                .collect(),
+            conflicts: CONFLICTS
+                .iter()
+                .map(|&(id, item, backup_mb)| Conflict {
+                    id: id.to_owned(),
+                    item: item.to_owned(),
+                    backup_mb,
                 })
                 .collect(),
             tick: 0,
@@ -1532,6 +1552,29 @@ mod tests {
         ws.set_method("ssh", Some(Method::Export));
         ws.clear_selection();
         assert_eq!(method(&ws, "ssh"), None);
+    }
+
+    #[test]
+    fn conflicts_follow_the_items() {
+        use crate::application::services::workspace::active_conflicts;
+        let mut ws = SimulatedWorkspace::new(1);
+        let ids = |ws: &SimulatedWorkspace| -> Vec<String> {
+            active_conflicts(ws.state())
+                .into_iter()
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        assert!(ids(&ws).is_empty(), "nothing selected");
+        let items = ["docs", "git", "chrome", "rust"].map(String::from);
+        ws.set_selected(&items, true);
+        ws.set_method("chrome", Some(Method::Skip));
+        assert_eq!(ids(&ws), ["c1", "c5"], "in order; none for a skipped item");
+        ws.set_method("chrome", None);
+        assert_eq!(
+            ids(&ws),
+            ["c1", "c5", "c7"],
+            "an unset method still migrates"
+        );
     }
 
     #[test]

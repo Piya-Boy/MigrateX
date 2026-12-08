@@ -79,6 +79,10 @@ const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be w
      the encrypted package. Anyone with the package and passphrase can use them.\n\nOnly \
      continue if you need them on the destination.";
 
+/// The Turn off backups confirmation (`toggleOverwrite`).
+const DISABLE_BACKUPS_TITLE: &str = "Turn off backups?";
+const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destination will not      be saved. This cannot be undone from MigrateX.";
+
 impl Default for Shell {
     fn default() -> Self {
         Self {
@@ -730,6 +734,24 @@ impl Shell {
                     }
                 });
             }
+            Dialog::Confirm(Confirmation::DisableBackups) => {
+                overlay::modal_header(ui, Tone::Err, Icon::Alert, DISABLE_BACKUPS_TITLE);
+                overlay::modal_body(ui, |ui| {
+                    overlay::modal_text(ui, DISABLE_BACKUPS_BODY);
+                });
+                overlay::modal_footer(ui, |ui| {
+                    if Button::new("Cancel").show(ui).clicked() {
+                        close = true;
+                    }
+                    if Button::new("Turn off backups")
+                        .kind(Kind::Danger)
+                        .show(ui)
+                        .clicked()
+                    {
+                        yes = true;
+                    }
+                });
+            }
             Dialog::Confirm(Confirmation::ApproveAgent) => {
                 let title = format!("Start the MigrateX Agent on {destination_name}?");
                 overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -759,6 +781,9 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::IncludeSecrets) => {
                     self.pages.migration.package.secrets = true;
+                }
+                Dialog::Confirm(Confirmation::DisableBackups) => {
+                    self.pages.migration.backup.overwrite = false;
                 }
                 Dialog::About | Dialog::Quit => {}
             }
@@ -1476,6 +1501,33 @@ mod tests {
         assert_eq!(again.chars().count(), 29, "replaced, not appended");
         shell.apply(Intent::NewMigration, &mut ws);
         assert_eq!(shell.pages.migration.package.passphrase.as_str(), "");
+    }
+
+    /// `toggleOverwrite`: only "Turn off backups" in the danger dialog turns backups
+    /// off; a new migration turns them back on.
+    #[test]
+    fn backups_are_turned_off_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::Confirm(Confirmation::DisableBackups), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, DISABLE_BACKUPS_TITLE);
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
+        assert_eq!(shell.dialog, None);
+        assert!(shell.pages.migration.backup.overwrite);
+        shell.apply(Intent::Confirm(Confirmation::DisableBackups), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(
+            &ctx,
+            &mut shell,
+            text_rect(&shapes, "Turn off backups").center(),
+        );
+        assert_eq!(shell.dialog, None);
+        assert!(!shell.pages.migration.backup.overwrite);
+        assert!(!shell.pages.migration.package.secrets, "not the secrets");
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert!(shell.pages.migration.backup.overwrite);
     }
 
     /// `toggleSecrets`: only "Include secrets" in the danger dialog turns secrets on.
