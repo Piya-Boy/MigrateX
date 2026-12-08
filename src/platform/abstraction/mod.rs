@@ -115,6 +115,10 @@ pub trait VariableStore {
     /// Remove the variable, to roll a restore back. Removing one that is not set is
     /// not an error.
     fn remove_variable(&mut self, name: &str) -> Result<(), StoreError>;
+
+    /// Tell running programs that variables changed, once after a batch of writes.
+    /// May wait for other programs: never call it on the UI thread.
+    fn announce_changes(&mut self) -> Result<(), StoreError>;
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.

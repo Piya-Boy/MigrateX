@@ -166,6 +166,31 @@ pub struct RestoreReport {
     /// Dependencies the user approved for install. None is installed: no installer
     /// exists yet.
     pub not_installed: Vec<String>,
+    /// Whether running programs were told about the written variables.
+    pub announcement: Announcement,
+}
+
+/// Telling running programs about changed variables, once per restore or rollback.
+/// A failure changes no item's outcome: the values were written, but programs started
+/// before signing out again may not see them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Announcement {
+    /// Nothing was changed, so nothing was announced.
+    NotNeeded,
+    /// The announcement was sent. Windows does not say which programs acted on it.
+    Sent,
+    Failed(StoreError),
+}
+
+/// Announces once if anything changed.
+fn announce(changed: bool, store: &mut dyn VariableStore) -> Announcement {
+    if !changed {
+        return Announcement::NotNeeded;
+    }
+    match store.announce_changes() {
+        Ok(()) => Announcement::Sent,
+        Err(e) => Announcement::Failed(e),
+    }
 }
 
 /// Restore `job`'s items from `package` into `store`, recording each outcome in the
@@ -271,9 +296,13 @@ pub fn restore(
             });
         report(job, id, result, risky)?;
     }
+    let changed = items
+        .iter()
+        .any(|i| matches!(i.result, ItemResult::Written { .. }));
     Ok(RestoreReport {
         items,
         not_installed,
+        announcement: announce(changed, store),
     })
 }
 
@@ -293,14 +322,19 @@ pub enum RollbackResult {
     WriteFailed(StoreError),
 }
 
+/// What a rollback did, item by item, and whether running programs were told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollbackReport {
+    /// Each written item, newest first.
+    pub items: Vec<(ItemId, RollbackResult)>,
+    pub announcement: Announcement,
+}
+
 /// Rolls back every variable `report` says was written, newest first. Each value is
 /// read first and put back only while it still holds what the restore wrote. The job's
 /// outcomes are not changed: the report of the rollback says what was undone.
-pub fn roll_back(
-    report: &RestoreReport,
-    store: &mut dyn VariableStore,
-) -> Vec<(ItemId, RollbackResult)> {
-    report
+pub fn roll_back(report: &RestoreReport, store: &mut dyn VariableStore) -> RollbackReport {
+    let items: Vec<_> = report
         .items
         .iter()
         .rev()
@@ -315,7 +349,14 @@ pub fn roll_back(
             )),
             _ => None,
         })
-        .collect()
+        .collect();
+    let changed = items
+        .iter()
+        .any(|(_, r)| matches!(r, RollbackResult::Restored | RollbackResult::Removed));
+    RollbackReport {
+        announcement: announce(changed, store),
+        items,
+    }
 }
 
 fn roll_back_variable(
@@ -469,6 +510,9 @@ pub(crate) mod tests {
         pub(crate) values: Vec<(String, ComponentValue)>,
         pub(crate) fail_read: bool,
         pub(crate) fail_write: bool,
+        pub(crate) fail_announce: bool,
+        /// How many times running programs were told about changes.
+        pub(crate) announced: usize,
     }
 
     impl FakeStore {
@@ -512,6 +556,14 @@ pub(crate) mod tests {
                 return Err(StoreError("remove refused".to_owned()));
             }
             self.values.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            Ok(())
+        }
+
+        fn announce_changes(&mut self) -> Result<(), StoreError> {
+            if self.fail_announce {
+                return Err(StoreError("announce refused".to_owned()));
+            }
+            self.announced += 1;
             Ok(())
         }
     }
@@ -999,8 +1051,10 @@ pub(crate) mod tests {
             restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
         // LANG was already equal, so only PATH and EDITOR were written.
         let undone = roll_back(&report, &mut store);
+        assert_eq!(store.announced, 2, "once for restore, once for rollback");
+        assert_eq!(undone.announcement, Announcement::Sent);
         assert_eq!(
-            undone,
+            undone.items,
             [
                 (id("var:editor"), RollbackResult::Removed),
                 (id("var:path"), RollbackResult::Restored),
@@ -1013,11 +1067,15 @@ pub(crate) mod tests {
         store.fail_write = true;
         assert_eq!(
             roll_back(&report, &mut store),
-            [
-                (id("var:editor"), RollbackResult::AlreadyAsBefore),
-                (id("var:path"), RollbackResult::AlreadyAsBefore),
-            ]
+            RollbackReport {
+                items: vec![
+                    (id("var:editor"), RollbackResult::AlreadyAsBefore),
+                    (id("var:path"), RollbackResult::AlreadyAsBefore),
+                ],
+                announcement: Announcement::NotNeeded,
+            }
         );
+        assert_eq!(store.announced, 2);
     }
 
     #[test]
@@ -1030,7 +1088,7 @@ pub(crate) mod tests {
         store
             .values
             .push(("EDITOR".to_owned(), Text("nano".to_owned())));
-        let undone = roll_back(&report, &mut store);
+        let undone = roll_back(&report, &mut store).items;
         assert!(undone.contains(&(id("var:editor"), RollbackResult::ChangedSinceRestore)));
         assert_eq!(store.get("EDITOR"), Some(&Text("nano".to_owned())));
         assert!(undone.contains(&(id("var:lang"), RollbackResult::Removed)));
@@ -1056,6 +1114,9 @@ pub(crate) mod tests {
             restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
         store.fail_write = true;
         let undone = roll_back(&report, &mut store);
+        // Nothing was undone, so nothing is announced.
+        assert_eq!(undone.announcement, Announcement::NotNeeded);
+        let undone = undone.items;
         assert!(undone.contains(&(
             id("var:editor"),
             RollbackResult::WriteFailed(StoreError("write refused".to_owned()))
@@ -1065,10 +1126,56 @@ pub(crate) mod tests {
             RollbackResult::WriteFailed(StoreError("remove refused".to_owned()))
         )));
         store.fail_read = true;
-        assert!(roll_back(&report, &mut store).contains(&(
+        assert!(roll_back(&report, &mut store).items.contains(&(
             id("var:path"),
             RollbackResult::ReadFailed(StoreError("read refused".to_owned()))
         )));
+    }
+
+    #[test]
+    fn changes_are_announced_once_and_only_when_made() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(report.announcement, Announcement::Sent);
+        assert_eq!(store.announced, 1, "three writes, one announcement");
+
+        let mut store = FakeStore::with(&[
+            ("PATH", Expandable(r"C:\tools;%USERPROFILE%\bin".to_owned())),
+            ("EDITOR", Text("code".to_owned())),
+            ("LANG", Text("th_TH".to_owned())),
+        ]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(report.announcement, Announcement::NotNeeded);
+        assert_eq!(store.announced, 0);
+    }
+
+    #[test]
+    fn a_failed_announcement_changes_no_outcome() {
+        let mut store = FakeStore {
+            fail_announce: true,
+            ..FakeStore::default()
+        };
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            report.announcement,
+            Announcement::Failed(StoreError("announce refused".to_owned()))
+        );
+        assert_eq!(
+            result(&report, "var:editor").1,
+            Some(CompletionState::Completed)
+        );
+        assert_eq!(store.get("EDITOR"), Some(&Text("code".to_owned())));
+        assert_eq!(
+            roll_back(&report, &mut store).announcement,
+            Announcement::Failed(StoreError("announce refused".to_owned()))
+        );
+        assert_eq!(store.get("EDITOR"), None, "the rollback still ran");
     }
 
     #[test]

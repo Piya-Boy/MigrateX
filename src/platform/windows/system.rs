@@ -1,6 +1,7 @@
-//! Read-only system information through `windows-sys`: physical memory, fixed drives,
-//! and display adapters. One of the files allowed to contain `unsafe` code (ADR 0003, amended).
-//! Every call here only queries; none changes the system (`SPEC.md` §6).
+//! System information through `windows-sys`: physical memory, fixed drives, and
+//! display adapters. One of the files allowed to contain `unsafe` code (ADR 0003,
+//! amended). Every call here only queries (`SPEC.md` §6), except the one broadcast
+//! that tells running programs the environment changed after a restore (ADR 0005).
 #![expect(
     unsafe_code,
     reason = "Win32 system information calls through windows-sys (ADR 0003)"
@@ -16,6 +17,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
 
 /// Installed physical memory in bytes (`MEMORYSTATUSEX::ullTotalPhys`). `None` if the
 /// query fails.
@@ -96,6 +100,37 @@ fn root_path(letter: char) -> Vec<u16> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect()
+}
+
+/// How long the broadcast waits for each top-level window, in milliseconds. Windows
+/// waits for the windows one by one, so the worst case is this times the number of
+/// top-level windows; a window that does not respond is skipped at once
+/// (`SMTO_ABORTIFHUNG`).
+const BROADCAST_TIMEOUT_MS: u32 = 5_000;
+
+/// Tells running programs that the environment changed (`WM_SETTINGCHANGE` with
+/// "Environment", sent to all top-level windows), so Explorer starts new programs with
+/// the restored values. `true` when the broadcast finished; Windows gives no result per
+/// window. Blocks until every window answered or timed out: never call it on the UI
+/// thread.
+pub fn broadcast_environment_change() -> bool {
+    let area: Vec<u16> = "Environment".encode_utf16().chain([0]).collect();
+    let mut result: usize = 0;
+    // SAFETY: `area` is NUL-terminated UTF-16, as the wide API requires for lParam, and
+    // outlives the call. `result` is a live, writable out pointer. wParam is 0, as the
+    // message requires from a sender; the flag and timeout are plain values.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            area.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            BROADCAST_TIMEOUT_MS,
+            &mut result,
+        )
+    };
+    sent != 0
 }
 
 /// Most display adapter indexes read. The documented end is the first index the call
