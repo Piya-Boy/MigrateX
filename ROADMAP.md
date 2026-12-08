@@ -183,7 +183,9 @@ The approved Package step encrypts every package ('It is encrypted automatically
 
 | Slice | Status | Notes |
 |---|---|---|
-| Permission model | Pending | Declared permissions, validation before activation, the user's review, revalidation on a version change, isolated storage layout (`SECURITY.md` §9.1, §9.2). Independent of the runtime; builds on `domain::entities::plugin`. Item 10's plugin permission review is handed off here. |
+| Permission model | Completed | Item 2 already built it in `domain::entities::plugin`: declared permissions, all ungranted on install, `enable()` only with every permission granted, revoking disables, and a new version is reviewed again (`SECURITY.md` §9.2). The user's review screen is item 16. Item 10's plugin permission review is covered here. |
+| Version pinning, rollback, safe ids | Completed | 2026-12-08. `Plugin::update` is refused while pinned; `roll_back(version, permissions)` goes only to a version installed before (`history()`, oldest first) and pins it (Plugins mockup: 'rolled back ... and pinned', `SECURITY.md` §9.4); moving to the current version is refused; grants carry over only for unchanged permissions, as before. Plugin ids must be safe folder names on every OS, so isolated storage cannot point outside its folder (`SECURITY.md` §9.1): 1 to 64 lowercase ASCII letters, digits, `-`, `_`, `.`, starting with a letter or digit, not ending in `.`, not a Windows device name (`con`, `nul.txt`, `com1`). |
+| Storage folders, sources, dependencies, install events | Pending | A storage folder per plugin, named by its id, created on install and removed on uninstall (Plugins mockup: 'its isolated storage is removed'); sources are never trusted automatically; plugin dependencies tracked; installation and update events recorded in the audit log (`SECURITY.md` §9.4). |
 | Runtime host and protocol | Blocked | Q-004: which runtime types (external process, WebAssembly, native) and crates. |
 
 ### Item 10 progress

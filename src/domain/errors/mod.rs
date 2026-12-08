@@ -195,7 +195,15 @@ impl std::error::Error for EntryPathError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginError {
     BlankId,
+    /// The id is not safe as a storage folder name (`Plugin::new`).
+    UnsafeId,
     BlankVersion,
+    /// The plugin already has this version.
+    SameVersion,
+    /// The plugin is pinned to its version; unpin it to update.
+    Pinned,
+    /// A rollback goes only to a version installed before.
+    NotInHistory(String),
     /// The same permission is declared twice.
     DuplicatePermission(PluginPermission),
     /// The plugin does not declare this permission, so it cannot be granted or revoked.
@@ -208,7 +216,13 @@ impl fmt::Display for PluginError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BlankId => f.write_str("plugin id is blank"),
+            Self::UnsafeId => f.write_str(
+                "plugin id must be lowercase letters, digits, '-', '_' or '.', and not a device name",
+            ),
             Self::BlankVersion => f.write_str("plugin version is blank"),
+            Self::SameVersion => f.write_str("the plugin already has this version"),
+            Self::Pinned => f.write_str("the plugin is pinned to its version; unpin it to update"),
+            Self::NotInHistory(v) => write!(f, "version {v:?} was not installed before"),
             Self::DuplicatePermission(p) => write!(f, "permission {:?} is declared twice", p.scope),
             Self::NotDeclared(p) => write!(f, "plugin does not declare permission {:?}", p.scope),
             Self::PermissionsNotGranted(p) => {

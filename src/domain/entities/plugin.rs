@@ -2,7 +2,9 @@
 //!
 //! Plugins are untrusted until the user authorizes them. Every declared permission
 //! starts ungranted, a plugin runs only with all of them granted, and a new version
-//! is reviewed again (`SECURITY.md` §9.2).
+//! is reviewed again (`SECURITY.md` §9.2). A pinned plugin is not updated; a rollback
+//! returns to an earlier installed version and pins it (`SECURITY.md` §9.4, Plugins
+//! mockup: "rolled back ... and pinned").
 
 use crate::domain::errors::PluginError;
 
@@ -66,10 +68,39 @@ pub struct Plugin {
     trust: PluginTrust,
     permissions: Vec<Declared>,
     enabled: bool,
+    pinned: bool,
+    /// Versions installed before, oldest first, without the current one.
+    history: Vec<String>,
+}
+
+/// Longest plugin id. The id names the plugin's storage folder.
+pub const MAX_ID_LEN: usize = 64;
+
+/// Whether `id` is safe as a folder name on every supported OS, so a plugin's isolated
+/// storage cannot point outside its own folder (`SECURITY.md` §9.1): 1 to
+/// [`MAX_ID_LEN`] lowercase ASCII letters, digits, `-`, `_` and `.`; starting with a
+/// letter or digit; not ending in `.`; and not a Windows device name such as `con` or
+/// `com1`, with or without an extension.
+fn is_safe_id(id: &str) -> bool {
+    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let stem = id.split('.').next().unwrap_or(id);
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
+    (1..=MAX_ID_LEN).contains(&id.len())
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        })
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && !id.ends_with('.')
+        && !DEVICES.contains(&stem)
+        && !numbered("com")
+        && !numbered("lpt")
 }
 
 impl Plugin {
-    /// A disabled plugin with every permission ungranted.
+    /// A disabled, unpinned plugin with every permission ungranted.
     pub fn new(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -81,6 +112,9 @@ impl Plugin {
         let id = id.into();
         if id.trim().is_empty() {
             return Err(PluginError::BlankId);
+        }
+        if !is_safe_id(&id) {
+            return Err(PluginError::UnsafeId);
         }
         let version = version.into();
         if version.trim().is_empty() {
@@ -94,6 +128,8 @@ impl Plugin {
             trust,
             permissions: ungranted(permissions)?,
             enabled: false,
+            pinned: false,
+            history: Vec::new(),
         })
     }
 
@@ -126,18 +162,64 @@ impl Plugin {
         self.enabled = false;
     }
 
-    /// Moves to another version (an update or a rollback) with the permissions that
-    /// version declares. Grants carry over only for permissions declared unchanged;
-    /// anything new or changed starts ungranted, and if any permission is ungranted
-    /// the plugin is disabled until the user reviews it (`SECURITY.md` §9.2).
-    pub fn change_version(
+    /// Updates to `version`. Refused while the plugin is pinned.
+    pub fn update(
         &mut self,
         version: impl Into<String>,
         permissions: Vec<PluginPermission>,
     ) -> Result<(), PluginError> {
-        let version = version.into();
+        if self.pinned {
+            return Err(PluginError::Pinned);
+        }
+        self.change_version(version.into(), permissions)
+    }
+
+    /// Returns to `version`, installed earlier, and pins it so it does not update on
+    /// its own.
+    pub fn roll_back(
+        &mut self,
+        version: &str,
+        permissions: Vec<PluginPermission>,
+    ) -> Result<(), PluginError> {
+        if !self.history.iter().any(|v| v == version) {
+            return Err(PluginError::NotInHistory(version.to_owned()));
+        }
+        self.change_version(version.to_owned(), permissions)?;
+        self.pinned = true;
+        Ok(())
+    }
+
+    pub fn pin(&mut self) {
+        self.pinned = true;
+    }
+
+    pub fn unpin(&mut self) {
+        self.pinned = false;
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// Versions installed before, oldest first, without the current one.
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
+    /// Moves to another version with the permissions that version declares. Grants
+    /// carry over only for permissions declared unchanged; anything new or changed
+    /// starts ungranted, and if any permission is ungranted the plugin is disabled
+    /// until the user reviews it (`SECURITY.md` §9.2).
+    fn change_version(
+        &mut self,
+        version: String,
+        permissions: Vec<PluginPermission>,
+    ) -> Result<(), PluginError> {
         if version.trim().is_empty() {
             return Err(PluginError::BlankVersion);
+        }
+        if version == self.version {
+            return Err(PluginError::SameVersion);
         }
         let mut next = ungranted(permissions)?;
         for declared in &mut next {
@@ -146,7 +228,9 @@ impl Plugin {
                 .iter()
                 .any(|old| old.granted && old.permission == declared.permission);
         }
-        self.version = version;
+        self.history.retain(|v| *v != version);
+        let previous = std::mem::replace(&mut self.version, version);
+        self.history.push(previous);
         self.permissions = next;
         if self.ungranted().next().is_some() {
             self.enabled = false;
@@ -318,7 +402,7 @@ mod tests {
         p.enable().expect("all granted");
 
         // Unchanged permissions keep their grants.
-        p.change_version("2.1.1", vec![start_tool(), connect()])
+        p.update("2.1.1", vec![start_tool(), connect()])
             .expect("valid");
         assert!(p.is_enabled());
         assert_eq!(p.version(), "2.1.1");
@@ -329,22 +413,22 @@ mod tests {
             "Connect to any host",
             PermissionRisk::High,
         );
-        p.change_version("3.0.0", vec![start_tool(), wider.clone()])
+        p.update("3.0.0", vec![start_tool(), wider.clone()])
             .expect("valid");
         assert!(!p.is_enabled());
         assert_eq!(p.ungranted().collect::<Vec<_>>(), [&wider]);
         assert!(p.is_granted(&start_tool()));
 
         // A grant dropped by an earlier change is not restored by a rollback.
-        p.change_version("2.1.0", vec![start_tool(), connect()])
-            .expect("valid");
+        p.roll_back("2.1.0", vec![start_tool(), connect()])
+            .expect("installed before");
         assert!(!p.is_granted(&connect()));
     }
 
     #[test]
     fn version_change_never_grants() {
         let mut p = plugin();
-        p.change_version("2.2.0", vec![start_tool(), connect()])
+        p.update("2.2.0", vec![start_tool(), connect()])
             .expect("valid");
         assert_eq!(p.ungranted().count(), 2);
         assert_eq!(
@@ -376,10 +460,76 @@ mod tests {
             Err(PluginError::DuplicatePermission(connect()))
         );
         let mut p = plugin();
+        assert_eq!(p.update(" ", vec![]), Err(PluginError::BlankVersion));
+        assert_eq!(p.update("2.1.0", vec![]), Err(PluginError::SameVersion));
+        assert_eq!(p.version(), "2.1.0");
+        assert!(p.history().is_empty());
+    }
+
+    #[test]
+    fn ids_are_safe_folder_names() {
+        let new = |id: &str| {
+            Plugin::new(
+                id,
+                "x",
+                "1.0",
+                PluginRuntime::ExternalProcess,
+                PluginTrust::Unverified,
+                vec![],
+            )
+            .map(|_| ())
+        };
+        for good in [
+            "a", "db-dump", "x_1.2", "com", "com10", "lpt", "console", "nul-tool",
+        ] {
+            assert_eq!(new(good), Ok(()), "{good}");
+        }
+        let long = "a".repeat(MAX_ID_LEN + 1);
+        for bad in [
+            "..", "../x", "a/b", "a\\b", "C:x", "Db", ".hidden", "-a", "a.", "con", "CON",
+            "nul.txt", "com1", "lpt9.log", "aux", "prn", "a b", "é", &long,
+        ] {
+            assert_eq!(new(bad), Err(PluginError::UnsafeId), "{bad}");
+        }
+        assert_eq!(new(&"a".repeat(MAX_ID_LEN)), Ok(()));
+    }
+
+    #[test]
+    fn a_pinned_plugin_is_not_updated() {
+        let mut p = plugin();
+        p.pin();
         assert_eq!(
-            p.change_version(" ", vec![]),
-            Err(PluginError::BlankVersion)
+            p.update("2.2.0", vec![start_tool(), connect()]),
+            Err(PluginError::Pinned)
         );
         assert_eq!(p.version(), "2.1.0");
+        p.unpin();
+        p.update("2.2.0", vec![start_tool(), connect()])
+            .expect("unpinned");
+        assert_eq!(p.version(), "2.2.0");
+    }
+
+    #[test]
+    fn rollback_returns_to_an_installed_version_and_pins_it() {
+        let mut p = plugin();
+        p.update("2.2.0", vec![start_tool(), connect()])
+            .expect("valid");
+        p.update("2.3.0", vec![start_tool(), connect()])
+            .expect("valid");
+        assert_eq!(p.history(), ["2.1.0", "2.2.0"]);
+        assert_eq!(
+            p.roll_back("1.0.0", vec![]),
+            Err(PluginError::NotInHistory("1.0.0".to_owned()))
+        );
+        assert!(!p.is_pinned());
+        p.roll_back("2.1.0", vec![start_tool(), connect()])
+            .expect("installed before");
+        assert_eq!(p.version(), "2.1.0");
+        assert!(p.is_pinned());
+        assert_eq!(p.history(), ["2.2.0", "2.3.0"]);
+        assert_eq!(
+            p.update("2.3.0", vec![start_tool(), connect()]),
+            Err(PluginError::Pinned)
+        );
     }
 }
