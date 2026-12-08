@@ -31,7 +31,7 @@ Compared 2026-12-09.
 
 ### Deviations
 
-- PLACEHOLDER: steps 9 to 16 (7 since `package.md`, 8 since `backup.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 10 to 16 (7 since `package.md`, 8 since `backup.md`, 9 since `transfer.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - The mockup names each decision group (`role="group" aria-label="Decision for {{d.name}}"`); `form::seg` sets no group name, so a screen reader hears the same "Install on destination" and "Skip" on every card without the dependency's name.
 
 ### Approximations
