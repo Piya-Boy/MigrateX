@@ -434,6 +434,8 @@ pub struct CatalogItem {
     /// What migrating it involves, in a sentence.
     pub note: String,
     pub selected: bool,
+    /// How the user chose to migrate it; only a selected item has one.
+    pub method: Option<Method>,
 }
 
 impl CatalogItem {
@@ -441,6 +443,14 @@ impl CatalogItem {
     pub fn locked(&self) -> bool {
         self.support == Support::None
     }
+}
+
+/// Selected items without a method yet.
+pub fn unset_methods(items: &[CatalogItem]) -> usize {
+    items
+        .iter()
+        .filter(|i| i.selected && i.method.is_none())
+        .count()
 }
 
 /// The selected items' total size before compression, in MB.
@@ -569,6 +579,13 @@ pub trait Workspace {
 
     /// Deselects every item (also when a new migration starts).
     fn clear_selection(&mut self);
+
+    /// Sets or clears a selected item's method. A method the item does not offer, or an
+    /// item not selected, is refused. Deselecting an item clears its method.
+    fn set_method(&mut self, id: &str, method: Option<Method>);
+
+    /// Gives every selected item without a method its recommended one.
+    fn apply_recommended_methods(&mut self) -> Notice;
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.

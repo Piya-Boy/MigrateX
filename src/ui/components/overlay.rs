@@ -549,7 +549,11 @@ mod tests {
         let text_x = shapes
             .iter()
             .find_map(|s| match s {
-                Shape::Text(t) if t.galley.text() == message => Some(t.pos),
+                Shape::Text(t)
+                    if crate::ui::pages::test_support::unwrapped(t.galley.text()) == message =>
+                {
+                    Some(t.pos)
+                }
                 _ => None,
             })
             .expect("message");

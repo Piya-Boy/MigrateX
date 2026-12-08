@@ -599,6 +599,8 @@ const CATALOG: [CatalogRow; 17] = {
 
 /// Categories Select recommended leaves alone (`selRec`).
 const NOT_RECOMMENDED: [&str; 2] = ["Secrets", "Drivers"];
+const RECOMMENDED_METHODS: &str =
+    "Recommended methods applied to unset items. Review each row before continuing.";
 const RECOMMENDED_SELECTED: &str =
     "Recommended items selected. Secrets stay unselected on purpose.";
 
@@ -826,6 +828,7 @@ impl SimulatedWorkspace {
                             recommended,
                             note: note.to_owned(),
                             selected: false,
+                            method: None,
                         }
                     },
                 )
@@ -1099,6 +1102,9 @@ impl Workspace for SimulatedWorkspace {
     fn toggle_item(&mut self, id: &str) {
         if let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) {
             item.selected = !item.selected && !item.locked();
+            if !item.selected {
+                item.method = None;
+            }
         }
     }
 
@@ -1106,6 +1112,9 @@ impl Workspace for SimulatedWorkspace {
         for item in &mut self.state.items {
             if ids.contains(&item.id) {
                 item.selected = on && !item.locked();
+                if !item.selected {
+                    item.method = None;
+                }
             }
         }
     }
@@ -1125,6 +1134,29 @@ impl Workspace for SimulatedWorkspace {
     fn clear_selection(&mut self) {
         for item in &mut self.state.items {
             item.selected = false;
+            item.method = None;
+        }
+    }
+
+    fn set_method(&mut self, id: &str, method: Option<Method>) {
+        let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) else {
+            return;
+        };
+        let offered = method.is_none_or(|m| item.methods.contains(&m));
+        if item.selected && offered {
+            item.method = method;
+        }
+    }
+
+    fn apply_recommended_methods(&mut self) -> Notice {
+        for item in &mut self.state.items {
+            if item.selected && item.method.is_none() {
+                item.method = item.recommended;
+            }
+        }
+        Notice {
+            text: RECOMMENDED_METHODS.to_owned(),
+            kind: EventKind::Info,
         }
     }
 }
@@ -1369,6 +1401,49 @@ mod tests {
 
     /// `sims.scan`: one category a second to ten; a source change makes the snapshot
     /// stale, and re-validating reads again from the seventh category.
+    /// Methods only for selected items and only those the item offers; recommended
+    /// ones fill the gaps; deselecting drops the method (`selectItem`).
+    #[test]
+    fn methods_follow_the_selection() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let method = |ws: &SimulatedWorkspace, id: &str| {
+            ws.state()
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .and_then(|i| i.method)
+        };
+        ws.set_method("pg", Some(Method::Dump));
+        assert_eq!(method(&ws, "pg"), None, "not selected");
+        let ids = ["pg", "ssh", "vscode"].map(String::from);
+        ws.set_selected(&ids, true);
+        ws.set_method("pg", Some(Method::Copy));
+        assert_eq!(method(&ws, "pg"), None, "not offered");
+        ws.set_method("pg", Some(Method::Skip));
+        assert_eq!(method(&ws, "pg"), Some(Method::Skip));
+        assert_eq!(
+            crate::application::services::workspace::unset_methods(&ws.state().items),
+            2
+        );
+        let notice = ws.apply_recommended_methods();
+        assert_eq!(notice.text, RECOMMENDED_METHODS);
+        assert_eq!(method(&ws, "pg"), Some(Method::Skip), "set rows stay");
+        assert_eq!(method(&ws, "ssh"), Some(Method::Skip));
+        assert_eq!(method(&ws, "vscode"), Some(Method::Reinstall));
+        assert_eq!(method(&ws, "git"), None, "unselected rows stay unset");
+        ws.set_method("vscode", None);
+        assert_eq!(method(&ws, "vscode"), None);
+        ws.set_method("vscode", Some(Method::Copy));
+        ws.toggle_item("vscode");
+        ws.toggle_item("vscode");
+        assert_eq!(method(&ws, "vscode"), None, "deselecting drops it");
+        ws.set_selected(&ids[..1], false);
+        assert_eq!(method(&ws, "pg"), None);
+        ws.set_method("ssh", Some(Method::Export));
+        ws.clear_selection();
+        assert_eq!(method(&ws, "ssh"), None);
+    }
+
     #[test]
     fn selection_skips_locked_items_and_secrets() {
         let mut ws = SimulatedWorkspace::new(1);

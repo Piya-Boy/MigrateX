@@ -7,7 +7,7 @@ pub mod test_support;
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::application::services::workspace::{DeviceKind, WorkspaceState};
+use crate::application::services::workspace::{DeviceKind, Method, WorkspaceState};
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
 use crate::ui::navigation::{Page, Route};
@@ -48,6 +48,10 @@ pub enum Intent {
     SelectRecommended,
     /// Deselect every item (Clear selection).
     ClearSelection,
+    /// Set or clear a selected item's method (`setMethod`).
+    SetMethod(String, Option<Method>),
+    /// Give unset rows their recommended method (`applyRec`).
+    ApplyRecommendedMethods,
     /// Grant administrator rights for the session (`elevate`).
     GrantElevation,
 }

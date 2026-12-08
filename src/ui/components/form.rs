@@ -23,6 +23,11 @@ const CONTROL_RADIUS: u8 = 7;
 const CONTROL_PAD: f32 = 10.0;
 /// Chromium's own inline padding inside a `<select>`, added to the CSS padding.
 const SELECT_INNER_PAD: f32 = 4.0;
+/// The box Chromium keeps for a `<select>`'s arrow inside its padding: a long label is
+/// cut 27px from the right edge (Edge, Migration Methods).
+const SELECT_ARROW_BOX: f32 = 16.0;
+/// A `<select>`'s width beyond its widest option: padding, border, and the arrow.
+const SELECT_CHROME: f32 = 42.6;
 /// `.search .input{padding-left:30px}`; the icon sits at 9px.
 const SEARCH_PAD: f32 = 30.0;
 const SEARCH_ICON_X: f32 = 9.0;
@@ -182,6 +187,21 @@ impl<'a> Input<'a> {
     }
 }
 
+/// A `<select>`'s automatic width in Chromium: its widest option, the padding, and the
+/// arrow (`SELECT_CHROME`, from Edge: 123 wide for "Unsupported").
+pub fn select_width(ui: &Ui, options: &[&str]) -> f32 {
+    let widest = options
+        .iter()
+        .map(|o| {
+            CONTROL_TEXT
+                .galley(ui, o, Color32::PLACEHOLDER, None)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    widest + SELECT_CHROME
+}
+
 /// `.select`: a closed `<select>` showing `options[selected]`, with Chromium's arrow.
 /// Clicking opens a list in the `.menu` style; arrow keys step through the options when
 /// it has focus. The response is `changed()` when the selection changed.
@@ -208,7 +228,8 @@ pub fn select(
         if let Some(label) = options.get(*selected) {
             let g = CONTROL_TEXT.galley(ui, label, p.text, None);
             let x = rect.left() + BORDER + CONTROL_PAD + SELECT_INNER_PAD;
-            let clip = Rect::from_x_y_ranges(x..=rect.right() - 20.0, rect.y_range());
+            let right = rect.right() - BORDER - CONTROL_PAD - SELECT_ARROW_BOX;
+            let clip = Rect::from_x_y_ranges(x..=right, rect.y_range());
             let pos = pos2(x, rect.center().y - g.size().y / 2.0);
             ui.painter().with_clip_rect(clip).galley(pos, g, p.text);
         }
@@ -944,6 +965,48 @@ mod tests {
     };
 
     use super::*;
+
+    /// A label longer than the select is cut where Edge cuts it: 27px from the right
+    /// edge, short of the arrow.
+    #[test]
+    fn a_long_label_is_cut_before_the_arrow() {
+        let ctx = ctx(ThemePreference::Light);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let mut picked = 0;
+            let long = ["Export / import configuration (recommended)"];
+            select(ui, "long", &mut picked, &long, Some(120.0), true);
+        });
+        out.textures_delta.clear();
+        let left = out.shapes.iter().find_map(|c| match &c.shape {
+            eframe::egui::Shape::Text(t) if t.galley.text().starts_with("Export") => {
+                Some((t.pos.x, c.clip_rect.max.x))
+            }
+            _ => None,
+        });
+        let (x, cut) = left.expect("the label");
+        let start = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                eframe::egui::Shape::Rect(r) if r.rect.width() == 120.0 => Some(r.rect.min.x),
+                _ => None,
+            })
+            .expect("the box");
+        assert_eq!(cut - start, 120.0 - 27.0);
+        assert_eq!(x - start, 15.0);
+    }
+
+    /// Edge sizes the Support filter of Item Selection 123 wide.
+    #[test]
+    fn select_width_matches_edge() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let w = select_width(ui, &["All", "Supported", "Partial", "Unsupported"]);
+            assert!((w - 123.0).abs() <= 0.1, "{w}");
+        });
+        out.textures_delta.clear();
+    }
     use crate::ui::theme::colors::{DARK, LIGHT};
 
     const WIDTH: f32 = 420.0;

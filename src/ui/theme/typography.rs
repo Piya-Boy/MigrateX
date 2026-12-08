@@ -3,33 +3,65 @@
 //! Font faces come from `fonts.rs`. Monospace keeps egui's default size: `DESIGN.md` §4.2
 //! gives no size for it.
 
-use std::cell::Cell;
 use std::sync::Arc;
 
 use eframe::egui::epaint::text::{LayoutJob, TextFormat, VariationCoords};
-use eframe::egui::{Color32, FontFamily, FontId, Galley, Style, TextStyle, Ui};
+use eframe::egui::{Align, Color32, FontFamily, FontId, Galley, Style, TextStyle, Ui};
+use eframe::emath::GuiRounding;
 
-thread_local! {
-    /// Set while [`min_content`] runs.
-    static MIN_CONTENT: Cell<bool> = const { Cell::new(false) };
+/// The caret x before each character of an unwrapped galley, and after the last: one
+/// per glyph (egui keeps one per character), then each line's end. egui snaps each
+/// glyph to a whole pixel; a browser keeps the fraction, so the carets add up the
+/// unrounded advances (and `letter_spacing` between glyphs) instead.
+fn carets(galley: &Galley, letter_spacing: f32) -> Vec<f32> {
+    let mut x = Vec::new();
+    for row in &galley.rows {
+        let mut caret = 0.0;
+        for (i, glyph) in row.glyphs.iter().enumerate() {
+            if i > 0 {
+                caret += letter_spacing;
+            }
+            x.push(caret);
+            caret += glyph.advance_width;
+        }
+        x.push(caret);
+    }
+    x
 }
 
-/// Runs `add` with text laid out as CSS min-content does: wrapped at every break the
-/// text allows, but no narrower than its widest word. egui alone breaks a word that
-/// does not fit; a browser lets it overflow, so a table column never gets narrower.
-pub fn min_content<R>(add: impl FnOnce() -> R) -> R {
-    let before = MIN_CONTENT.replace(true);
-    let result = add();
-    MIN_CONTENT.set(before);
-    result
-}
-
-/// The pieces of `text` a line break may not split: words, with a break after a hyphen
-/// as browsers make it. Thai has no spaces and stays whole (browsers break it by
-/// dictionary).
-fn unbreakable(text: &str) -> impl Iterator<Item = &str> {
-    text.split_whitespace()
-        .flat_map(|word| word.split_inclusive('-'))
+/// Where CSS (`white-space:normal`) breaks the lines of `chars`, whose caret x positions
+/// on one unwrapped line are `x` (one more than `chars`; each line starts at 0 after a
+/// `\n`): the indexes of the characters that start a new line. A line is broken at its
+/// last break opportunity, after a space or a hyphen, once its last word overflows
+/// `width`. Unlike egui's own wrapping, the space at a line's end does not count (it
+/// hangs, as in CSS), and a word wider than `width` overflows instead of splitting.
+/// Thai has no spaces and stays whole (browsers break it by dictionary).
+///
+/// A line's width is the one egui gives its galley once laid out on its own, rounded
+/// by `snap` (to `GUI_ROUNDING`): measured any other way, text laid out at its own
+/// width could break.
+fn css_breaks(chars: &[char], x: &[f32], width: f32, snap: impl Fn(f32) -> f32) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    let mut start = 0;
+    let mut opportunity = None;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\n' {
+            start = i + 1;
+            opportunity = None;
+            continue;
+        }
+        if i > start && c != ' ' && matches!(chars[i - 1], ' ' | '-') {
+            opportunity = Some(i);
+        }
+        if c != ' '
+            && snap(x[i + 1] - x[start]) > width
+            && let Some(b) = opportunity.take()
+        {
+            breaks.push(b);
+            start = b;
+        }
+    }
+    breaks
 }
 
 pub const PAGE_TITLE: f32 = 24.0;
@@ -126,7 +158,9 @@ impl TextSpec {
         self.rich(ui, &[Run::plain(text)], color, wrap_width)
     }
 
-    /// Lays out runs of plain and `<b>` text as one paragraph.
+    /// Lays out runs of plain and `<b>` text as one paragraph, wrapped at `wrap_width`
+    /// as CSS wraps it ([`css_breaks`]), or on one line without one
+    /// (`white-space:nowrap`).
     pub fn rich(
         self,
         ui: &Ui,
@@ -134,27 +168,62 @@ impl TextSpec {
         color: Color32,
         wrap_width: Option<f32>,
     ) -> Arc<Galley> {
+        self.paragraph(ui, runs, color, wrap_width, Align::LEFT)
+    }
+
+    fn paragraph(
+        self,
+        ui: &Ui,
+        runs: &[Run<'_>],
+        color: Color32,
+        wrap_width: Option<f32>,
+        halign: Align,
+    ) -> Arc<Galley> {
+        let line = ui.painter().layout_job(self.job(runs, color, &[]));
+        let Some(width) = wrap_width else {
+            return line;
+        };
+        let chars: Vec<char> = runs.iter().flat_map(|r| r.text.chars()).collect();
+        let x = carets(&line, self.letter_spacing);
+        if x.len() != chars.len() + 1 {
+            // Not one glyph per character: let egui wrap.
+            let mut job = self.job(runs, color, &[]);
+            job.wrap.max_width = width;
+            job.halign = halign;
+            return ui.painter().layout_job(job);
+        }
+        let breaks = css_breaks(&chars, &x, width, GuiRounding::round_ui);
+        let mut job = self.job(runs, color, &breaks);
+        job.halign = halign;
+        ui.painter().layout_job(job)
+    }
+
+    /// The runs as one unwrapped job with a line break before each character index in
+    /// `breaks`: the break replaces the space before it, or follows the hyphen.
+    fn job(self, runs: &[Run<'_>], color: Color32, breaks: &[usize]) -> LayoutJob {
         let mut job = LayoutJob::default();
-        // Text laid out without a wrap width never wraps (`white-space:nowrap`).
-        let min_content = wrap_width.is_some() && MIN_CONTENT.get();
+        job.wrap.max_width = f32::INFINITY;
+        let mut index = 0;
+        let mut next = breaks.iter().copied().peekable();
         for run in runs {
             let weight = if run.bold { BOLD } else { self.weight };
-            if min_content {
-                // Every piece on its own line: as wide as the widest, none split.
-                for piece in unbreakable(run.text) {
-                    job.append(piece, 0.0, self.format(color, weight));
-                    job.append("\n", 0.0, self.format(color, weight));
+            let mut text = String::with_capacity(run.text.len() + breaks.len());
+            for c in run.text.chars() {
+                if next.peek() == Some(&index) {
+                    next.next();
+                    text.push('\n');
                 }
-            } else {
-                job.append(run.text, 0.0, self.format(color, weight));
+                if c == ' ' && next.peek() == Some(&(index + 1)) {
+                    next.next();
+                    text.push('\n');
+                } else {
+                    text.push(c);
+                }
+                index += 1;
             }
+            job.append(&text, 0.0, self.format(color, weight));
         }
-        job.wrap.max_width = if min_content {
-            f32::INFINITY
-        } else {
-            wrap_width.unwrap_or(f32::INFINITY)
-        };
-        ui.painter().layout_job(job)
+        job
     }
 }
 
@@ -172,10 +241,13 @@ impl TextSpec {
     /// A paragraph wrapped at `wrap_width` with every line centered (`text-align:center`).
     /// The galley's rect is centered on x = 0: paint it at `rect.min - galley.rect.min`.
     pub fn centered(self, ui: &Ui, text: &str, color: Color32, wrap_width: f32) -> Arc<Galley> {
-        let mut job = LayoutJob::single_section(text.to_owned(), self.format(color, self.weight));
-        job.wrap.max_width = wrap_width;
-        job.halign = eframe::egui::Align::Center;
-        ui.painter().layout_job(job)
+        self.paragraph(
+            ui,
+            &[Run::plain(text)],
+            color,
+            Some(wrap_width),
+            Align::Center,
+        )
     }
 }
 
@@ -269,25 +341,80 @@ pub fn apply(style: &mut Style) {
 mod tests {
     use super::*;
 
-    /// At min-content a paragraph wraps at its spaces and after hyphens, never inside a
-    /// word: it is as wide as its widest piece. Outside it, egui splits the word.
+    /// CSS breaks: after a space or a hyphen, once the line's last word overflows. The
+    /// space at a line's end hangs; a word wider than the line overflows whole.
     #[test]
-    fn min_content_keeps_words_whole() {
+    fn css_breaks_follow_the_browser() {
+        // Every character 1 wide, so x is the caret index.
+        let breaks = |text: &str, width: f32| {
+            let chars: Vec<char> = text.chars().collect();
+            let mut x = Vec::new();
+            let mut line = 0.0;
+            for &c in std::iter::once(&'\0').chain(&chars) {
+                line = if c == '\n' { 1.0 } else { line + 1.0 };
+                x.push(line - 1.0);
+            }
+            x[0] = 0.0;
+            css_breaks(&chars, &x, width, |v| v)
+        };
+        // "ab cd" at 2: "ab" fits; the space hangs; "cd" starts line 2.
+        assert_eq!(breaks("ab cd", 2.0), [3]);
+        // At 5 it all fits; at 4.9 "cd" does not.
+        assert_eq!(breaks("ab cd", 5.0), Vec::<usize>::new());
+        assert_eq!(breaks("ab cd", 4.9), [3]);
+        // A trailing space alone never breaks the line: "ab " at 2.
+        assert_eq!(breaks("ab cd", 2.0), breaks("ab cd", 2.5));
+        // After a hyphen, not inside a word; an overlong word overflows whole.
+        assert_eq!(breaks("ab-cd", 3.0), [3]);
+        assert_eq!(breaks("abcdef gh", 2.0), [7]);
+        // At 0 (min-content): every opportunity, once each.
+        assert_eq!(breaks("a b-c d", 0.0), [2, 4, 6]);
+        // A newline starts a new line: "abc" fits again after it.
+        assert_eq!(breaks("abc\nabc", 3.0), Vec::<usize>::new());
+        // "a  b": the break replaces the last space.
+        assert_eq!(breaks("a  b", 1.0), [3]);
+        // After a newline a line starts over, even past a break on the line before.
+        assert_eq!(
+            breaks(
+                "aa bb
+cc dd",
+                3.5
+            ),
+            [3, 9]
+        );
+    }
+
+    /// Laid out at 0, a paragraph is as wide as its widest piece (min-content); the
+    /// break replaces the space, and `<b>` runs keep their weight.
+    #[test]
+    fn wrapped_text_keeps_words_whole() {
         let ctx = eframe::egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let width = |text: &str, wrap| T_BODY13.galley(ui, text, Color32::BLACK, wrap).size().x;
             let word = width("windows)", None);
             assert!(width("(nvm-", None) < word);
-            let min = min_content(|| width("Node.js (nvm-windows)", Some(0.0)));
-            assert_eq!(min, word);
-            assert!(
-                width("Node.js (nvm-windows)", Some(0.0)) < word,
-                "only inside min_content"
-            );
+            assert_eq!(width("Node.js (nvm-windows)", Some(0.0)), word);
             let runs = [Run::bold("selected"), Run::plain(" a")];
             let bold = T_BODY13.rich(ui, &runs[..1], Color32::BLACK, None).size().x;
-            let min = min_content(|| T_BODY13.rich(ui, &runs, Color32::BLACK, Some(0.0)).size().x);
-            assert_eq!(min, bold);
+            let g = T_BODY13.rich(ui, &runs, Color32::BLACK, Some(0.0));
+            assert_eq!(g.size().x, bold);
+            assert_eq!(g.text(), "selected\na");
+            let one = T_BODY13.galley(ui, "a b", Color32::BLACK, None).size().x;
+            let fits = T_BODY13.galley(ui, "a b", Color32::BLACK, Some(one));
+            assert_eq!(fits.rows.len(), 1);
+            assert_eq!(fits.text(), "a b");
+            // Letter spacing counts: shy of its spaced width, the text breaks.
+            let spaced = TextSpec {
+                letter_spacing: 2.0,
+                ..T_BODY13
+            };
+            let natural = spaced.galley(ui, "ab cd", Color32::BLACK, None).size().x;
+            let g = spaced.galley(ui, "ab cd", Color32::BLACK, Some(natural - 1.0));
+            assert_eq!(g.rows.len(), 2);
+            // Centered lines sit on x = 0 (`text-align:center`).
+            let c = T_BODY13.centered(ui, "aaaa b", Color32::BLACK, 0.0);
+            assert_eq!(c.rows.len(), 2);
+            assert!(c.rect.center().x.abs() < 0.5, "{:?}", c.rect);
         });
         out.textures_delta.clear();
     }
