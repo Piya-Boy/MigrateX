@@ -2,10 +2,10 @@
 
 Compared 2026-12-09.
 
-**Edge reference.** The `Main.dc.html` board on the Methods step, rendered by Edge (`board_probe.py --replace "page: 'dashboard', step: 'start'" "page: 'migration', step: 'methods'"`) in Light and Dark. The fourteen items Select recommended picks are seeded with `--replace "sel: {}, methods: {}" "sel: { … }, methods: { … }"`, in three states:
-- no method chosen;
-- Visual Studio Code set to Reinstall and PostgreSQL to Skip (the probes);
-- every row on its recommended method (Apply recommended).
+**Edge reference.** The `Main.dc.html` board on the Methods step, rendered by Edge (`board_probe.py --replace "page: 'dashboard', step: 'start'" "page: 'migration', step: 'methods'"`). The fourteen items Select recommended picks are seeded with `--replace "sel: {}, methods: {}" "sel: { … }, methods: { … }"`, in three states:
+- no method chosen: screenshots, Light and Dark;
+- every row on its recommended method (Apply recommended): screenshots, Light and Dark;
+- Visual Studio Code set to Reinstall and PostgreSQL to Skip: probe boxes only, at 1464 and 984.
 
 **App capture.** The app at 1440×900 and 96 DPI, driven by `capture.ps1` through the earlier steps as for `items.md`, then Select recommended, Continue, and for the third state Apply recommended.
 
@@ -38,6 +38,9 @@ Compared 2026-12-09.
 ### Approximations
 
 - `<b>` and labels render in egui's Inter with grayscale antialiasing; Edge uses ClearType. Glyph edges differ, positions do not.
+- With methods chosen, the Method column is 0.22px narrower than Edge's (glyph widths), so each select's right border and arrow land one pixel left of Edge's after snapping.
+- Break opportunities are spaces and hyphens only. Chromium's line breaker (UAX #14) also breaks after `/` and dashes and not before a digit after a hyphen (`2026-12-01`); text that needs those breaks would wrap differently. None does in the built pages.
+- `.kv dd{word-break:break-word}` lets a browser split a value too long for its line; the app never splits a word, so such a value would overflow. No drawer value in the fixtures is that long.
 
 ### Not Compared
 
