@@ -239,12 +239,15 @@ impl std::error::Error for PluginError {}
 pub enum ReportError {
     /// An item passed as unsupported has a migration method.
     NotUnsupported(ItemId),
+    /// The transfer belongs to another job.
+    OtherJob(String),
 }
 
 impl fmt::Display for ReportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotUnsupported(i) => write!(f, "item {i:?} is not unsupported"),
+            Self::OtherJob(t) => write!(f, "transfer {t:?} belongs to another job"),
         }
     }
 }

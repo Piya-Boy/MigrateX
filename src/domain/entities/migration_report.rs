@@ -1,8 +1,7 @@
 //! The report of a migration job (`SPEC.md` §15), assembled from the job and its checks.
 //!
 //! The report holds no secrets by construction: it is built only from domain data that
-//! carries none (`SECURITY.md` §6.3, §7.2). Transfer results are added once the domain
-//! has a type for them (roadmap item 14).
+//! carries none (`SECURITY.md` §6.3, §7.2).
 
 use super::dependency::{Dependency, DependencyDecision, DependencyStatus};
 use super::device::Device;
@@ -10,6 +9,7 @@ use super::migration_item::{ItemId, MethodChoice, MigrationItem, SupportLevel};
 use std::time::{Duration, SystemTime};
 
 use super::migration_job::{JobId, MigrationJob, summarize};
+use super::transfer_session::{TransferMethod, TransferSession, TransferState};
 use crate::domain::errors::ReportError;
 use crate::domain::value_objects::check_results::{
     ItemVerification, ValidationResult, VerificationResult,
@@ -34,6 +34,16 @@ pub struct ReportDependency {
     pub name: String,
     pub status: DependencyStatus,
     pub decision: Option<DependencyDecision>,
+}
+
+/// The package's transfer to the destination (`SPEC.md` §15, transfer results): how it
+/// travelled, how far it got, and whether its integrity check passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportTransfer {
+    pub method: TransferMethod,
+    pub state: TransferState,
+    pub transferred_bytes: u64,
+    pub total_bytes: u64,
 }
 
 /// Item totals, as in the Results and Reports mockups' tiles.
@@ -64,6 +74,8 @@ pub struct MigrationReport {
     pub dependencies: Vec<ReportDependency>,
     pub validation: Option<ValidationResult>,
     pub verification: Option<VerificationResult>,
+    /// `None` until a transfer is added, or when the job never transferred a package.
+    pub transfer: Option<ReportTransfer>,
 }
 
 impl MigrationReport {
@@ -111,7 +123,23 @@ impl MigrationReport {
             dependencies: plan.dependencies.iter().map(report_dependency).collect(),
             validation,
             verification,
+            transfer: None,
         })
+    }
+
+    /// Adds the job's package transfer. A transfer of another job is refused.
+    pub fn with_transfer(mut self, transfer: &TransferSession) -> Result<Self, ReportError> {
+        if *transfer.job() != self.job {
+            return Err(ReportError::OtherJob(transfer.id().to_owned()));
+        }
+        let (transferred_bytes, total_bytes) = transfer.progress();
+        self.transfer = Some(ReportTransfer {
+            method: transfer.method(),
+            state: transfer.state(),
+            transferred_bytes,
+            total_bytes,
+        });
+        Ok(self)
     }
 
     /// From the first start to the end, paused time included. `None` while the job has
@@ -479,6 +507,48 @@ mod tests {
         let mut report = MigrationReport::new(&job, &[], None, None).expect("valid");
         report.started_at = Some(UNIX_EPOCH + Duration::from_secs(5));
         assert_eq!(report.duration(), None);
+    }
+
+    #[test]
+    fn the_report_carries_the_job_transfer() {
+        use crate::domain::entities::transfer_session::ChannelSecurity;
+        let job = running_job();
+        let report = MigrationReport::new(&job, &[], None, None).expect("valid");
+        assert_eq!(report.transfer, None);
+
+        let mut transfer = TransferSession::new(
+            "t1",
+            job.id().clone(),
+            TransferMethod::Lan,
+            ChannelSecurity::AuthenticatedEncrypted,
+            100,
+        )
+        .expect("secure channel");
+        transfer.record_progress(40).expect("in progress");
+        transfer.interrupt().expect("in progress");
+        let report = report.with_transfer(&transfer).expect("same job");
+        assert_eq!(
+            report.transfer,
+            Some(ReportTransfer {
+                method: TransferMethod::Lan,
+                state: TransferState::Interrupted,
+                transferred_bytes: 40,
+                total_bytes: 100,
+            })
+        );
+
+        let other = TransferSession::new(
+            "t2",
+            JobId::new("MX-9").expect("valid id"),
+            TransferMethod::RemovableStorage,
+            ChannelSecurity::Unprotected,
+            1,
+        )
+        .expect("local");
+        assert_eq!(
+            report.with_transfer(&other),
+            Err(ReportError::OtherJob("t2".to_owned()))
+        );
     }
 
     #[test]
