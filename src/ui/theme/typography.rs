@@ -35,6 +35,17 @@ pub fn secondary() -> TextStyle {
     TextStyle::Name(SECONDARY_TEXT.into())
 }
 
+/// Font family of a [`TextSpec`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    /// Inter.
+    Sans,
+    /// JetBrains Mono.
+    Mono,
+    /// Inter with `font-variant-numeric:tabular-nums`.
+    Tabular,
+}
+
 /// One text style of `shared.css`: size, line height, and weight, in CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextSpec {
@@ -43,7 +54,7 @@ pub struct TextSpec {
     pub line_height: Option<f32>,
     /// Variable-font `wght` axis value.
     pub weight: f32,
-    pub mono: bool,
+    pub face: Face,
     /// CSS `letter-spacing`, in pixels.
     pub letter_spacing: f32,
 }
@@ -54,8 +65,29 @@ impl TextSpec {
             size,
             line_height: Some(line_height),
             weight,
-            mono: false,
+            face: Face::Sans,
             letter_spacing: 0.0,
+        }
+    }
+
+    pub const fn with_weight(mut self, weight: f32) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    fn format(self, color: Color32, weight: f32) -> TextFormat {
+        let family = match self.face {
+            Face::Sans => FontFamily::Proportional,
+            Face::Mono => FontFamily::Monospace,
+            Face::Tabular => FontFamily::Name(super::fonts::TABULAR.into()),
+        };
+        TextFormat {
+            font_id: FontId::new(self.size, family),
+            line_height: self.line_height,
+            color,
+            extra_letter_spacing: self.letter_spacing,
+            coords: VariationCoords::new([("wght", weight)]),
+            ..TextFormat::default()
         }
     }
 
@@ -67,24 +99,84 @@ impl TextSpec {
         color: Color32,
         wrap_width: Option<f32>,
     ) -> Arc<Galley> {
-        let family = if self.mono {
-            FontFamily::Monospace
-        } else {
-            FontFamily::Proportional
-        };
-        let format = TextFormat {
-            font_id: FontId::new(self.size, family),
-            line_height: self.line_height,
-            color,
-            extra_letter_spacing: self.letter_spacing,
-            coords: VariationCoords::new([("wght", self.weight)]),
-            ..TextFormat::default()
-        };
-        let mut job = LayoutJob::single_section(text.to_owned(), format);
+        self.rich(ui, &[Run::plain(text)], color, wrap_width)
+    }
+
+    /// Lays out runs of plain and `<b>` text as one paragraph.
+    pub fn rich(
+        self,
+        ui: &Ui,
+        runs: &[Run<'_>],
+        color: Color32,
+        wrap_width: Option<f32>,
+    ) -> Arc<Galley> {
+        let mut job = LayoutJob::default();
+        for run in runs {
+            let weight = if run.bold { BOLD } else { self.weight };
+            job.append(run.text, 0.0, self.format(color, weight));
+        }
         job.wrap.max_width = wrap_width.unwrap_or(f32::INFINITY);
         ui.painter().layout_job(job)
     }
 }
+
+impl TextSpec {
+    /// A paragraph wrapped at `wrap_width` with every line centered (`text-align:center`).
+    /// The galley's rect is centered on x = 0: paint it at `rect.min - galley.rect.min`.
+    pub fn centered(self, ui: &Ui, text: &str, color: Color32, wrap_width: f32) -> Arc<Galley> {
+        let mut job = LayoutJob::single_section(text.to_owned(), self.format(color, self.weight));
+        job.wrap.max_width = wrap_width;
+        job.halign = eframe::egui::Align::Center;
+        ui.painter().layout_job(job)
+    }
+}
+
+/// Weight `<b>` renders at. It asks for 700, but the mockups load Inter only up to 600,
+/// and the browser uses the 600 face (same advance widths as `font-weight:600`).
+pub const BOLD: f32 = 600.0;
+
+/// A run of text in a paragraph: plain, or bold as `<b>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run<'a> {
+    pub text: &'a str,
+    pub bold: bool,
+}
+
+impl<'a> Run<'a> {
+    pub const fn plain(text: &'a str) -> Self {
+        Self { text, bold: false }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by pages as they are ported (item 1)")
+    )]
+    pub const fn bold(text: &'a str) -> Self {
+        Self { text, bold: true }
+    }
+}
+
+/// `.t-card`
+pub const T_CARD: TextSpec = TextSpec::new(14.0, 20.0, 600.0);
+/// Body text of `.mx`: 14/20.
+pub const T_BODY: TextSpec = TextSpec::new(14.0, 20.0, 400.0);
+/// 13px text on the 20px body line (`.kv`, table cells, `font-size:13px` spans).
+pub const T_BODY13: TextSpec = TextSpec::new(13.0, 20.0, 400.0);
+/// `.t-sub`, and 13/18 blocks (`.callout`, `.chk`).
+pub const T_SUB: TextSpec = TextSpec::new(13.0, 18.0, 400.0);
+/// `.t-cap`
+pub const T_CAP: TextSpec = TextSpec::new(12.0, 16.0, 400.0);
+/// `.log`: JetBrains Mono 12/18.
+pub const T_LOG: TextSpec = TextSpec {
+    face: Face::Mono,
+    ..TextSpec::new(12.0, 18.0, 400.0)
+};
+/// `.stat b`: 24/30, 600, letter-spacing -0.01em, tabular figures.
+pub const T_STAT: TextSpec = TextSpec {
+    letter_spacing: -0.24,
+    face: Face::Tabular,
+    ..TextSpec::new(24.0, 30.0, 600.0)
+};
 
 /// Control text with CSS `line-height:1` (buttons, badges, chips): one font height.
 pub const fn control(size: f32, weight: f32) -> TextSpec {
@@ -123,5 +215,51 @@ mod tests {
         assert_eq!(size(section()), 18.0);
         assert_eq!(size(card()), 14.0);
         assert_eq!(size(secondary()), 13.0);
+    }
+
+    /// Runs `f` in one frame with the MigrateX fonts.
+    fn in_frame(f: impl FnOnce(&Ui) -> f32) -> f32 {
+        let ctx = eframe::egui::Context::default();
+        crate::ui::theme::install(&ctx, eframe::egui::ThemePreference::Light);
+        let mut f = Some(f);
+        let mut out = 0.0;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            out = (f.take().expect("one frame"))(ui);
+        });
+        output.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn bold_runs_use_the_600_face() {
+        let black = Color32::BLACK;
+        let bold = in_frame(|ui| {
+            T_SUB
+                .rich(ui, &[Run::bold("Migration")], black, None)
+                .size()
+                .x
+        });
+        let semibold = in_frame(|ui| {
+            T_SUB
+                .with_weight(600.0)
+                .galley(ui, "Migration", black, None)
+                .size()
+                .x
+        });
+        let regular = in_frame(|ui| T_SUB.galley(ui, "Migration", black, None).size().x);
+        assert_eq!(bold, semibold);
+        assert!(bold > regular, "{bold} vs {regular}");
+    }
+
+    /// `.stat b` uses tabular figures. Edge measures `<b>11</b>` and `<b>12</b>` at
+    /// 30.58px: two tabular cells plus a -0.24px letter-spacing after each glyph. egui adds
+    /// letter-spacing only between glyphs, so it ends 0.24px further right.
+    #[test]
+    fn stat_figures_are_tabular() {
+        let w = in_frame(|ui| T_STAT.galley(ui, "11", Color32::BLACK, None).size().x);
+        let cells = 30.58 + 0.24;
+        assert!((w - cells).abs() < 0.05, "{w} vs {cells}");
+        let twelve = in_frame(|ui| T_STAT.galley(ui, "12", Color32::BLACK, None).size().x);
+        assert_eq!(w, twelve);
     }
 }

@@ -10,9 +10,17 @@ Downloaded 2026-12-08 over HTTPS from each project's official GitHub release. Th
 | `NotoSansThai-Variable.ttf` | `NotoSansThai/full/slim-variable-ttf/NotoSansThai[wght].ttf` | [notofonts/thai NotoSansThai-v2.002](https://github.com/notofonts/thai/releases/tag/NotoSansThai-v2.002) (2023-09-26) | `cef8281e571a67a9c9e3f8d62af58e76902d3bd59f7206bcf78712c7cd23c9fe` |
 | `JetBrainsMono-Variable.ttf` | `fonts/variable/JetBrainsMono[wght].ttf` | [JetBrains/JetBrainsMono v2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) (2023-01-14) | `662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016` |
 
+Generated from a vendored font, not downloaded:
+
+| File | Built from | Script | SHA-256 |
+|---|---|---|---|
+| `InterTabularFigures.ttf` | `InterVariable.ttf` above | `scripts/fonts/tabular_figures.py` (fontTools 4.68.0) | `2633c974dbf6ec90d97cb99eb814fa0208688eb8bebd78a561408d25ba20ba9f` |
+
+It holds only Inter's tabular figures (`zero.tf` … `nine.tf`, `comma.tf`, `period.tf`, `colon.tf`), mapped to `0`–`9`, `,`, `.`, and `:`, with the `wght` axis kept. egui applies no optional OpenType features, so this face stands in for `font-variant-numeric:tabular-nums`. It is a Modified Version under the OFL: Inter declares no Reserved Font Name, and the face is renamed "Inter Tabular Figures" anyway. Inter's license covers it. The script is deterministic; after updating Inter, run it again and update the hash.
+
 | License file | Font |
 |---|---|
-| `Inter-LICENSE.txt` | Inter |
+| `Inter-LICENSE.txt` | Inter, Inter Tabular Figures |
 | `NotoSansThai-OFL.txt` | Noto Sans Thai |
 | `JetBrainsMono-OFL.txt` | JetBrains Mono |
 
