@@ -13,7 +13,7 @@ Compared 2026-12-09.
 | `.ph` | Title and subtitle with the destination in bold; no actions (`page_title`) | Match | Match |
 | Methods (`.g2`, `minmax(340px,1fr)`) | Three 373.33 columns 16 apart at 1152, rows 120 high (each as tall as its tallest) at 160 and 296; one column of 86 at 672 | Match | Match within 0.02 |
 | `.opt` | 32px tile (`ok` when chosen), the bold name with its status badge 15 from the right edge, the `.t-sub` text and `.t-cap` detail 3 apart; unavailable ones at opacity .55 and not clickable | Match | Match |
-| Options card | 1152 × 294 at 436 (LAN): two `.chk` 14 apart, the bandwidth field 420 wide (label "Bandwidth limit: Unlimited", the range 416 inside its 2px margin, the help), the TLS callout 1118 × 44 | Match | Match |
+| Options card | 1152 × 294 at 436 (LAN): two `.chk` 14 apart, the bandwidth field 420 wide (label "Bandwidth limit: Unlimited", the range 416 inside its 2px margin, the help), the TLS callout 1118 × 44 | Match; the range keeps its light track in Dark, as Edge does (zoomed crop) | Match |
 | `footer.foot` | "Choose a transfer method." until one is chosen (`stepGate`) | Match | Match |
 
 ### Findings
@@ -26,6 +26,7 @@ Compared 2026-12-09.
 
 - PLACEHOLDER: steps 10 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
 - PLACEHOLDER: the Cloud method stays unavailable until Settings → Connections can enable a provider.
+- The mockup's method grid is `role="group" aria-label="Transfer method"`; the app announces each option but not the group label (as the seg in `deps.md`).
 
 ### Approximations
 

@@ -947,6 +947,31 @@ mod tests {
     }
 
     #[test]
+    fn transfer_can_be_continued() {
+        let ctx = ctx();
+        let mut page = approved();
+        page.max_step = 8;
+        let (s, _, _) = foot(&ctx, route("transfer"), &mut page, vec![]);
+        text(&s, transfer::GATE);
+        assert_eq!(
+            click_foot(&ctx, route("transfer"), &mut page, pos2(1070.0, 872.0)),
+            None
+        );
+        page.transfer.method = Some(transfer::Method::Lan);
+        let (s, _, _) = foot(&ctx, route("transfer"), &mut page, vec![]);
+        assert!(
+            texts(&s)
+                .iter()
+                .all(|t| t.0 != transfer::GATE && t.0 != NOT_BUILT)
+        );
+        text(&s, "Continue to Validate");
+        assert_eq!(
+            click_foot(&ctx, route("transfer"), &mut page, pos2(1070.0, 872.0)),
+            Some(Intent::Go(route("validate")))
+        );
+    }
+
+    #[test]
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
