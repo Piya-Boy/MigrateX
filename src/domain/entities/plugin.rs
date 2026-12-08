@@ -25,6 +25,38 @@ pub enum PluginTrust {
     Unverified,
 }
 
+/// Where a plugin comes from (`SPEC.md` §16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluginSource {
+    OfficialMarketplace,
+    CommunityMarketplace,
+    LocalFile,
+    GitRepository,
+    CustomUrl,
+    CustomChannel,
+}
+
+/// Where a plugin came from and whether its publisher's signature checked out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PluginOrigin {
+    pub source: PluginSource,
+    pub signature_valid: bool,
+}
+
+impl PluginOrigin {
+    /// Verified only from the official marketplace with a valid signature. No other
+    /// source is trusted automatically, whatever its signature (`SECURITY.md` §9.4: do
+    /// not automatically trust community or custom repositories; the Plugins mockup
+    /// shows every community plugin as Unverified).
+    pub fn trust(self) -> PluginTrust {
+        if self.source == PluginSource::OfficialMarketplace && self.signature_valid {
+            PluginTrust::Verified
+        } else {
+            PluginTrust::Unverified
+        }
+    }
+}
+
 /// Permission categories (`SECURITY.md` §9.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PermissionKind {
@@ -125,7 +157,7 @@ pub struct Plugin {
     name: String,
     version: String,
     runtime: PluginRuntime,
-    trust: PluginTrust,
+    origin: PluginOrigin,
     permissions: Vec<Declared>,
     channel: ReleaseChannel,
     limits: ResourceLimits,
@@ -169,7 +201,7 @@ impl Plugin {
         name: impl Into<String>,
         version: impl Into<String>,
         runtime: PluginRuntime,
-        trust: PluginTrust,
+        origin: PluginOrigin,
         permissions: Vec<PluginPermission>,
         settings: PluginSettings,
     ) -> Result<Self, PluginError> {
@@ -189,7 +221,7 @@ impl Plugin {
             name: name.into(),
             version,
             runtime,
-            trust,
+            origin,
             permissions: ungranted(permissions)?,
             channel: settings.channel,
             limits: settings.limits,
@@ -336,7 +368,11 @@ impl Plugin {
     }
 
     pub fn trust(&self) -> PluginTrust {
-        self.trust
+        self.origin.trust()
+    }
+
+    pub fn origin(&self) -> PluginOrigin {
+        self.origin
     }
 
     pub fn permissions(&self) -> impl Iterator<Item = &PluginPermission> {
@@ -421,11 +457,51 @@ mod tests {
             "Fixture DB dump",
             "2.1.0",
             PluginRuntime::ExternalProcess,
-            PluginTrust::Unverified,
+            community(),
             vec![start_tool(), connect()],
             settings(),
         )
         .expect("valid plugin")
+    }
+
+    fn community() -> PluginOrigin {
+        PluginOrigin {
+            source: PluginSource::CommunityMarketplace,
+            signature_valid: true,
+        }
+    }
+
+    fn official() -> PluginOrigin {
+        PluginOrigin {
+            source: PluginSource::OfficialMarketplace,
+            signature_valid: true,
+        }
+    }
+
+    #[test]
+    fn only_a_signed_official_plugin_is_verified() {
+        use PluginSource::*;
+        assert_eq!(official().trust(), PluginTrust::Verified);
+        for source in [
+            CommunityMarketplace,
+            LocalFile,
+            GitRepository,
+            CustomUrl,
+            CustomChannel,
+        ] {
+            let signed = PluginOrigin {
+                source,
+                signature_valid: true,
+            };
+            assert_eq!(signed.trust(), PluginTrust::Unverified, "{source:?}");
+        }
+        let unsigned = PluginOrigin {
+            source: OfficialMarketplace,
+            signature_valid: false,
+        };
+        assert_eq!(unsigned.trust(), PluginTrust::Unverified);
+        assert_eq!(plugin().trust(), PluginTrust::Unverified);
+        assert_eq!(plugin().origin(), community());
     }
 
     fn settings() -> PluginSettings {
@@ -564,7 +640,7 @@ mod tests {
                 "x",
                 version,
                 PluginRuntime::WebAssembly,
-                PluginTrust::Verified,
+                official(),
                 perms,
                 settings(),
             )
@@ -591,7 +667,7 @@ mod tests {
                 "x",
                 "1.0",
                 PluginRuntime::ExternalProcess,
-                PluginTrust::Unverified,
+                community(),
                 vec![],
                 settings(),
             )

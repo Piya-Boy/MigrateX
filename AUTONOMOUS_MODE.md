@@ -168,3 +168,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 12 Job management: destination recheck on start and run | In Progress | start, run and resume share one check; start_next holds at a blocked head.
 2026-12-08 | 15 Plugin infrastructure: release channels and resource limits | In Progress | PluginSettings on install; limits on the mockup's slider ranges.
 2026-12-08 | 15 Plugin infrastructure: storage folders | In Progress | PluginStorage create and remove, junctions never followed.
+2026-12-08 | 15 Plugin infrastructure: sources | In Progress | PluginOrigin; Verified only official + valid signature.
