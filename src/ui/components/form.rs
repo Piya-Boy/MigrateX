@@ -1175,6 +1175,27 @@ mod tests {
 
     /// `.opt:hover:not([disabled])` outranks `.opt.on`: hovering a selected option shows
     /// a `border2` border, while the 1px `primary` inset stays.
+    /// `.opt:hover:not([disabled])`: a disabled option keeps its look under the pointer.
+    #[test]
+    fn a_hovered_disabled_option_does_not_change() {
+        let ctx = ctx(ThemePreference::Light);
+        let mut add = |ui: &mut Ui| {
+            opt(ui, false, false, |ui| {
+                ui.label("x");
+            });
+        };
+        frame(&ctx, vec![Event::PointerMoved(pos2(50.0, 10.0))], &mut add);
+        let rects: Vec<(Color32, Color32)> = frame(&ctx, vec![], &mut add)
+            .into_iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) => Some((r.fill, r.stroke.color)),
+                _ => None,
+            })
+            .collect();
+        let faded = |c: Color32| c.gamma_multiply(OPT_DISABLED);
+        assert_eq!(rects, vec![(faded(LIGHT.surface), faded(LIGHT.border))]);
+    }
+
     #[test]
     fn a_hovered_selected_option_keeps_its_inset() {
         let ctx = ctx(ThemePreference::Light);
