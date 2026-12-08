@@ -174,3 +174,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 13 Restore engine: rollback events | In Progress | roll_back_restore use case records restore-rolled-back complete/partial; recovery events split out, blocked on Q-003 (c).
 2026-12-08 | 12 Job queue: slot held until the worker stops | In Progress | JobQueue hold/release; resume and retry refuse a held job; pause on a restore handed to item 16.
 2026-12-08 | 12 Job management: workers and graceful shutdown | Blocked | jobs::worker (std threads, bounded channel); late outcomes kept; only persistence (Q-003 (c)) remains.
+2026-12-08 | 1 UI shell: license notices | Blocked | Q-006 raised (where to show notices); item 9 backups marked Blocked (Q-003 (c), package payloads). Nothing else doable before 2026-12-10.
