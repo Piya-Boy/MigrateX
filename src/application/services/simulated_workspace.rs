@@ -4,9 +4,9 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, DeviceKind, DeviceRole, DeviceSummary, EventKind, JobStatus,
-    JobSummary, Metric, Metrics, Notice, PackageSummary, PluginUpdate, Validation, Workspace,
-    WorkspaceState,
+    ActivityEvent, AgentSummary, CheckOutcome, DeviceKind, DeviceRole, DeviceSummary,
+    DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Metric, Metrics, Notice,
+    PackageSummary, PluginUpdate, RunStatus, Validation, Workspace, WorkspaceState,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -34,6 +34,7 @@ struct DeviceFixture {
     connection: &'static str,
     online: bool,
     os: &'static str,
+    build: &'static str,
     agent: &'static str,
     snapshot: &'static str,
     /// The first disk's size less its use, in GB.
@@ -76,6 +77,7 @@ const DEVICES: [DeviceFixture; 6] = [
         connection: "LAN",
         online: true,
         os: "Windows 10 Pro 22H2",
+        build: "19045.4780",
         agent: "Running · v0.9.2",
         snapshot: "SNAP-0412 · today 13:48",
         free_gb: 194,
@@ -89,6 +91,7 @@ const DEVICES: [DeviceFixture; 6] = [
         connection: "Wi-Fi",
         online: false,
         os: "Windows 11 Home 22H2",
+        build: "22621.3880",
         agent: "On demand",
         snapshot: "SNAP-0388 · 3 Dec 09:10 (stale)",
         free_gb: 271,
@@ -102,6 +105,7 @@ const DEVICES: [DeviceFixture; 6] = [
         connection: "LAN",
         online: true,
         os: "Windows 11 Pro 23H2",
+        build: "22631.4460",
         agent: "Started for this session",
         snapshot: "SNAP-0413 · today 13:50",
         free_gb: 914,
@@ -115,6 +119,7 @@ const DEVICES: [DeviceFixture; 6] = [
         connection: "Direct",
         online: true,
         os: "Windows 11 Pro 23H2",
+        build: "22631.4460",
         agent: "Installed · v0.9.2",
         snapshot: "SNAP-0409 · 2 Dec 16:22",
         free_gb: 1590,
@@ -128,6 +133,7 @@ const DEVICES: [DeviceFixture; 6] = [
         connection: "Network Drive",
         online: true,
         os: "DSM 7.2 (SMB share)",
+        build: "—",
         agent: "Not applicable",
         snapshot: "—",
         free_gb: 4900,
@@ -141,6 +147,7 @@ const DEVICES: [DeviceFixture; 6] = [
         connection: "External SSD",
         online: true,
         os: "exFAT volume",
+        build: "—",
         agent: "Not applicable",
         snapshot: "—",
         free_gb: 786,
@@ -319,6 +326,52 @@ const NETWORK: [f32; 30] = [
 ];
 
 /// Unread notifications in the fixture (`unread`).
+/// The read-only diagnostics (`Diagnostics.dc.html` `CH`): title, outcome, and detail.
+/// The first detail names the source's system; `{os}` and `{build}` stand for it.
+const CHECKS: [(&str, CheckOutcome, &str); 8] = [
+    (
+        "Windows version and build",
+        CheckOutcome::Passed,
+        "{os} ({build}). Supported source for migration.",
+    ),
+    (
+        "System drive health",
+        CheckOutcome::Passed,
+        "SMART status OK. Estimated health 96%, no reallocated sectors.",
+    ),
+    (
+        "Free disk space",
+        CheckOutcome::Passed,
+        "Enough space to stage packages. Needs about 52 GB; 194 GB free.",
+    ),
+    (
+        "MigrateX Agent version and protocol",
+        CheckOutcome::Passed,
+        "Agent v0.9.2, protocol 4. Compatible with the destination agent.",
+    ),
+    (
+        "Registry and service inventory (HKLM)",
+        CheckOutcome::Permission,
+        "Read-only access to HKLM granted for this session. Values are listed, never modified.",
+    ),
+    (
+        "Pending restart or Windows Update",
+        CheckOutcome::Warning,
+        "A restart is pending (KB5034441). Scan results stay accurate, but restart before restoring on this device.",
+    ),
+    (
+        "Security software",
+        CheckOutcome::Note,
+        "Microsoft Defender real-time scanning is on. Hashing may be slower. No exclusions are added.",
+    ),
+    (
+        "Network path to the other device",
+        CheckOutcome::Passed,
+        "Reachable at 1 Gbps, 2 ms round trip. Direct port 47600 is open.",
+    ),
+];
+const ELEVATION_GRANTED: &str = "Elevation granted for this session (simulated UAC prompt).";
+
 const UNREAD: usize = 4;
 /// Package store: 1 TB, with backups and other files beside the packages (`storage`).
 const CAPACITY_MB: u64 = 1_048_576;
@@ -362,6 +415,7 @@ impl SimulatedWorkspace {
                     connection: d.connection.to_owned(),
                     online: d.online,
                     os: d.os.to_owned(),
+                    build: d.build.to_owned(),
                     agent: d.agent.to_owned(),
                     snapshot: d.snapshot.to_owned(),
                     free_gb: d.free_gb,
@@ -411,6 +465,12 @@ impl SimulatedWorkspace {
             },
             background_tasks: vec![],
             destination: DESTINATION.to_owned(),
+            diagnostics: Diagnostics {
+                status: RunStatus::Idle,
+                completed: 0,
+                checks: vec![],
+            },
+            elevated: false,
             tick: 0,
         };
         let outcomes = JOBS
@@ -423,7 +483,30 @@ impl SimulatedWorkspace {
             rng: SplitMix64(seed),
         };
         ws.refresh_tasks();
+        ws.state.diagnostics.checks = checks_for(ws.state.devices.first());
         ws
+    }
+
+    /// One check a second; without administrator rights the run pauses on the first
+    /// check that needs them (`tick`, `sims.diag`).
+    fn step_diagnostics(&mut self) {
+        let d = &mut self.state.diagnostics;
+        if d.status != RunStatus::Running {
+            return;
+        }
+        let next = d.completed + 1;
+        let permission = d
+            .checks
+            .iter()
+            .position(|c| c.outcome == CheckOutcome::Permission);
+        if !self.state.elevated && permission.is_some_and(|p| next == p + 1) {
+            d.status = RunStatus::Blocked;
+        } else if next >= d.checks.len() {
+            d.status = RunStatus::Done;
+            d.completed = d.checks.len();
+        } else {
+            d.completed = next;
+        }
     }
 
     /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
@@ -457,6 +540,7 @@ impl SimulatedWorkspace {
     /// One second of the mockup's `tick()`.
     fn step(&mut self, notices: &mut Vec<Notice>) {
         self.state.tick += 1;
+        self.step_diagnostics();
         let running = self
             .state
             .jobs
@@ -528,6 +612,19 @@ impl SimulatedWorkspace {
     }
 }
 
+/// The diagnostics' checks with the first detail naming `device`'s system.
+fn checks_for(device: Option<&DeviceSummary>) -> Vec<DiagnosticCheck> {
+    let (os, build) = device.map_or(("Windows", "—"), |d| (d.os.as_str(), d.build.as_str()));
+    CHECKS
+        .iter()
+        .map(|(title, outcome, detail)| DiagnosticCheck {
+            title: (*title).to_owned(),
+            outcome: *outcome,
+            detail: detail.replace("{os}", os).replace("{build}", build),
+        })
+        .collect()
+}
+
 /// `rw`: one random-walk step towards `target`, kept within `min..=max`; the oldest
 /// sample drops out.
 fn walk(metric: &mut Metric, target: f32, spread: f32, min: f32, max: f32, rng: &mut SplitMix64) {
@@ -568,6 +665,33 @@ impl Workspace for SimulatedWorkspace {
             text: format!("{id} {label} (simulated)."),
             kind: EventKind::Info,
         })
+    }
+
+    fn start_diagnostics(&mut self, device: &str) {
+        let device = self.state.devices.iter().find(|d| d.id == device);
+        let checks = checks_for(device);
+        self.state.diagnostics = Diagnostics {
+            status: RunStatus::Running,
+            completed: 0,
+            checks,
+        };
+    }
+
+    fn reset_diagnostics(&mut self) {
+        let d = &mut self.state.diagnostics;
+        d.status = RunStatus::Idle;
+        d.completed = 0;
+    }
+
+    fn grant_elevation(&mut self) -> Notice {
+        self.state.elevated = true;
+        if self.state.diagnostics.status == RunStatus::Blocked {
+            self.state.diagnostics.status = RunStatus::Running;
+        }
+        Notice {
+            text: ELEVATION_GRANTED.to_owned(),
+            kind: EventKind::Info,
+        }
     }
 }
 
@@ -739,6 +863,92 @@ mod tests {
         ws.set_paused(FOCUS_JOB, true).expect("paused");
         assert_eq!(ws.state().job_counts().running, 1);
         assert_eq!(ws.state().background_tasks.len(), 3);
+    }
+
+    /// `sims.diag`: one check a second; without elevation the run pauses on the HKLM
+    /// check (the fifth), and elevation lets it finish.
+    #[test]
+    fn diagnostics_pause_for_permission_then_finish() {
+        use crate::application::services::workspace::{CheckState, DiagnosticsSummary};
+        let mut ws = SimulatedWorkspace::new(1);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+        ws.start_diagnostics("d1");
+        let d = &ws.state().diagnostics;
+        assert_eq!(
+            d.checks[0].detail,
+            "Windows 10 Pro 22H2 (19045.4780). Supported source for migration."
+        );
+        assert_eq!(d.states()[0], CheckState::Running);
+        ws.advance(4);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
+        assert_eq!(ws.state().diagnostics.completed, 4);
+        ws.advance(1);
+        let d = &ws.state().diagnostics;
+        assert_eq!((d.status, d.completed), (RunStatus::Blocked, 4));
+        assert_eq!(
+            d.states(),
+            [
+                [CheckState::Passed; 4].as_slice(),
+                &[CheckState::NeedsPermission],
+                &[CheckState::Pending; 3],
+            ]
+            .concat()
+        );
+        assert_eq!(
+            d.summary(),
+            DiagnosticsSummary {
+                passed: 4,
+                warnings: 0,
+                needs_permission: 1,
+                percent: 50
+            }
+        );
+        ws.advance(3);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Blocked);
+        let notice = ws.grant_elevation();
+        assert_eq!(
+            notice.text,
+            "Elevation granted for this session (simulated UAC prompt)."
+        );
+        assert!(ws.state().elevated);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
+        ws.advance(3);
+        assert_eq!(ws.state().diagnostics.completed, 7);
+        ws.advance(1);
+        let d = &ws.state().diagnostics;
+        assert_eq!((d.status, d.completed), (RunStatus::Done, 8));
+        assert_eq!(
+            d.summary(),
+            DiagnosticsSummary {
+                passed: 6,
+                warnings: 1,
+                needs_permission: 0,
+                percent: 100
+            }
+        );
+        assert_eq!(d.states()[4], CheckState::Passed);
+        assert_eq!(d.states()[6], CheckState::Note);
+        ws.reset_diagnostics();
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+        assert_eq!(ws.state().diagnostics.summary().percent, 0);
+    }
+
+    /// With rights already granted the run does not pause.
+    #[test]
+    fn elevated_diagnostics_run_straight_through() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.grant_elevation();
+        ws.start_diagnostics("d2");
+        assert!(
+            ws.state().diagnostics.checks[0]
+                .detail
+                .starts_with("Windows 11 Home 22H2 (22621.3880)")
+        );
+        ws.advance(7);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
+        ws.advance(1);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Done);
+        assert_eq!(ws.state().diagnostics.summary().percent, 100);
     }
 
     #[test]

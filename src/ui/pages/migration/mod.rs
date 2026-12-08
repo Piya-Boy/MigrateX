@@ -3,22 +3,23 @@
 //! (`NewMigration.dc.html`); the other steps are PLACEHOLDER cards whose Continue stays
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
+mod diagnostics;
 mod start;
 
-use eframe::egui::{Align, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::application::services::workspace::{DeviceRole, WorkspaceState};
+use crate::application::services::workspace::{DeviceRole, RunStatus, WorkspaceState};
 use crate::application::use_cases::choose_devices::{DeviceChoice, SetupBlocker};
 use crate::ui::components::badge::Tone;
 use crate::ui::components::button::{self, Button, Kind};
 use crate::ui::components::form::{self, Step, StepGroup, StepState};
-use crate::ui::components::surface;
+use crate::ui::components::{surface, text};
 use crate::ui::navigation::{Page, Route, STEPS};
 use crate::ui::pages::Intent;
 use crate::ui::theme;
 use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_1_5, SPACE_3, SPACE_6};
-use crate::ui::theme::typography::TextSpec;
+use crate::ui::theme::typography::{self, TextSpec};
 
 /// `.foot{padding:12px 24px;gap:12px;border-top:1px}` around 32px buttons.
 const FOOT_PAD_Y: f32 = SPACE_3;
@@ -83,6 +84,56 @@ impl MigrationPage {
     }
 }
 
+/// `<b style="font-size:13px">` on the 20px line: device names and row titles.
+const NAME_LINE: f32 = 20.0;
+const NAME_TEXT: TextSpec = TextSpec::new(13.0, NAME_LINE, 700.0);
+/// Check rows' tiles: 28px with a 15px icon, 12 before the text.
+const CHECK_ICO: f32 = 28.0;
+const CHECK_ICON: f32 = 15.0;
+
+/// A check row's padding above and below, and the gap between its title and text.
+#[derive(Clone, Copy)]
+struct RowPad {
+    top: f32,
+    bottom: f32,
+    gap: f32,
+}
+
+/// A check row (route checks, diagnostics): the 28px tile, the title over its text, and
+/// `end` at the row's end, all top-aligned, inside `pad`.
+fn check_row(
+    ui: &mut Ui,
+    pad: RowPad,
+    tone: Tone,
+    icon: Icon,
+    title: &str,
+    body: &str,
+    end: impl FnOnce(&mut Ui),
+) {
+    let p = theme::palette(ui);
+    ui.add_space(pad.top);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(SPACE_3, 0.0);
+        surface::ico(ui, tone, icon, CHECK_ICO, CHECK_ICON);
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            end(ui);
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, pad.gap);
+                text::text(ui, NAME_TEXT, p.text, title);
+                wrapped(ui, typography::T_SUB, p.text2, body);
+            });
+        });
+    });
+    ui.add_space(pad.bottom);
+}
+
+/// Text that wraps at the width it is given.
+fn wrapped(ui: &mut Ui, spec: TextSpec, color: Color32, s: &str) {
+    let g = spec.galley(ui, s, color, Some(ui.available_width()));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+    ui.painter().galley(rect.min, g, color);
+}
+
 /// The index of a step key.
 pub fn step_index(key: &str) -> Option<usize> {
     STEPS.iter().position(|s| s.key == key)
@@ -114,6 +165,7 @@ pub fn show(
     }
     let step = match route.sub {
         "start" => start::show(ui, page, ws),
+        "diagnostics" => diagnostics::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -202,6 +254,14 @@ fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<&'sta
                 "Approve starting the agent on the destination to continue."
             }
         }),
+        "diagnostics" => match ws.diagnostics.status {
+            RunStatus::Idle => Some("Run the read-only diagnostics to continue."),
+            RunStatus::Blocked => {
+                Some("Permission required: grant elevation to finish diagnostics.")
+            }
+            RunStatus::Running => Some("Diagnostics are running…"),
+            RunStatus::Done => None,
+        },
         _ => Some(NOT_BUILT),
     }
 }
@@ -328,10 +388,12 @@ fn button_widths(ui: &mut Ui, next_label: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use eframe::egui::epaint::Shape;
+    use eframe::egui::{Color32, OutputCommand};
     use eframe::egui::{
         Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, ThemePreference,
     };
 
+    use super::diagnostics::{BLOCKED_DETAIL, COPIED};
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::Workspace;
@@ -354,7 +416,25 @@ mod tests {
         width: f32,
         events: Vec<Event>,
     ) -> (FullOutput, Option<Intent>) {
-        let ws = SimulatedWorkspace::new(1);
+        run_on(
+            ctx,
+            route,
+            page,
+            width,
+            events,
+            SimulatedWorkspace::new(1).state(),
+        )
+    }
+
+    /// One frame on `ws`.
+    fn run_on(
+        ctx: &Context,
+        route: Route,
+        page: &mut MigrationPage,
+        width: f32,
+        events: Vec<Event>,
+        ws: &WorkspaceState,
+    ) -> (FullOutput, Option<Intent>) {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 3000.0));
         let input = RawInput {
             screen_rect: Some(screen),
@@ -369,7 +449,7 @@ mod tests {
                     .layout(Layout::top_down(Align::Min)),
             );
             col.set_width(width);
-            intent = show(&mut col, route, page, ws.state());
+            intent = show(&mut col, route, page, ws);
         });
         out.textures_delta.clear();
         (out, intent)
@@ -413,7 +493,24 @@ mod tests {
         width: f32,
         events: Vec<Event>,
     ) -> (Vec<Shape>, f32, Option<Intent>) {
-        let ws = SimulatedWorkspace::new(1);
+        foot_on(
+            ctx,
+            route,
+            page,
+            width,
+            events,
+            SimulatedWorkspace::new(1).state(),
+        )
+    }
+
+    fn foot_on(
+        ctx: &Context,
+        route: Route,
+        page: &mut MigrationPage,
+        width: f32,
+        events: Vec<Event>,
+        ws: &WorkspaceState,
+    ) -> (Vec<Shape>, f32, Option<Intent>) {
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 900.0));
         let input = RawInput {
             screen_rect: Some(area),
@@ -422,7 +519,7 @@ mod tests {
         };
         let mut result = (0.0, None);
         let mut out = ctx.run_ui(input, |ui| {
-            result = footer(ui, area, route, page, ws.state());
+            result = footer(ui, area, route, page, ws);
         });
         out.textures_delta.clear();
         (
@@ -644,19 +741,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 1;
-        let (s, _, _) = foot(&ctx, route("diagnostics"), &mut page, vec![]);
+        page.max_step = 2;
+        let (s, _, _) = foot(&ctx, route("scan"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Scan");
+        text(&s, "Continue to Items");
         assert_eq!(
-            click_foot(&ctx, route("diagnostics"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("scan"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("diagnostics"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(start()))
+            click_foot(&ctx, route("scan"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("diagnostics")))
         );
-        assert_eq!(page.max_step, 1);
+        assert_eq!(page.max_step, 2);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -763,6 +860,22 @@ mod tests {
         assert!(page.choice.agent_approved());
     }
 
+    /// `setSrc`: another source starts its diagnostics over; the same one keeps them.
+    #[test]
+    fn a_new_source_resets_the_diagnostics() {
+        let ctx = ctx();
+        let mut page = approved();
+        page.choice.source = Some("d2".into());
+        let s = settle(&ctx, start(), &mut page, PAGE);
+        let d1 = text(&s, "WORKSTATION-OLD").center();
+        assert_eq!(
+            click(&ctx, start(), &mut page, d1),
+            Some(Intent::ResetDiagnostics)
+        );
+        assert_eq!(page.choice.source.as_deref(), Some("d1"));
+        assert_eq!(click(&ctx, start(), &mut page, d1), None);
+    }
+
     #[test]
     fn buttons_ask_the_shell() {
         let ctx = ctx();
@@ -833,6 +946,257 @@ mod tests {
             .iter()
             .find(|(_, n)| n.label() == Some("Approved"));
         assert!(approved.expect("Approved").1.is_disabled());
+    }
+
+    /// The workspace with the diagnostics at `status` (Blocked: paused on HKLM).
+    fn diagnosed(status: RunStatus) -> SimulatedWorkspace {
+        let mut ws = SimulatedWorkspace::new(1);
+        match status {
+            RunStatus::Idle => {}
+            RunStatus::Running => {
+                ws.start_diagnostics("d1");
+                ws.advance(2);
+            }
+            RunStatus::Blocked => {
+                ws.start_diagnostics("d1");
+                ws.advance(5);
+            }
+            RunStatus::Done => {
+                ws.grant_elevation();
+                ws.start_diagnostics("d1");
+                ws.advance(8);
+            }
+        }
+        assert_eq!(ws.state().diagnostics.status, status);
+        ws
+    }
+
+    fn diag_shapes(status: RunStatus, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let ws = diagnosed(status);
+        let mut page = MigrationPage::default();
+        run_on(
+            &ctx,
+            route("diagnostics"),
+            &mut page,
+            width,
+            vec![],
+            ws.state(),
+        );
+        let (out, _) = run_on(
+            &ctx,
+            route("diagnostics"),
+            &mut page,
+            width,
+            vec![],
+            ws.state(),
+        );
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Clicks `at` on the diagnostics page over `ws`; the last frame's output.
+    fn click_diag(ws: &WorkspaceState, at: Pos2) -> (FullOutput, Option<Intent>) {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        let route = route("diagnostics");
+        run_on(&ctx, route, &mut page, PAGE, vec![], ws);
+        let [a, b, c] = press(at);
+        run_on(&ctx, route, &mut page, PAGE, a, ws);
+        run_on(&ctx, route, &mut page, PAGE, b, ws);
+        run_on(&ctx, route, &mut page, PAGE, c, ws)
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Diagnostics, `sims.diag` idle,
+    /// blocked at 4 and done.
+    #[test]
+    fn diagnostics_match_edge_at_1152() {
+        let s = diag_shapes(RunStatus::Idle, PAGE);
+        assert_rect(&s, [907.8, 92.0, 91.0, 20.0]);
+        assert_rect(&s, [1006.8, 86.0, 145.2, 32.0]);
+        for x in [0.0, 292.0, 584.0, 876.0] {
+            assert_rect(&s, [x, 160.0, 276.0, 88.0]);
+        }
+        assert_rect(&s, [889.0, 229.0, 250.0, 6.0]);
+        assert_rect(&s, [0.0, 268.0, 1152.0, 718.0]);
+        assert_near(
+            &[text(&s, "Checks").min.y, text(&s, "Not run").max.x],
+            &[283.0, 1135.0],
+            2.0,
+        );
+        assert_rect(&s, [556.0, 351.0, 40.0, 40.0]);
+        assert_rect(&s, [17.0, 496.0, 28.0, 28.0]);
+        assert_rect(&s, [1072.0, 496.0, 63.0, 20.0]);
+        assert_rect(&s, [17.0, 930.0, 28.0, 28.0]);
+        assert_near(
+            &[text(&s, "Windows version and build").min.y],
+            &[496.0],
+            0.1,
+        );
+
+        let s = diag_shapes(RunStatus::Blocked, PAGE);
+        assert_rect(&s, [1061.0, 86.0, 91.0, 20.0]);
+        assert_rect(&s, [0.0, 160.0, 1152.0, 120.0]);
+        assert_near(
+            &{
+                let r = text(&s, "Permission required");
+                [r.min.x, r.min.y]
+            },
+            &[41.0, 173.0],
+            0.1,
+        );
+        assert_rect(&s, [41.0, 239.0, 156.9, 28.0]);
+        assert_rect(&s, [876.0, 300.0, 276.0, 88.0]);
+        assert_rect(&s, [890.0, 370.0, 124.0, 4.0]);
+        assert_rect(&s, [0.0, 408.0, 1152.0, 544.0]);
+        assert_rect(&s, [1077.2, 462.0, 57.9, 20.0]);
+        assert_rect(&s, [1004.2, 710.0, 130.8, 20.0]);
+        assert_rect(&s, [1072.0, 772.0, 63.0, 20.0]);
+        text(&s, BLOCKED_DETAIL);
+
+        let s = diag_shapes(RunStatus::Done, PAGE);
+        assert_rect(&s, [797.4, 92.0, 91.0, 20.0]);
+        assert_rect(&s, [896.4, 86.0, 107.5, 32.0]);
+        assert_rect(&s, [1011.9, 86.0, 140.1, 32.0]);
+        assert_rect(&s, [890.0, 230.0, 248.0, 4.0]);
+        assert_rect(&s, [0.0, 268.0, 1152.0, 544.0]);
+        assert_rect(&s, [1071.1, 632.0, 63.9, 20.0]);
+        assert_rect(&s, [1091.7, 694.0, 43.3, 20.0]);
+        text(&s, "Finished. No blocking issues.");
+        assert!(
+            texts(&s)
+                .iter()
+                .all(|t| t.0 != "Diagnostics have not run yet")
+        );
+    }
+
+    /// Edge at 984 (a 672 page): the actions wrap under the title; the HKLM text wraps.
+    #[test]
+    fn diagnostics_match_edge_at_672() {
+        let s = diag_shapes(RunStatus::Blocked, 672.0);
+        assert_rect(&s, [0.0, 156.0, 91.0, 20.0]);
+        assert_rect(&s, [0.0, 196.0, 672.0, 138.0]);
+        assert_rect(&s, [41.0, 293.0, 156.9, 28.0]);
+        assert_rect(&s, [516.0, 354.0, 156.0, 88.0]);
+        assert_rect(&s, [0.0, 462.0, 672.0, 544.0]);
+        assert_rect(&s, [524.2, 764.0, 130.8, 20.0]);
+
+        let s = diag_shapes(RunStatus::Done, 672.0);
+        assert_rect(&s, [0.0, 162.0, 91.0, 20.0]);
+        assert_rect(&s, [99.0, 156.0, 107.5, 32.0]);
+        assert_rect(&s, [214.5, 156.0, 140.1, 32.0]);
+        assert_rect(&s, [529.0, 277.0, 130.0, 6.0]);
+        assert_rect(&s, [0.0, 316.0, 672.0, 580.0]);
+        assert_rect(&s, [591.1, 680.0, 63.9, 20.0]);
+    }
+
+    /// The fill of the painted rect at `[x, y, width, height]`.
+    fn fill_at(shapes: &[Shape], at: [f32; 4]) -> Color32 {
+        rects(shapes)
+            .into_iter()
+            .find(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(at)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            })
+            .unwrap_or_else(|| panic!("no rect {at:?}"))
+            .fill
+    }
+
+    /// The Progress fill is warn while paused and when done with a warning; a running
+    /// check's badge is `b-info` on a plain tile.
+    #[test]
+    fn diagnostics_tones_follow_the_run() {
+        use crate::ui::theme::colors::LIGHT;
+        let s = diag_shapes(RunStatus::Blocked, PAGE);
+        assert_eq!(
+            fill_at(&s, [890.0, 370.0, 124.0, 4.0]),
+            Tone::Warn.solid(&LIGHT)
+        );
+        let s = diag_shapes(RunStatus::Done, PAGE);
+        assert_eq!(
+            fill_at(&s, [890.0, 230.0, 248.0, 4.0]),
+            Tone::Warn.solid(&LIGHT)
+        );
+        let s = diag_shapes(RunStatus::Running, PAGE);
+        // Two checks passed: the third runs, at 322 + 2 * 62.
+        assert_eq!(fill_at(&s, [17.0, 446.0, 28.0, 28.0]), LIGHT.mute_bg);
+        let badge = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.min.y == 446.0 && r.rect.max.x == 1135.0)
+            .expect("badge");
+        assert_eq!(badge.fill, Tone::Info.colors(&LIGHT).1);
+        text(&s, "Checking…");
+    }
+
+    #[test]
+    fn diagnostics_buttons_ask_the_workspace() {
+        let ws = diagnosed(RunStatus::Idle);
+        let (_, intent) = click_diag(ws.state(), pos2(1080.0, 102.0));
+        assert_eq!(intent, Some(Intent::StartDiagnostics("d1".into())));
+        let ws = diagnosed(RunStatus::Blocked);
+        let (_, intent) = click_diag(ws.state(), pos2(120.0, 253.0));
+        assert_eq!(intent, Some(Intent::GrantElevation));
+        let ws = diagnosed(RunStatus::Done);
+        let (_, intent) = click_diag(ws.state(), pos2(950.0, 102.0));
+        assert_eq!(intent, Some(Intent::StartDiagnostics("d1".into())));
+        let (out, intent) = click_diag(ws.state(), pos2(1080.0, 102.0));
+        assert_eq!(intent, Some(Intent::Inform(COPIED)));
+        assert!(
+            out.platform_output
+                .commands
+                .contains(&OutputCommand::CopyText(
+                "Diagnostics for WORKSTATION-OLD: 6 passed, 1 warning. Read-only run, simulated."
+                    .into()
+            ))
+        );
+        // Nothing to press while the run goes on.
+        let ws = diagnosed(RunStatus::Running);
+        assert_eq!(click_diag(ws.state(), pos2(1080.0, 102.0)).1, None);
+    }
+
+    /// `diagGate`: Continue waits for a finished run.
+    #[test]
+    fn diagnostics_gate_continue() {
+        let ctx = ctx();
+        for (status, reason) in [
+            (
+                RunStatus::Idle,
+                Some("Run the read-only diagnostics to continue."),
+            ),
+            (
+                RunStatus::Blocked,
+                Some("Permission required: grant elevation to finish diagnostics."),
+            ),
+            (RunStatus::Running, Some("Diagnostics are running…")),
+            (RunStatus::Done, None),
+        ] {
+            let ws = diagnosed(status);
+            let mut page = approved();
+            page.max_step = 1;
+            let (s, _, _) = foot_on(
+                &ctx,
+                route("diagnostics"),
+                &mut page,
+                PAGE,
+                vec![],
+                ws.state(),
+            );
+            match reason {
+                Some(r) => {
+                    text(&s, r);
+                }
+                None => assert!(texts(&s).iter().all(|t| !t.0.starts_with("Run the"))),
+            }
+            let [a, b, c] = press(pos2(1070.0, 872.0));
+            for e in [a, b] {
+                foot_on(&ctx, route("diagnostics"), &mut page, PAGE, e, ws.state());
+            }
+            let (_, _, go) = foot_on(&ctx, route("diagnostics"), &mut page, PAGE, c, ws.state());
+            let expected = reason.is_none().then(|| Intent::Go(route("scan")));
+            assert_eq!(go, expected, "{status:?}");
+        }
     }
 
     #[test]

@@ -104,6 +104,8 @@ pub struct DeviceSummary {
     pub online: bool,
     /// Operating system and edition, as last reported (`Windows 11 Pro 23H2`).
     pub os: String,
+    /// The operating system's build (`19045.4780`), or `—`.
+    pub build: String,
     /// The MigrateX Agent's state on it (`Running · v0.9.2`, `On demand`).
     pub agent: String,
     /// The last snapshot of its software (`SNAP-0412 · today 13:48`), or `—`.
@@ -199,6 +201,107 @@ pub struct AgentSummary {
     pub started: String,
 }
 
+/// Where a read-only run stands (`sims`): not started, checking, paused for a
+/// permission, or finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunStatus {
+    Idle,
+    Running,
+    Blocked,
+    Done,
+}
+
+/// What a diagnostic check found. `Permission` checks need administrator rights and
+/// pass once they have them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Passed,
+    Warning,
+    Note,
+    Permission,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticCheck {
+    pub title: String,
+    /// What the check finds once it has run.
+    pub outcome: CheckOutcome,
+    pub detail: String,
+}
+
+/// How a check's row reads right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    Pending,
+    Running,
+    /// Waiting for administrator rights: the run is paused on it.
+    NeedsPermission,
+    Passed,
+    Warning,
+    Note,
+}
+
+/// The read-only diagnostics of the migration's source: the checks, run one a second.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub status: RunStatus,
+    /// Checks finished so far; while running or blocked, the index of the current one.
+    pub completed: usize,
+    pub checks: Vec<DiagnosticCheck>,
+}
+
+/// The counts above the checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiagnosticsSummary {
+    pub passed: usize,
+    pub warnings: usize,
+    pub needs_permission: usize,
+    /// Whole percent of the checks finished.
+    pub percent: u32,
+}
+
+impl Diagnostics {
+    /// Each check's state: finished checks show their outcome (a permission check that
+    /// has run passed), the current one runs or waits for permission, the rest wait.
+    pub fn states(&self) -> Vec<CheckState> {
+        let done = self.status == RunStatus::Done;
+        (0..self.checks.len())
+            .map(|i| {
+                if done || i < self.completed {
+                    match self.checks[i].outcome {
+                        CheckOutcome::Passed | CheckOutcome::Permission => CheckState::Passed,
+                        CheckOutcome::Warning => CheckState::Warning,
+                        CheckOutcome::Note => CheckState::Note,
+                    }
+                } else if i == self.completed && self.status == RunStatus::Running {
+                    CheckState::Running
+                } else if i == self.completed && self.status == RunStatus::Blocked {
+                    CheckState::NeedsPermission
+                } else {
+                    CheckState::Pending
+                }
+            })
+            .collect()
+    }
+
+    pub fn summary(&self) -> DiagnosticsSummary {
+        let states = self.states();
+        let count = |s: CheckState| states.iter().filter(|x| **x == s).count();
+        let total = self.checks.len().max(1) as f32;
+        let percent = if self.status == RunStatus::Done {
+            100
+        } else {
+            (self.completed as f32 / total * 100.0).round() as u32
+        };
+        DiagnosticsSummary {
+            passed: count(CheckState::Passed),
+            warnings: count(CheckState::Warning),
+            needs_permission: count(CheckState::NeedsPermission),
+            percent,
+        }
+    }
+}
+
 /// Something the user should hear about as it happens (a toast in the mockup).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
@@ -225,6 +328,10 @@ pub struct WorkspaceState {
     pub background_tasks: Vec<String>,
     /// The device the migration goes to (the wizard's destination), by name.
     pub destination: String,
+    /// The read-only diagnostics of the migration's source.
+    pub diagnostics: Diagnostics,
+    /// Whether administrator rights were granted for this session (simulated UAC).
+    pub elevated: bool,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -276,6 +383,17 @@ pub trait Workspace {
 
     /// Pauses a running job or resumes a paused one; other jobs stay as they are.
     fn set_paused(&mut self, job_id: &str, paused: bool) -> Option<Notice>;
+
+    /// Starts the read-only diagnostics of `device` over (`run('diag')`). Nothing on the
+    /// device changes.
+    fn start_diagnostics(&mut self, device: &str);
+
+    /// Forgets the diagnostics run (`resetSim('diag')`), as when the source changes.
+    fn reset_diagnostics(&mut self);
+
+    /// Grants administrator rights for this session (`elevate`); a run paused for them
+    /// goes on.
+    fn grant_elevation(&mut self) -> Notice;
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.
@@ -322,6 +440,37 @@ mod tests {
         }
     }
 
+    /// A finished run shows every outcome, whatever `completed` says; the permission
+    /// check counts as passed once it ran.
+    #[test]
+    fn a_finished_run_shows_every_outcome() {
+        let check = |outcome| DiagnosticCheck {
+            title: String::new(),
+            outcome,
+            detail: String::new(),
+        };
+        let d = Diagnostics {
+            status: RunStatus::Done,
+            completed: 0,
+            checks: vec![
+                check(CheckOutcome::Passed),
+                check(CheckOutcome::Permission),
+                check(CheckOutcome::Warning),
+                check(CheckOutcome::Note),
+            ],
+        };
+        assert_eq!(
+            d.states(),
+            [
+                CheckState::Passed,
+                CheckState::Passed,
+                CheckState::Warning,
+                CheckState::Note
+            ]
+        );
+        assert_eq!(d.summary().percent, 100);
+    }
+
     #[test]
     fn job_counts_group_statuses_as_the_overview_does() {
         let metric = || Metric {
@@ -364,6 +513,12 @@ mod tests {
             },
             background_tasks: vec![],
             destination: String::new(),
+            diagnostics: Diagnostics {
+                status: RunStatus::Idle,
+                completed: 0,
+                checks: vec![],
+            },
+            elevated: false,
             tick: 0,
         };
         assert_eq!(

@@ -137,9 +137,19 @@ impl Shell {
             // The wizard starts over at its first step (`newMigration`).
             Intent::NewMigration => {
                 self.pages.migration.reset();
+                ws.reset_diagnostics();
                 self.go(Route::new(Page::Migration, "start"));
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
+            Intent::StartDiagnostics(device) => ws.start_diagnostics(&device),
+            Intent::ResetDiagnostics => ws.reset_diagnostics(),
+            Intent::GrantElevation => {
+                let notice = ws.grant_elevation();
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
             Intent::Inform(text) => self.toasts.push(Toast {
                 notice: Notice {
                     text: text.to_owned(),
@@ -742,6 +752,7 @@ mod tests {
 
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::RunStatus;
     use crate::ui::theme::colors::LIGHT;
 
     fn ctx() -> Context {
@@ -1358,6 +1369,29 @@ mod tests {
 
         shell.apply(Intent::NewMigration, &mut ws);
         assert!(!shell.pages.migration.choice.agent_approved());
+    }
+
+    /// The shell runs the diagnostics on the workspace, toasts the elevation, and a new
+    /// migration forgets the run.
+    #[test]
+    fn diagnostics_run_on_the_workspace() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::StartDiagnostics("d1".into()), &mut ws);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
+        ws.advance(5);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Blocked);
+        shell.apply(Intent::GrantElevation, &mut ws);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
+        assert_eq!(
+            shell.toasts.last().map(|t| t.notice.text.as_str()),
+            Some("Elevation granted for this session (simulated UAC prompt).")
+        );
+        shell.apply(Intent::ResetDiagnostics, &mut ws);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+        shell.apply(Intent::StartDiagnostics("d1".into()), &mut ws);
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
     }
 
     /// The wizard's footer sits along the bottom of the content, which ends above it;

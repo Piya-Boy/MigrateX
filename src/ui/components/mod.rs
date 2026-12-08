@@ -34,13 +34,14 @@ const DASH: f32 = 3.0;
 /// apart, and the space between them collapses.
 pub const BINDING: char = '\u{1F}';
 
-/// The width `add` takes in a row, from a hidden pass.
-pub fn measure_width(
+/// The size `add` takes when drawn left to right with no width limit, measured in a
+/// hidden child that takes no input.
+pub fn measure_size(
     ui: &mut Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     add: impl FnOnce(&mut Ui),
-) -> f32 {
-    // Only the width counts; a right-to-left cursor has no finite left edge.
+) -> Vec2 {
+    // A right-to-left cursor has no finite left edge, so the child starts at the left.
     let rect = Rect::from_min_size(ui.max_rect().min, vec2(f32::INFINITY, 0.0));
     let mut m = ui.new_child(
         eframe::egui::UiBuilder::new()
@@ -52,7 +53,16 @@ pub fn measure_width(
             .invisible(),
     );
     add(&mut m);
-    m.min_rect().width()
+    m.min_rect().size()
+}
+
+/// The width `add` takes (`measure_size`).
+pub fn measure_width(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui),
+) -> f32 {
+    measure_size(ui, salt, add).x
 }
 
 /// A click target's screen-reader name, as a `<button>`'s text or `aria-label` gives it.

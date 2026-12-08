@@ -1,5 +1,5 @@
 # Screenshot the app's client area (design/fidelity/README.md). -Clicks "x,y;x,y" clicks
-# those client points first, 300ms apart, for example to pick Dark in the theme menu; the
+# those client points first, 300ms apart (also "p<ms>" waits, "x,y,w<n>" scrolls n notches), for example to pick Dark in the theme menu; the
 # app is stopped before its 30s autosave, so the stored preferences stay as they were.
 param([string]$Exe, [string]$Out, [int]$WaitMs = 4000, [string]$Clicks = "")
 Add-Type -AssemblyName System.Drawing
@@ -27,9 +27,15 @@ $pt = New-Object W+POINT; [W]::ClientToScreen($h, [ref]$pt) | Out-Null
 if ($Clicks) {
   [W]::SetForegroundWindow($h) | Out-Null
   foreach ($c in ($Clicks -split ';' | Where-Object { $_ })) {
+    # "p2000" waits 2000ms; "x,y,w-3" turns the wheel 3 notches down at x,y.
+    if ($c -match '^p(\d+)$') { Start-Sleep -Milliseconds ([int]$Matches[1]); continue }
     $xy = $c -split ','
     [W]::SetCursorPos($pt.X + [int]$xy[0], $pt.Y + [int]$xy[1]) | Out-Null
     Start-Sleep -Milliseconds 300
+    if ($xy.Count -gt 2 -and $xy[2] -match '^w(-?\d+)$') {
+      [W]::mouse_event(0x0800, 0, 0, [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$Matches[1] * 120), 0), [IntPtr]::Zero)
+      Start-Sleep -Milliseconds 600; continue
+    }
     [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60
     [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 600
   }
