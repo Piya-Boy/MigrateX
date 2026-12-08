@@ -9,7 +9,7 @@
 use std::fmt;
 use std::time::SystemTime;
 
-use crate::domain::entities::device::Device;
+use crate::domain::entities::device::{DestinationBlocker, Device};
 use crate::domain::entities::migration_item::ItemId;
 use crate::domain::entities::migration_job::{JobId, MigrationJob};
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
@@ -57,6 +57,11 @@ pub enum QueueError {
     /// A retry names other devices than the failed job. A retry on another
     /// destination needs a new plan and compatibility check, not this retry.
     OtherDevices(JobId),
+    /// A resume named another destination than the job's.
+    OtherDestination(JobId),
+    /// The job's destination cannot receive it now (`SECURITY.md` §14: revalidate
+    /// the destination before resuming).
+    DestinationNotReady(JobId, Vec<DestinationBlocker>),
     Job(JobId, JobError),
 }
 
@@ -89,6 +94,14 @@ impl fmt::Display for QueueError {
             Self::OtherDevices(id) => write!(
                 f,
                 "a retry of job {} must use its source and destination",
+                id.as_str()
+            ),
+            Self::OtherDestination(id) => {
+                write!(f, "job {} resumes only on its own destination", id.as_str())
+            }
+            Self::DestinationNotReady(id, blockers) => write!(
+                f,
+                "the destination of job {} cannot receive it now: {blockers:?}",
                 id.as_str()
             ),
             Self::Job(id, e) => write!(f, "job {}: {e}", id.as_str()),
@@ -207,9 +220,26 @@ impl JobQueue {
         self.advance(id, JobState::Paused, at)
     }
 
-    /// A paused job needs a free slot to run again.
-    pub fn resume(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+    /// A paused job needs a free slot to run again, and its destination is checked
+    /// again first: `destination` is that device as it is now, which may have gone
+    /// offline or lost its trust while the job was paused (`SECURITY.md` §14).
+    pub fn resume(
+        &mut self,
+        id: &JobId,
+        destination: &Device,
+        at: SystemTime,
+    ) -> Result<(), QueueError> {
         self.require(id, JobState::Paused)?;
+        let job = self
+            .job(id)
+            .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
+        if job.plan().destination.id != destination.id {
+            return Err(QueueError::OtherDestination(id.clone()));
+        }
+        let blockers = destination.destination_blockers();
+        if !blockers.is_empty() {
+            return Err(QueueError::DestinationNotReady(id.clone(), blockers));
+        }
         self.ensure_slot()?;
         self.advance(id, JobState::Running, at)
     }
@@ -468,17 +498,57 @@ mod tests {
         assert_eq!(queue.active(), 0);
         assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), [id("b")]);
         assert_eq!(
-            queue.resume(&id("a"), UNIX_EPOCH),
+            queue.resume(&id("a"), &destination(), UNIX_EPOCH),
             Err(QueueError::LimitReached(
                 ParallelLimit::new(1).expect("limit")
             ))
         );
         queue.set_limit(ParallelLimit::new(2).expect("limit"));
-        queue.resume(&id("a"), UNIX_EPOCH).expect("resumed");
+        queue
+            .resume(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("resumed");
         let job = queue.job(&id("a")).expect("queued");
         assert_eq!(job.started_at(), Some(UNIX_EPOCH));
         assert_eq!(state(&queue, "a"), JobState::Running);
         assert_eq!(queue.active(), 2);
+    }
+
+    #[test]
+    fn resuming_checks_the_destination_again() {
+        let mut queue = queue(2, &["a"]);
+        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
+        let other = device("other-pc", DeviceRole::Destination);
+        assert_eq!(
+            queue.resume(&id("a"), &other, UNIX_EPOCH),
+            Err(QueueError::OtherDestination(id("a")))
+        );
+        let mut gone = destination();
+        gone.status = ConnectionStatus::Offline;
+        gone.trust = TrustState::Untrusted;
+        assert_eq!(
+            queue.resume(&id("a"), &gone, UNIX_EPOCH),
+            Err(QueueError::DestinationNotReady(
+                id("a"),
+                vec![DestinationBlocker::Offline, DestinationBlocker::NotTrusted]
+            ))
+        );
+        let mut untrusted = destination();
+        untrusted.trust = TrustState::Untrusted;
+        assert_eq!(
+            queue.resume(&id("a"), &untrusted, UNIX_EPOCH),
+            Err(QueueError::DestinationNotReady(
+                id("a"),
+                vec![DestinationBlocker::NotTrusted]
+            ))
+        );
+        assert_eq!(state(&queue, "a"), JobState::Paused);
+        assert_eq!(queue.active(), 0);
+        queue
+            .resume(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("same destination, ready again");
+        assert_eq!(state(&queue, "a"), JobState::Running);
     }
 
     #[test]
@@ -496,7 +566,7 @@ mod tests {
         assert_eq!(queue.active(), 1);
         queue.run(&id("b"), UNIX_EPOCH).expect("prepared");
         assert_eq!(
-            queue.resume(&id("b"), UNIX_EPOCH),
+            queue.resume(&id("b"), &destination(), UNIX_EPOCH),
             Err(QueueError::WrongState(id("b"), JobState::Running))
         );
     }
