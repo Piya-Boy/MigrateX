@@ -155,6 +155,17 @@ mod tests {
     }
 
     #[test]
+    fn a_path_whose_reference_was_already_there_passes() {
+        let mut store = FakeStore::default();
+        store
+            .values
+            .push(("PATH".to_owned(), Text(r"%USERPROFILE%\bin".to_owned())));
+        let job = restored(&mut store);
+        let result = verify(&job, &payloads(), &store);
+        assert_eq!(status(&result, "var:path"), ItemVerification::Passed);
+    }
+
+    #[test]
     fn a_manual_step_not_done_fails() {
         let mut store = FakeStore::default();
         let mut job = restored(&mut store);

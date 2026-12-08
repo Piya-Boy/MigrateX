@@ -18,7 +18,9 @@ use std::fmt;
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::inventory::ComponentValue;
-use crate::domain::entities::migration_item::{ItemId, MethodChoice, MigrationMethod};
+use crate::domain::entities::migration_item::{
+    ItemId, MethodChoice, MigrationItem, MigrationMethod,
+};
 use crate::domain::entities::migration_job::MigrationJob;
 use crate::domain::entities::migration_plan::MigrationPlan;
 use crate::domain::entities::package::{Package, RestoreBlocker};
@@ -184,7 +186,15 @@ pub fn restore(
     if approval.package != package.id || approval.destination != plan.destination.id {
         return Err(RestoreError::NotApproved);
     }
-    if plan.items.iter().any(|i| job.outcome(i.id()).is_some()) {
+    // Guided manual steps are recorded by the user, before or after restore.
+    let manual =
+        |i: &&MigrationItem| i.choice() == Some(MethodChoice::Migrate(MigrationMethod::Manual));
+    if plan
+        .items
+        .iter()
+        .filter(|i| !manual(i))
+        .any(|i| job.outcome(i.id()).is_some())
+    {
         return Err(RestoreError::AlreadyRestored);
     }
     let mut seen = HashSet::new();
@@ -337,7 +347,9 @@ fn restore_variable(
 /// The destination's PATH with each incoming entry it lacks appended, in incoming
 /// order. Entries compare without regard to case; the destination's entries and their
 /// order are kept. The result stays expandable if the destination's was, and becomes
-/// expandable only when an appended entry from an expandable value uses a `%` reference.
+/// expandable when any entry of an expandable incoming value uses a `%` reference,
+/// appended or already present: stored as plain text, the reference would never be
+/// expanded. Verification checks the same rule.
 /// `None` when either value is not text.
 fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<ComponentValue> {
     let (text, new) = (current.text()?, incoming.text()?);
@@ -345,6 +357,7 @@ fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<Com
     let mut merged = text.to_owned();
     let mut expandable = matches!(current, ComponentValue::Expandable(_));
     for entry in new.split(';').filter(|e| !e.is_empty()) {
+        expandable |= matches!(incoming, ComponentValue::Expandable(_)) && entry.contains('%');
         if !seen.insert(entry.to_lowercase()) {
             continue;
         }
@@ -352,7 +365,6 @@ fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<Com
             merged.push(';');
         }
         merged.push_str(entry);
-        expandable |= matches!(incoming, ComponentValue::Expandable(_)) && entry.contains('%');
     }
     Some(if expandable {
         ComponentValue::Expandable(merged)
@@ -884,6 +896,32 @@ pub(crate) mod tests {
             (ItemResult::Waiting(MigrationMethod::Manual), None)
         );
         assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn a_manual_step_recorded_first_does_not_block_restore() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        record_manual_step(&mut job, &id("app:notes"), ManualStep::Done).expect("manual");
+        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(store.get("EDITOR"), Some(&Text("code".to_owned())));
+        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+    }
+
+    #[test]
+    fn a_reference_already_in_a_text_path_becomes_expandable() {
+        let mut store = FakeStore::with(&[("PATH", Text(r"%USERPROFILE%\bin".to_owned()))]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            store.get("PATH"),
+            Some(&Expandable(r"%USERPROFILE%\bin;C:\tools".to_owned()))
+        );
+        assert_eq!(
+            result(&report, "var:path").1,
+            Some(CompletionState::Completed)
+        );
     }
 
     #[test]
