@@ -157,3 +157,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 14 Reporting: job start and end times in the report | In Progress | merge of feature/job-timestamps
 2026-12-08 | 14 Reporting: transfer results in the report | In Progress | merge of feature/report-transfer
 2026-12-08 | 14 Reporting: transfer review fix | In Progress | with_transfer replaces earlier sessions (documented); integrity-before-restore hand-off to item 16.
+2026-12-08 | 14 Reporting: restore results, warnings and errors in the report | In Progress | merge of feature/report-restore
+2026-12-08 | 14 Reporting: restore results review fix | In Progress | table test over every restore result mapping; refused-restore reason hand-off; mutation count in 59f5e79 corrected (8, not 9).

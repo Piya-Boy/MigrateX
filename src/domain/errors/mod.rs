@@ -241,6 +241,8 @@ pub enum ReportError {
     NotUnsupported(ItemId),
     /// The transfer belongs to another job.
     OtherJob(String),
+    /// A restore result names an item the job did not plan.
+    NotInPlan(ItemId),
 }
 
 impl fmt::Display for ReportError {
@@ -248,6 +250,7 @@ impl fmt::Display for ReportError {
         match self {
             Self::NotUnsupported(i) => write!(f, "item {i:?} is not unsupported"),
             Self::OtherJob(t) => write!(f, "transfer {t:?} belongs to another job"),
+            Self::NotInPlan(i) => write!(f, "item {i:?} is not in the job's plan"),
         }
     }
 }

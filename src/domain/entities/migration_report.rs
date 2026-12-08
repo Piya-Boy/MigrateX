@@ -5,7 +5,7 @@
 
 use super::dependency::{Dependency, DependencyDecision, DependencyStatus};
 use super::device::Device;
-use super::migration_item::{ItemId, MethodChoice, MigrationItem, SupportLevel};
+use super::migration_item::{ItemId, MethodChoice, MigrationItem, MigrationMethod, SupportLevel};
 use std::time::{Duration, SystemTime};
 
 use super::migration_job::{JobId, MigrationJob, summarize};
@@ -46,6 +46,41 @@ pub struct ReportTransfer {
     pub total_bytes: u64,
 }
 
+/// What restore did with one item (`SPEC.md` §15, restore results). It never holds a
+/// variable's value, before or after: values can be secrets, and reports are shown and
+/// exported (`SECURITY.md` §15). Error messages hold no values by contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoreResult {
+    SkippedByUser,
+    Written,
+    AlreadyPresent,
+    KeptDestination,
+    DestinationDiffers,
+    NotText,
+    ReadFailed(String),
+    WriteFailed(String),
+    /// The item's method has no restore step yet.
+    Waiting(MigrationMethod),
+}
+
+/// Whether running programs were told about restored values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportAnnouncement {
+    NotNeeded,
+    Sent,
+    /// Programs started before the user signs out again may not see the new values.
+    Failed(String),
+}
+
+/// The restore's results, for the report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportRestore {
+    pub items: Vec<(ItemId, RestoreResult)>,
+    /// Dependencies approved for install that were not installed.
+    pub not_installed: Vec<String>,
+    pub announcement: ReportAnnouncement,
+}
+
 /// Item totals, as in the Results and Reports mockups' tiles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ItemCounts {
@@ -76,6 +111,8 @@ pub struct MigrationReport {
     pub verification: Option<VerificationResult>,
     /// `None` until a transfer is added, or when the job never transferred a package.
     pub transfer: Option<ReportTransfer>,
+    /// `None` until restore results are added, or when restore never ran.
+    pub restore: Option<ReportRestore>,
 }
 
 impl MigrationReport {
@@ -124,7 +161,21 @@ impl MigrationReport {
             validation,
             verification,
             transfer: None,
+            restore: None,
         })
+    }
+
+    /// Adds the restore's results. Each item must be in the job's plan.
+    pub fn with_restore(mut self, restore: ReportRestore) -> Result<Self, ReportError> {
+        if let Some((id, _)) = restore
+            .items
+            .iter()
+            .find(|(id, _)| !self.items.iter().any(|i| i.id == *id))
+        {
+            return Err(ReportError::NotInPlan(id.clone()));
+        }
+        self.restore = Some(restore);
+        Ok(self)
     }
 
     /// Adds the job's package transfer. A transfer of another job is refused. Replaces
@@ -158,11 +209,21 @@ impl MigrationReport {
         if !self.finished() {
             return self.state;
         }
-        summarize(
+        let state = summarize(
             self.items
                 .iter()
                 .filter_map(|item| self.reported_outcome(item)),
-        )
+        );
+        let unannounced = self
+            .restore
+            .as_ref()
+            .is_some_and(|r| matches!(r.announcement, ReportAnnouncement::Failed(_)));
+        if state == JobState::Completed && unannounced {
+            // The values are restored, but programs may not see them until the user
+            // signs out and in again.
+            return JobState::CompletedWithWarnings;
+        }
+        state
     }
 
     /// An item's outcome as the report shows it, in the headline, the tiles and the rows.
@@ -551,6 +612,64 @@ mod tests {
             report.with_transfer(&other),
             Err(ReportError::OtherJob("t2".to_owned()))
         );
+    }
+
+    fn restored(announcement: ReportAnnouncement) -> ReportRestore {
+        ReportRestore {
+            items: vec![(item_id("a"), RestoreResult::Written)],
+            not_installed: vec![],
+            announcement,
+        }
+    }
+
+    #[test]
+    fn restore_results_name_only_planned_items() {
+        let job = running_job();
+        let report = MigrationReport::new(&job, &[], None, None).expect("valid");
+        assert_eq!(report.restore, None);
+        let mut stray = restored(ReportAnnouncement::Sent);
+        stray
+            .items
+            .push((item_id("x"), RestoreResult::AlreadyPresent));
+        assert_eq!(
+            report.clone().with_restore(stray),
+            Err(ReportError::NotInPlan(item_id("x")))
+        );
+        let report = report
+            .with_restore(restored(ReportAnnouncement::Sent))
+            .expect("planned");
+        assert_eq!(report.restore, Some(restored(ReportAnnouncement::Sent)));
+    }
+
+    #[test]
+    fn a_failed_announcement_is_never_full_success() {
+        use ItemVerification::Passed;
+        let done = finished(CompletionState::Completed, CompletionState::Completed);
+        let report = |announcement| {
+            MigrationReport::new(&done, &[], None, checked(Passed, Passed))
+                .expect("valid")
+                .with_restore(restored(announcement))
+                .expect("planned")
+                .summary()
+        };
+        assert_eq!(report(ReportAnnouncement::Sent), JobState::Completed);
+        assert_eq!(report(ReportAnnouncement::NotNeeded), JobState::Completed);
+        assert_eq!(
+            report(ReportAnnouncement::Failed("not told".to_owned())),
+            JobState::CompletedWithWarnings
+        );
+        // It never lifts a headline that failed verification.
+        let summary = MigrationReport::new(
+            &done,
+            &[],
+            None,
+            checked(ItemVerification::Failed, ItemVerification::Failed),
+        )
+        .expect("valid")
+        .with_restore(restored(ReportAnnouncement::Failed("not told".to_owned())))
+        .expect("planned")
+        .summary();
+        assert_eq!(summary, JobState::Failed);
     }
 
     #[test]
