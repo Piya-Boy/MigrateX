@@ -121,6 +121,16 @@ impl TextSpec {
 }
 
 impl TextSpec {
+    /// One line cut to `max_width` with a trailing `…` (`text-overflow:ellipsis`).
+    pub fn truncated(self, ui: &Ui, text: &str, color: Color32, max_width: f32) -> Arc<Galley> {
+        let mut job = LayoutJob::single_section(text.to_owned(), self.format(color, self.weight));
+        job.wrap.max_width = max_width.max(0.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        ui.painter().layout_job(job)
+    }
+
     /// A paragraph wrapped at `wrap_width` with every line centered (`text-align:center`).
     /// The galley's rect is centered on x = 0: paint it at `rect.min - galley.rect.min`.
     pub fn centered(self, ui: &Ui, text: &str, color: Color32, wrap_width: f32) -> Arc<Galley> {

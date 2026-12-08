@@ -48,11 +48,23 @@ pub fn menu<R>(
     align: RectAlign,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    menu_gap(anchor, width, align, 4.0, add)
+}
+
+/// [`menu`] `gap` px from its anchor: the top bar's menus sit at `top:38px` under a
+/// 32px button, 6px.
+pub fn menu_gap<R>(
+    anchor: &Response,
+    width: f32,
+    align: RectAlign,
+    gap: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     let p = colors::palette(anchor.ctx.theme());
     Popup::menu(anchor)
         .width(width.max(MENU_MIN_WIDTH))
         .align(align)
-        .gap(4.0)
+        .gap(gap)
         .close_behavior(PopupCloseBehavior::CloseOnClick)
         .frame(menu_frame(p))
         .show(|ui| {
