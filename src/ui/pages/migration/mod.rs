@@ -269,9 +269,14 @@ pub fn footer(
         intent = Some(page.go(index - 1));
     }
     // `.row.grow{justify-content:center;gap:6px}`: the info icon when blocked, then the
-    // reason, centered in what the buttons leave.
+    // reason, centered in what the buttons leave. A wrapped reason's box fills that
+    // room, so it starts at the left with its lines left-aligned.
     let (slot, _) = bar.allocate_exact_size(vec2(room, row), Sense::hover());
-    let content = icon + galley.size().x;
+    let content = if wrap.is_some() {
+        room
+    } else {
+        icon + galley.size().x
+    };
     let mut x = slot.center().x - content / 2.0;
     if reason.is_some() {
         let r = Rect::from_min_size(
@@ -398,8 +403,18 @@ mod tests {
         page: &mut MigrationPage,
         events: Vec<Event>,
     ) -> (Vec<Shape>, f32, Option<Intent>) {
+        foot_at(ctx, route, page, PAGE + 48.0, events)
+    }
+
+    fn foot_at(
+        ctx: &Context,
+        route: Route,
+        page: &mut MigrationPage,
+        width: f32,
+        events: Vec<Event>,
+    ) -> (Vec<Shape>, f32, Option<Intent>) {
         let ws = SimulatedWorkspace::new(1);
-        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 48.0, 900.0));
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 900.0));
         let input = RawInput {
             screen_rect: Some(area),
             events,
@@ -586,6 +601,29 @@ mod tests {
         assert_eq!(page.max_step, 0);
     }
 
+    /// Edge at the 960 window (`Main.dc.html` at 984): the content is 720 wide, the
+    /// reason wraps to two lines in its 255.86 box, and the footer grows to 65.
+    #[test]
+    fn footer_wraps_its_reason_at_the_minimum_window() {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        foot_at(&ctx, start(), &mut page, 720.0, vec![]);
+        let (s, height, _) = foot_at(&ctx, start(), &mut page, 720.0, vec![]);
+        assert_eq!(height, 65.0);
+        assert_rect(&s, [24.0, 852.0, 76.7, 32.0]);
+        assert_rect(&s, [400.56, 852.0, 89.19, 32.0]);
+        assert_rect(&s, [501.75, 852.0, 194.25, 32.0]);
+        let reason = text(
+            &s,
+            "Approve starting the agent on the destination to continue.",
+        );
+        assert_near(
+            &[reason.left(), reason.top(), reason.height()],
+            &[24.0 + 108.7, 848.0, 40.0],
+            0.1,
+        );
+    }
+
     #[test]
     fn footer_continues_once_the_agent_is_approved() {
         let ctx = ctx();
@@ -646,6 +684,36 @@ mod tests {
             blocked("start", &page, ws.state()),
             Some("Choose a source and a destination.")
         );
+    }
+
+    /// Edge on Diagnostics (`step: 'diagnostics'`): Devices is done, a `✓` in its 16px
+    /// `.n` at 17,36; Diagnostics is current at 98.67 (110.98×26); Scan is locked.
+    #[test]
+    fn done_and_current_steps_match_edge() {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        let s = settle(&ctx, route("diagnostics"), &mut page, PAGE);
+        // The fonts draw the check rather than a missing-glyph box.
+        let font = eframe::egui::FontId::proportional(10.0);
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&font, '✓')));
+        let check = text(&s, "✓");
+        assert_near(&[check.center().x, check.center().y], &[25.0, 44.0], 0.6);
+        assert_rect(&s, [98.67, 31.0, 110.98, 26.0]);
+        assert_eq!(page.max_step, 1);
+        // Scan, past the furthest step reached, fades to .45 (`.st[disabled]`).
+        let color = |label: &str| {
+            fn walk(s: &Shape, label: &str) -> Option<eframe::egui::Color32> {
+                match s {
+                    Shape::Text(t) if t.galley.text() == label => t.override_text_color,
+                    Shape::Vec(v) => v.iter().find_map(|s| walk(s, label)),
+                    _ => None,
+                }
+            }
+            s.iter().find_map(|x| walk(x, label))
+        };
+        let text_color = crate::ui::theme::colors::LIGHT.text;
+        assert_eq!(color("Devices"), Some(text_color));
+        assert_eq!(color("Scan"), Some(text_color.gamma_multiply(0.45)));
     }
 
     /// Steps past the furthest reached are locked and named so; reached ones open.
