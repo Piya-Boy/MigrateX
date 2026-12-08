@@ -1,0 +1,16 @@
+# Fidelity Notes
+
+One file per ported screen or component group (`design/UI_PORT_PROMPT.md`, Verification step 5). Each file lists, per region, whether it matches the mockup, plus approximations and open questions.
+
+## Reference Rendering
+
+The `.dc.html` mockups need the design canvas runtime (`support.js`). It is not in this repository: it is a file of the artifact type that the owner's "MigrateX Desktop UI" artifact uses (`artifact-type/dc-runtime.js`, read with the artifacts `read_file` tool; SHA-256 `87fe982f82a7987aba11edc396cf9d01c587f7a27af59f9af5418a4a8860b596` on 2026-12-08). Keep it outside the repository.
+
+1. Serve the mockups: `python -I scripts/fidelity/serve_mockups.py <dc-runtime.js> 8765 <probe-dir>`. It binds to 127.0.0.1 and maps the stylesheet blob to `design/mockups/shared.css`.
+2. Screenshot a board at its `canvas.json` size with Edge headless:
+   `msedge --headless=new --disable-gpu --hide-scrollbars --window-size=1440,900 --virtual-time-budget=8000 --screenshot=<out.png> http://127.0.0.1:8765/Main.dc.html`
+3. Measure exact sizes and computed styles with a probe page in `<probe-dir>` that links the stylesheet blob, and `--dump-dom`. Computed styles are the ground truth: the stylesheet's cascade sometimes overrides a class rule (see `components.md`).
+4. Screenshot the app: `powershell -File scripts/fidelity/capture.ps1 -Exe target/debug/migratex.exe -Out <app.png>`. It prints the window DPI; match the browser with `--force-device-scale-factor` when it is not 96.
+5. Compare regions with `scripts/fidelity/crop.ps1` (nearest-neighbor zoom).
+
+The browser loads Inter, Noto Sans Thai, and JetBrains Mono from Google Fonts; the app uses the vendored copies in `assets/fonts/`. Text widths agree to within 0.05px, so the fonts match.

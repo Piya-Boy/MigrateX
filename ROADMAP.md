@@ -52,7 +52,10 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Fonts (Inter, Noto Sans Thai, JetBrains Mono) and Thai shaping check | Completed | 2026-12-08. Variable fonts vendored in `assets/fonts/` with OFL licenses and SHA-256. egui 0.38 shapes text with harfrust: Thai marks position and stack correctly (unit test plus app screenshot). Weight via `RichText::variation("wght", …)`. |
 | Lucide icons | Completed | 2026-12-08. All 89 icons from `Icon.dc.html` in `src/ui/theme/icons/`: a small SVG path parser flattens the paths and egui strokes them; no new crate. A test keeps the data in sync with the mockup. Approximation: round caps drawn as dots, joins use egui defaults. Checked in the app at 18 and 48 px. |
 | License notices in the shipped app | Blocked | Q-006: where to show them. Fonts (OFL 1.1), icon paths (Lucide ISC, Feather MIT) and the compiled Rust crates (MIT or Apache-2.0) are in the exe; no approved screen shows licenses, and no installer exists yet. |
-| Shared components | Pending | Values from `DESIGN.md` §4.5 (Q-002 answered 2026-12-08). |
+| Shared components: buttons and marks | Completed | 2026-12-08. `src/ui/components/`: `.btn` (all modifiers), `.icon-btn`, `.lnk`, `.badge` (all tones, `b-sim`), `.dot`, `.count`, `.chip`, `.pill`; full `shared.css` palette in `ui::theme::colors`. Compared with Edge renders of the mockup CSS: widths within 0.05px; cascade findings and approximations in `design/fidelity/components.md`. Reference tooling: `design/fidelity/README.md`. |
+| Shared components: surfaces and content | Pending | Cards, callout, inset, stat, kv, icon tile, timeline, log, progress bars, empty state. |
+| Shared components: form controls | Pending | Input, select, search, switch, checkbox, radio, segmented control, tabs, option card, field. |
+| Shared components: table and overlays | Pending | Table, menu, modal, drawer, toast, tooltip, stepper. |
 | `Main.dc.html` shell | Pending | |
 | `Dashboard.dc.html` | Pending | |
 | Remaining pages, one slice per mockup, with fixture data | Pending | Owner asked for every page, matching the mockups (Q-002 answer). |
