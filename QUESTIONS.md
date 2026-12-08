@@ -82,15 +82,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: the declared white. It is what the stylesheet intends, it passes 4.5:1 everywhere except the Dark primary hover (3.41:1, a stylesheet value), and the rendered Light hover (2.36:1) is hard to read.
 - Answer:
 
-### Q-008 — The brand image and the mockup's prototype-only shell content
+### Q-008 — The mockup's prototype-only shell content
 
 - Raised: 2026-12-08
-- Trigger: §4.5 (approved UI screen content) and a missing asset
+- Trigger: §4.5 (approved UI screen content)
 - Blocks: nothing. Provisional defaults applied; each is one line in `src/ui/navigation/mod.rs` or `src/ui/app_shell.rs`.
-- Context: the sidebar brand image in `Main.dc.html` is `/_blob/142d91e71307dd2acfe0c1a7a80faa8f`, a 1.36 MB PNG (SHA-256 `2eca2466…5e0b`) stored only as an asset of the owner's canvas artifact. It is not in the repository, and the autonomous loop cannot copy a binary that size out of the artifact. The shell draws a placeholder: a 28px `.logo`-style tile with an `M`. The mockup also shows content written for the design prototype: the `Simulated` badge ("Prototype: no real PC operations run"), the caption `MigrateX 0.9.2 · UI prototype`, `AC` initials on the application menu, and About and Quit texts that say the prototype simulates everything and does not close.
+- Correction (2026-12-08): the brand image `/_blob/142d91e7…` (SHA-256 `2eca2466…`) is in the repository as `Icon.png`, byte-identical, since the documentation baseline. The first version of this question missed it. The sidebar now draws it (`assets/brand/logo-56.png`, built by `scripts/brand/logo.ps1`), so part (a) needs no answer.
+- Context: the mockup shows content written for the design prototype: the `Simulated` badge ("Prototype: no real PC operations run"), the caption `MigrateX 0.9.2 · UI prototype`, `AC` initials on the application menu, and About and Quit texts that say the prototype simulates everything and does not close.
 - Provisional: the badge, the caption (with the real version, `0.1.0`), and the `AC` initials stay as drawn, since the UI is not wired to the migration engine yet. About keeps the "simulated" sentence; Quit asks, then closes the app.
-- Questions: (a) Put the logo file in the repository (for example `assets/brand/logo.png`), or a smaller export of it (the sidebar draws it at 28px; 56px or 84px covers 2x and 3x screens)? It is decoded without a new crate by converting it once to raw RGBA. (b) When the UI drives real operations, should the `Simulated` badge, the `UI prototype` caption, and the About sentence go, and what should the application menu show instead of `AC`?
-- Recommendation: (a) add a 128px PNG export of the logo; (b) drop the three prototype texts when the first real operation ships, and show a user icon (there are no accounts) on the application menu.
+- Question: when the UI drives real operations, should the `Simulated` badge, the `UI prototype` caption, and the About sentence go, and what should the application menu show instead of `AC`?
+- Recommendation: drop the three prototype texts when the first real operation ships, and show a user icon (there are no accounts) on the application menu.
 - Answer:
 
 ## Resolved

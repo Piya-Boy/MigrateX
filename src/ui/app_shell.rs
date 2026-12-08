@@ -596,6 +596,23 @@ mod tests {
             .unwrap_or_else(|| panic!("no {label}"))
     }
 
+    /// The brand image: the one textured mesh in the frame.
+    fn logo_rect(shapes: &[Shape]) -> Rect {
+        fn walk(shape: &Shape, out: &mut Vec<Rect>) {
+            match shape {
+                Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => out.push(
+                    Rect::from_points(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>()),
+                ),
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|s| walk(s, &mut out));
+        assert_eq!(out.len(), 1, "{out:?}");
+        out[0]
+    }
+
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() <= 0.1
     }
@@ -705,7 +722,12 @@ mod tests {
                 .any(|t| t.0 == "Dashboard" && t.1.left() < 64.0),
             "collapsed: icons only"
         );
-        assert_eq!(text_rect(&shapes, "M").center().x, 8.0 + 8.0 + 14.0);
+        // The 28px logo stays 8 into the 12-padded rail.
+        let logo = logo_rect(&shapes);
+        assert_eq!(
+            logo,
+            Rect::from_min_size(pos2(16.0, 12.0 + 2.0), vec2(28.0, 28.0))
+        );
         // The Dashboard's empty crumbs keep their flex slot: the search starts at
         // 64 + 16 + 32 + 12 + 0 + 12 + 16 (328 expanded).
         let search = shapes
