@@ -1,8 +1,10 @@
-//! Read-only access to the Windows registry through `windows-sys`.
+//! Access to the Windows registry through `windows-sys`.
 //!
-//! The only file allowed to contain `unsafe` code (ADR 0003). Keys are opened with
-//! query and enumerate rights only, so nothing here can change the registry
-//! (`SPEC.md` §6). Registry data is untrusted input (`SECURITY.md` §17): sizes are
+//! One of the two files allowed to contain `unsafe` code (ADR 0003). [`Key`] is opened
+//! with query and enumerate rights only, so it cannot change the registry
+//! (`SPEC.md` §6). [`WriteKey`] adds the right to set values, and is used only by the
+//! restore engine on the destination (ADR 0005); it cannot create or delete keys or
+//! delete values. Registry data is untrusted input (`SECURITY.md` §17): sizes are
 //! capped, string data is not assumed to be terminated, and a value of an unexpected
 //! type is reported as absent rather than reinterpreted, or returned with its type
 //! code as raw bytes.
@@ -12,6 +14,8 @@
 )]
 
 use std::ptr;
+#[cfg(test)]
+use std::{os::windows::ffi::OsStrExt, path::Path};
 
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME,
@@ -19,13 +23,16 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
-    KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_ROUTINE_FLAGS, REG_SAM_FLAGS,
-    REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW,
-    RegQueryInfoKeyW,
+    KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_ROUTINE_FLAGS,
+    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
 };
+#[cfg(test)]
+use windows_sys::Win32::System::Registry::{REG_PROCESS_APPKEY, RegLoadAppKeyW};
 
-/// Largest value read, of any type, in bytes. A larger value is refused, never truncated.
+/// Largest value read or written, of any type, in bytes. A larger value is refused,
+/// never truncated.
 const MAX_VALUE_BYTES: u32 = 64 * 1024;
 /// Largest subkey name read, in UTF-16 units. Windows documents 255 characters.
 const MAX_NAME_UNITS: usize = 4096;
@@ -71,8 +78,8 @@ pub struct KeyStamp {
 
 /// An open registry key. Closed on drop.
 ///
-/// Invariant: `handle` came from a successful `RegOpenKeyExW` and is closed only by
-/// `drop`. `Key` is neither `Clone` nor `Send`, so the handle has one owner and stays
+/// Invariant: `handle` came from a successful `RegOpenKeyExW` (or, in tests,
+/// `RegLoadAppKeyW`) and is closed only by `drop`. `Key` is neither `Clone` nor `Send`, so the handle has one owner and stays
 /// on the thread that opened it.
 pub struct Key {
     handle: HKEY,
@@ -352,21 +359,93 @@ impl Drop for Key {
     }
 }
 
+/// A registry key opened with the rights to read and set its values, for restoring
+/// values on the destination (ADR 0005). Closed on drop, through its inner [`Key`].
+///
+/// Invariant: the inner key's handle was opened with `KEY_QUERY_VALUE | KEY_SET_VALUE`.
+pub struct WriteKey(Key);
+
+impl WriteKey {
+    /// Opens the existing key `path` under `HKEY_CURRENT_USER` to read and set values.
+    /// `Ok(None)` when the key does not exist; it is never created.
+    pub fn open_current_user(path: &str) -> Result<Option<Self>, RegistryError> {
+        let rights = KEY_QUERY_VALUE | KEY_SET_VALUE;
+        Ok(open_with(HKEY_CURRENT_USER, &wide(path)?, KEY_WOW64_64KEY, rights)?.map(Self))
+    }
+
+    /// The root key of a private hive in the file `file`, which Windows creates empty
+    /// if it does not exist (`RegLoadAppKeyW`). Tests use it instead of the user's
+    /// registry; the hive is unloaded when the key is dropped.
+    #[cfg(test)]
+    pub fn private_hive(file: &Path) -> Result<Self, RegistryError> {
+        let path: Vec<u16> = file.as_os_str().encode_wide().collect();
+        let path = terminated(&path)?;
+        let mut handle: HKEY = ptr::null_mut();
+        // SAFETY: `path` is NUL-terminated and outlives the call. `handle` is a live out
+        // pointer. REG_PROCESS_APPKEY and a zero reserved argument are documented values.
+        let status = unsafe {
+            RegLoadAppKeyW(
+                path.as_ptr(),
+                &mut handle,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                REG_PROCESS_APPKEY,
+                0,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => Ok(Self(Key {
+                handle,
+                view: KEY_WOW64_64KEY,
+            })),
+            code => Err(RegistryError::Win32(code)),
+        }
+    }
+
+    /// A value of any type, as stored, like [`Key::value_named`]. `name` must not
+    /// contain NUL.
+    pub fn value(&self, name: &str) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, RegistryError> {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        self.0.value_named(&name)
+    }
+
+    /// Sets the value `name` to `data` of type `kind`, creating the value if needed.
+    /// Strings must already end with their terminator: `RegSetValueExW` stores `data`
+    /// as given. Data over [`MAX_VALUE_BYTES`] is refused.
+    pub fn set(&self, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> Result<(), RegistryError> {
+        let name = wide(name)?;
+        let size = u32::try_from(data.len()).map_err(|_| RegistryError::TooLarge)?;
+        if size > MAX_VALUE_BYTES {
+            return Err(RegistryError::TooLarge);
+        }
+        // SAFETY: the handle is open with KEY_SET_VALUE (type invariant), the right the
+        // API requires. `name` is NUL-terminated and outlives the call. `data` is valid
+        // for `size` bytes of reads, and `size` is its exact length. Reserved is zero.
+        let status =
+            unsafe { RegSetValueExW(self.0.handle, name.as_ptr(), 0, kind, data.as_ptr(), size) };
+        match status {
+            ERROR_SUCCESS => Ok(()),
+            code => Err(RegistryError::Win32(code)),
+        }
+    }
+}
+
 /// Opens `path` (NUL-terminated) under `parent` with read-only rights.
 fn open(parent: HKEY, path: &[u16], view: REG_SAM_FLAGS) -> Result<Option<Key>, RegistryError> {
+    open_with(parent, path, view, KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS)
+}
+
+/// Opens `path` (NUL-terminated) under `parent` with `rights`.
+fn open_with(
+    parent: HKEY,
+    path: &[u16],
+    view: REG_SAM_FLAGS,
+    rights: REG_SAM_FLAGS,
+) -> Result<Option<Key>, RegistryError> {
     let mut handle: HKEY = ptr::null_mut();
     // SAFETY: `parent` is a predefined root key or the handle of an open `Key`, which
     // outlives the call. `path` is NUL-terminated and outlives the call. `handle` is a
     // live out pointer.
-    let status = unsafe {
-        RegOpenKeyExW(
-            parent,
-            path.as_ptr(),
-            0,
-            KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS | view,
-            &mut handle,
-        )
-    };
+    let status = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, rights | view, &mut handle) };
     match status {
         ERROR_SUCCESS => Ok(Some(Key { handle, view })),
         ERROR_FILE_NOT_FOUND => Ok(None),
