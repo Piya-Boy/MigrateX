@@ -4,16 +4,19 @@
 //! Only the user scope, as the Scanner mockup shows ("User scope. Values with secrets
 //! are masked"). The persisted variables are read, not MigrateX's own process
 //! environment, which also holds whatever the launching shell added.
+//!
+//! [`UserEnvironment`] restores variables on the destination (ADR 0005). It does not
+//! notify running programs of the change (`WM_SETTINGCHANGE`); see the roadmap.
 
 use crate::domain::entities::inventory::{
     ComponentKind, ComponentValue, EnvironmentComponent, Freshness, may_hold_secret,
 };
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint};
-use crate::platform::abstraction::{PlatformCapability, PlatformError};
+use crate::platform::abstraction::{PlatformCapability, PlatformError, StoreError, VariableStore};
 
 use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
 
-use super::registry::{Hive, Key, RegistryError, View};
+use super::registry::{Hive, Key, RegistryError, View, WriteKey};
 use super::{FingerprintBytes, entry_problem, platform_error};
 
 const USER_ENVIRONMENT: &str = "Environment";
@@ -70,6 +73,81 @@ fn exact_text(bytes: &[u8]) -> Option<String> {
         return None;
     }
     String::from_utf16(&units).ok()
+}
+
+/// The registry type and data for `value`, as `RegSetValueExW` stores it: UTF-16LE
+/// with one terminating NUL. Text holding NUL is refused, since it would read back
+/// shorter. Raw data is refused: it is kept only so nothing is reinterpreted, and
+/// restoring it is not supported.
+pub fn from_value(value: &ComponentValue) -> Result<(REG_VALUE_TYPE, Vec<u8>), &'static str> {
+    let (kind, text) = match value {
+        ComponentValue::Text(text) => (REG_SZ, text),
+        ComponentValue::Expandable(text) => (REG_EXPAND_SZ, text),
+        ComponentValue::Raw { .. } => return Err("a value that is not text cannot be restored"),
+    };
+    if text.contains('\0') {
+        return Err("the value contains a NUL character");
+    }
+    let bytes = text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    Ok((kind, bytes))
+}
+
+/// The destination's persisted user variables in `HKEY_CURRENT_USER\Environment`.
+pub struct UserEnvironment {
+    key: WriteKey,
+}
+
+impl UserEnvironment {
+    /// Opens the user's environment key to read and set values.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by the restore flow (item 16)")
+    )]
+    pub fn open() -> Result<Self, StoreError> {
+        match WriteKey::open_current_user(USER_ENVIRONMENT) {
+            Ok(Some(key)) => Ok(Self { key }),
+            Ok(None) => Err(StoreError(
+                "the user environment key does not exist".to_owned(),
+            )),
+            Err(e) => Err(store_error("open the user environment", e)),
+        }
+    }
+
+    #[cfg(test)]
+    fn on(key: WriteKey) -> Self {
+        Self { key }
+    }
+}
+
+impl VariableStore for UserEnvironment {
+    fn read_variable(&self, name: &str) -> Result<Option<ComponentValue>, StoreError> {
+        let value = self
+            .key
+            .value(name)
+            .map_err(|e| store_error("read the variable", e))?;
+        Ok(value.map(|(kind, bytes)| to_value(kind, bytes)))
+    }
+
+    fn write_variable(&mut self, name: &str, value: &ComponentValue) -> Result<(), StoreError> {
+        let (kind, bytes) = from_value(value).map_err(|e| StoreError(e.to_owned()))?;
+        self.key
+            .set(name, kind, &bytes)
+            .map_err(|e| store_error("write the variable", e))
+    }
+}
+
+/// A message naming the action and the cause, never the value (`SECURITY.md` §15).
+fn store_error(action: &str, e: RegistryError) -> StoreError {
+    let cause = match e {
+        RegistryError::Win32(code) => format!("Windows error {code}"),
+        RegistryError::TooLarge => "the value is too large".to_owned(),
+        RegistryError::InvalidName => "the name contains a NUL character".to_owned(),
+    };
+    StoreError(format!("could not {action}: {cause}"))
 }
 
 /// Reads every user variable, unexpanded (`%USERPROFILE%` stays as written), with its
@@ -141,6 +219,101 @@ mod tests {
 
     fn text(value: &str) -> ComponentValue {
         ComponentValue::Text(value.to_owned())
+    }
+
+    /// A store on a private hive in a temporary folder, never the user's registry.
+    /// Fields drop in declaration order, so the hive is unloaded before its folder is
+    /// removed; a folder removed first would fail on the loaded files and stay behind.
+    struct Fixture {
+        store: UserEnvironment,
+        _dir: tempfile::TempDir,
+    }
+
+    fn fixture_store() -> Fixture {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let key = WriteKey::private_hive(&dir.path().join("environment.hive")).expect("hive");
+        Fixture {
+            store: UserEnvironment::on(key),
+            _dir: dir,
+        }
+    }
+
+    #[test]
+    fn values_are_written_and_read_back_with_their_type() {
+        let mut fixture = fixture_store();
+        let store = &mut fixture.store;
+        assert_eq!(store.read_variable("EDITOR"), Ok(None));
+        let path = ComponentValue::Expandable(r"%USERPROFILE%\bin;C:\Tools".to_owned());
+        for (name, value) in [
+            ("Path", path),
+            ("EDITOR", text("code")),
+            ("EMPTY", text("")),
+        ] {
+            store.write_variable(name, &value).expect("written");
+            assert_eq!(store.read_variable(name), Ok(Some(value)), "{name}");
+        }
+        // Names match without regard to case, as Windows matches them.
+        assert_eq!(store.read_variable("editor"), Ok(Some(text("code"))));
+        store
+            .write_variable("editor", &text("vim"))
+            .expect("written");
+        assert_eq!(store.read_variable("EDITOR"), Ok(Some(text("vim"))));
+    }
+
+    #[test]
+    fn values_that_cannot_be_stored_exactly_are_refused() {
+        let mut fixture = fixture_store();
+        let store = &mut fixture.store;
+        let raw = ComponentValue::Raw {
+            native_type: REG_DWORD,
+            bytes: vec![1, 0, 0, 0],
+        };
+        for value in [raw, text("a\0b")] {
+            assert!(store.write_variable("X", &value).is_err());
+        }
+        let long = text(&"x".repeat(40 * 1024));
+        let error = store
+            .write_variable("X", &long)
+            .expect_err("over the size cap");
+        assert_eq!(
+            error.0,
+            "could not write the variable: the value is too large"
+        );
+        assert!(store.write_variable("A\0B", &text("v")).is_err());
+        assert_eq!(store.read_variable("X"), Ok(None));
+        // Windows refuses a value name over 16,383 characters; the error is reported.
+        let name = "N".repeat(20_000);
+        let error = store
+            .write_variable(&name, &text("v"))
+            .expect_err("refused");
+        assert!(
+            error
+                .0
+                .starts_with("could not write the variable: Windows error"),
+            "{error}"
+        );
+    }
+
+    /// Opens the real user key with the store's rights and only reads: no elevation is
+    /// needed. Run by hand with `--ignored`; it never writes.
+    #[test]
+    #[ignore = "reads the host registry"]
+    fn host_user_environment_opens_without_elevation() {
+        let store = UserEnvironment::open().expect("opened with query and set-value rights");
+        store.read_variable("PATH").expect("readable");
+    }
+
+    #[test]
+    fn stored_text_ends_with_one_terminator() {
+        assert_eq!(
+            from_value(&text("ab")),
+            Ok((REG_SZ, vec![b'a', 0, b'b', 0, 0, 0]))
+        );
+        assert_eq!(
+            from_value(&ComponentValue::Expandable("%A%".to_owned())).map(|(k, _)| k),
+            Ok(REG_EXPAND_SZ)
+        );
+        assert_eq!(from_value(&text("")), Ok((REG_SZ, vec![0, 0])));
     }
 
     #[test]

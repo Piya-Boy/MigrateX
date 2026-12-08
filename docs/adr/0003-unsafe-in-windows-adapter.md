@@ -43,3 +43,9 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 
 - `src/platform/windows/system.rs` also calls `EnumDisplayDevicesW` to list display adapter names for diagnostics. It is query-only and follows the same rules: `cb` set to the structure size, a capped index loop, and `DeviceString` read up to the first NUL or the end of the array, since its termination is not documented.
 - Added `windows-sys` feature: `Win32_Graphics_Gdi`.
+
+## Amendment (2026-12-08): registry writes for restore
+
+- `registry.rs` may now set registry values, for the restore engine only (ADR 0005). `WriteKey` opens an existing key with `KEY_QUERY_VALUE | KEY_SET_VALUE` and calls `RegSetValueExW`. It cannot create or delete keys or delete values. The read-only `Key` is unchanged, and scanning never gets a `WriteKey`.
+- Tests load a private hive file from a temporary folder with `RegLoadAppKeyW`. That code is compiled only for tests and never touches the user's registry.
+- The other rules still apply: a `// SAFETY:` comment on every block, untrusted-data limits (writes are capped at 64 KiB, like reads), and a `SECURITY.md` §17 review before merge.
