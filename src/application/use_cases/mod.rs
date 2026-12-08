@@ -18,5 +18,11 @@ pub mod plan_migration;
 )]
 pub mod manage_plugins;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the Results page's rollback (item 16)")
+)]
+pub mod roll_back_restore;
+
 #[cfg(test)]
 mod tracked;
