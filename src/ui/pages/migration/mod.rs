@@ -1753,6 +1753,47 @@ mod tests {
         assert!(!page.package.show);
     }
 
+    /// Select all and Copy in the masked field send nothing to the clipboard and report
+    /// no selection text; with Show on, the copy goes through.
+    #[test]
+    fn a_masked_passphrase_is_not_copied() {
+        const SECRET: &str = "orchid-quartz-7";
+        let copied = |show: bool| {
+            let mut ws = methods_ws();
+            ws.apply_recommended_methods();
+            let ctx = ctx();
+            let mut page = approved();
+            page.package.passphrase.replace(SECRET);
+            page.package.show = show;
+            let input = pos2(300.0, 565.0);
+            let all = Event::Key {
+                key: eframe::egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            };
+            let mut frames = press(input).to_vec();
+            frames.extend([vec![all], vec![Event::Copy], vec![]]);
+            let mut leaked = Vec::new();
+            for events in frames {
+                let (out, _) = run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state());
+                for command in out.platform_output.commands {
+                    let text = format!("{command:?}");
+                    if text.contains(SECRET) {
+                        leaked.push(text);
+                    }
+                }
+            }
+            leaked
+        };
+        assert_eq!(copied(false), Vec::<String>::new());
+        assert!(
+            copied(true).iter().any(|c| c.starts_with("CopyText")),
+            "shown, it copies"
+        );
+    }
+
     /// Generate and the Secrets checkbox ask the shell; unchecking applies at once.
     #[test]
     fn package_controls_ask() {

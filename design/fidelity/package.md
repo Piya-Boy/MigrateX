@@ -8,7 +8,7 @@ Compared 2026-12-09.
 
 **App capture.** The app at 1440×900 and 96 DPI, driven by `capture.ps1` through the earlier steps as for `deps.md`, then Approve all required, Continue, and Generate (`capture.ps1` cannot type).
 
-**Measurement.** The probe at a 1464px viewport gives the app's 1152px page; at 984 it gives the 672px minimum. Screenshots are taken at 1440 and compare the page area (1152×760 from the top of the stepper). `diff.ps1 -Threshold 16` marks text antialiasing only (Edge draws ClearType fringes, egui grayscale), 4.8% of the pixels in Light and 4.9% in Dark: inputs, selects and their arrows, the meter, the checkbox, tiles, and badges do not differ. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes on the fixture.
+**Measurement.** The probe at a 1464px viewport gives the app's 1152px page; at 984 it gives the 672px minimum. Screenshots are taken at 1440 and compare the page area (1152×760 from the top of the stepper). `diff.ps1 -Threshold 16` marks text antialiasing only (Edge draws ClearType fringes, egui grayscale), 4.8% of the pixels in Light and 4.9% in Dark, with the seeded stepper below: inputs, selects and their arrows, the meter, the checkbox, tiles, and badges do not differ. The 29 bullets span x 29 to 238 in the app and 30 to 238 in Edge. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes on the fixture.
 
 | Region | Size and position (Edge) | Color | Result |
 |---|---|---|---|
@@ -22,7 +22,9 @@ Compared 2026-12-09.
 
 ### Findings
 
-- **The passphrase stays in the page's state** (`MigrationPage.package`), never in the workspace's DTOs, an intent, a notice, or a log. Its buffer is `Zeroizing`, reserved at 256 characters so typing does not reallocate, cleared before a generated one replaces it, and dropped (cleared) on New Migration. `Debug` prints `Draft(..)`.
+- **Nothing writes the passphrase to disk.** eframe persists egui's memory, but `TextEditState` serializes only the cursor (its undo history is `serde(skip)`); `App::save` stores the theme and Dashboard layout; Save draft only shows its toast. `a_masked_passphrase_is_not_copied` shows Select all and Copy in the masked field emit no command holding the text, and that Show lets it copy.
+
+- **The passphrase stays in the page's state** (`MigrationPage.package`), never in the workspace's DTOs, an intent, a notice, or a log. Its buffer is `Zeroizing`, reserved at 1024 bytes (256 characters in any script) so typing does not reallocate, cleared before a generated one replaces it, and dropped (cleared) on New Migration. `Debug` prints `Draft(..)`.
 - **The field is masked by the app's layouter.** A custom layouter replaces egui's, which is where egui draws a password's bullets, so `form::Input::password` masks in its own layouter as well as setting egui's password mode (no copying, announced as a password). Show reveals it; leaving the step hides it again, as the mockup's component state resets.
 - **Generate uses the operating system's secure generator.** The mockup draws four words from twelve and two digits with `Math.random` (about 21 bits). `package_crypto::generate_passphrase` draws 25 symbols from a 31-character alphabet without look-alikes, by rejection sampling, in five hyphenated groups (about 124 bits), e.g. `k7mq2-x9frt-…`. The toast is the mockup's warning; if the system cannot produce random data, an error toast says so and the field is unchanged.
 - **One length rule.** The gate and the meter count characters, as `Passphrase::new` does with `MIN_PASSPHRASE_CHARS`; the mockup counts UTF-16 units. Twelve Thai characters pass; eleven emoji do not.
@@ -40,7 +42,7 @@ Compared 2026-12-09.
 
 - `<b>` and labels render in egui's Inter with grayscale antialiasing; Edge uses ClearType. Glyph edges differ, positions do not.
 - The summary card is not sticky (`position:sticky;top:0`): at 1152 the page scrolls a few pixels at most, at 672 the summary is last.
-- egui keeps its own undo copies of a text field, outside the cleared buffer; a passphrase over 256 characters reallocates and leaves its old buffer uncleared. Both are in memory only and never logged (`SECURITY.md` §17: "Protect sensitive in-memory data where practical").
+- egui keeps its own undo copies of a text field, outside the cleared buffer; a passphrase over 1024 bytes (at least 256 characters) reallocates and leaves its old buffer uncleared. Both are in memory only and never logged (`SECURITY.md` §17: "Protect sensitive in-memory data where practical").
 - "5 (by category)" for One part per category is the mockup's fixed count, not counted from the selection.
 
 ### Not Compared
@@ -48,8 +50,10 @@ Compared 2026-12-09.
 - The Secrets card below the 760px crop by screenshot: its boxes are pinned by `package_matches_edge_at_1152`.
 - The Include secrets dialog against Edge's: it uses the shell's modal, compared in `main-shell.md`.
 - Hover and focus rings.
+- The stepper's completed steps: the Edge seed starts at `maxStep: 0`, so Diagnostics to Dependencies render dimmed there (and fill most of the difference mask in both themes), while the app reached the step through them. The stepper is compared in `new-migration.md`.
 
 ### Hand-offs
 
 - The engine reads the settings from `MigrationPage.package` when the job is confirmed, through `Passphrase::new`; the passphrase must not be copied into a DTO on the way.
 - Name validation here mirrors the mockup; the package store must still refuse reserved names (`CON`, `NUL`, …) and trailing dots or spaces when it creates the file.
+- Save draft, once it stores anything, must leave the passphrase out: it lives only in memory until the package is sealed.

@@ -59,9 +59,9 @@ const LOCK_TILE: f32 = 24.0;
 const BADGE_DROP: f32 = 1.0;
 /// `.kv{grid-template-columns:110px minmax(0,1fr)}` in the summary.
 const KV_LABEL: f32 = 110.0;
-/// Room for a long passphrase before the buffer grows: growing would leave a copy that
-/// is not cleared.
-const DRAFT_CAPACITY: usize = 256;
+/// Bytes reserved for the passphrase before the buffer grows: growing would leave a copy
+/// that is not cleared. 1024 bytes hold 256 characters in any script (4 bytes at most).
+const DRAFT_CAPACITY: usize = 1024;
 /// `.split` of Structure parts: 4 GB.
 const PART_MB: f64 = 4096.0;
 /// `parts` for one part per category: the mockup's fixed count.
