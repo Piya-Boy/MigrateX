@@ -28,7 +28,7 @@ Compared 2026-12-08: the `Main.dc.html` board on the Scan step (`board_probe.py 
 ### Approximations
 
 - `<b>` titles render in Inter Bold from egui; glyph edges differ from Edge's, as elsewhere.
-- The callout's change list (Docker Desktop and Node.js versions) is fixed text, as in the mockup; only the count and the device name come from the workspace.
+- The callout's change list ("2 applications", Docker Desktop and Node.js versions) is fixed text, as in the mockup; only the device name comes from the workspace.
 
 ### Not Compared
 

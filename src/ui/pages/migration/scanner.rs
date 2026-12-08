@@ -19,6 +19,8 @@ use crate::ui::theme::typography::{self, Face, Run, TextSpec};
 const TITLE: &str = "Application Scanner";
 const SUBTITLE_AFTER: &str = ": applications, development tools, settings and user data. Nothing is installed, moved or deleted.";
 pub(super) const STALE_TITLE: &str = "Source changed after this snapshot";
+/// The change list is fixed text, as in the mockup, its count with it.
+const STALE_BEFORE: &str = "2 applications were updated on ";
 const STALE_AFTER: &str = " (Docker Desktop 4.33.1 to 4.34.0, Node.js 20.16.0 to 20.17.0). The snapshot below is stale and not safe to migrate from until it is re-validated.";
 const EMPTY_TEXT: &str = "Start the scan to list what can be migrated. It usually takes a few minutes on a real PC; this prototype simulates about ten seconds.";
 pub(super) const DOES_NOT: [&str; 3] = [
@@ -107,13 +109,14 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
         surface::callout(ui, Tone::Warn, Icon::Alert, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1_5);
             surface::callout_text(ui, &[Run::bold(STALE_TITLE)]);
-            let changed = scan
-                .categories
-                .iter()
-                .filter(|c| c.changed_by_source)
-                .count();
-            let lead = format!("{changed} applications were updated on {name}");
-            surface::callout_text(ui, &[Run::plain(&lead), Run::plain(STALE_AFTER)]);
+            surface::callout_text(
+                ui,
+                &[
+                    Run::plain(STALE_BEFORE),
+                    Run::plain(name),
+                    Run::plain(STALE_AFTER),
+                ],
+            );
             let b = Button::new("Re-validate snapshot").small().primary();
             if b.show(ui).clicked() {
                 intent = Some(Intent::RevalidateScan);
