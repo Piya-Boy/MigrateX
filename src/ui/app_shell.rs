@@ -130,9 +130,9 @@ impl Shell {
             Intent::Go(route) => self.go(route),
             // The wizard starts over at its first step (`newMigration`).
             Intent::NewMigration => self.go(Route::new(Page::Migration, "start")),
-            Intent::NotBuilt(what) => self.toasts.push(Toast {
+            Intent::Inform(text) => self.toasts.push(Toast {
                 notice: Notice {
-                    text: format!("{what}."),
+                    text: text.to_owned(),
                     kind: EventKind::Info,
                 },
                 ttl: ACTION_TOAST_TICKS,
@@ -1258,11 +1258,18 @@ mod tests {
         let job = ws.state().active_job().expect("job");
         assert_eq!(job.status, JobStatus::Paused);
         assert_eq!(shell.toasts.len(), 1);
-        shell.apply(Intent::NotBuilt("Customize mode is not built yet"), &mut ws);
-        assert_eq!(
-            shell.toasts[1].notice.text,
-            "Customize mode is not built yet."
+        shell.apply(
+            Intent::Inform("Dashboard layout reset to default."),
+            &mut ws,
         );
+        assert_eq!(
+            shell.toasts[1].notice,
+            Notice {
+                text: "Dashboard layout reset to default.".into(),
+                kind: EventKind::Info,
+            }
+        );
+        assert_eq!(shell.toasts[1].ttl, ACTION_TOAST_TICKS);
     }
 
     /// The sidebar counts: running jobs on the Job Center, unread notifications.

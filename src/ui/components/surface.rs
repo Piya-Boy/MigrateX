@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     Align, Color32, CornerRadius, Frame, InnerResponse, Layout, Margin, Rect, Response, Sense,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use super::badge::Tone;
@@ -34,6 +34,65 @@ pub fn row<R>(ui: &mut Ui, height: f32, gap: f32, add: impl FnOnce(&mut Ui) -> R
         },
     )
     .inner
+}
+
+/// `.row.wrap`: `count` items `gap` apart, wrapping to new lines `gap` below. Each line
+/// is as tall as its tallest item and centers the others on it (`align-items:center`).
+/// `add(i, ui)` draws item `i`; it runs once hidden to measure, then to draw.
+pub fn wrap_row(ui: &mut Ui, gap: f32, count: usize, mut add: impl FnMut(usize, &mut Ui)) {
+    let origin = ui.cursor().min;
+    let width = ui.available_width();
+    let sizes: Vec<Vec2> = (0..count)
+        .map(|i| {
+            let rect = Rect::from_min_size(origin, vec2(width, f32::INFINITY));
+            let mut m = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("wrap-measure", i))
+                    .max_rect(rect)
+                    .layout(Layout::left_to_right(Align::Min))
+                    .invisible(),
+            );
+            add(i, &mut m);
+            m.min_rect().size()
+        })
+        .collect();
+    // Lines of item indices, filled left to right.
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut x = 0.0;
+    for (i, size) in sizes.iter().enumerate() {
+        match lines.last_mut() {
+            Some(line) if x + gap + size.x <= width => {
+                line.push(i);
+                x += gap + size.x;
+            }
+            _ => {
+                lines.push(vec![i]);
+                x = size.x;
+            }
+        }
+    }
+    let mut y = 0.0;
+    for (n, line) in lines.iter().enumerate() {
+        if n > 0 {
+            y += gap;
+        }
+        let height = line.iter().map(|&i| sizes[i].y).fold(0.0, f32::max);
+        let mut x = 0.0;
+        for &i in line {
+            let size = sizes[i];
+            let at = origin + vec2(x, y + (height - size.y) / 2.0);
+            let mut c = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("wrap-item", i))
+                    .max_rect(Rect::from_min_size(at, size))
+                    .layout(Layout::left_to_right(Align::Min)),
+            );
+            add(i, &mut c);
+            x += size.x + gap;
+        }
+        y += height;
+    }
+    ui.allocate_rect(Rect::from_min_size(origin, vec2(width, y)), Sense::hover());
 }
 
 /// Runs `add` in a top-down child that fills the available width: the inside of every

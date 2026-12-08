@@ -27,8 +27,12 @@ const FOCUS_WIDTH: f32 = 2.0;
 const FOCUS_OFFSET: f32 = 2.0;
 /// Border width of every bordered control.
 const BORDER: f32 = 1.0;
-/// Dash and gap length of a `dashed` border.
+/// Dash and gap length of a `dashed` line, per pixel of its width.
 const DASH: f32 = 3.0;
+/// Splits an [`Inline`] label where the mockup has a `{{binding}}`: the runtime puts
+/// each binding in an element of its own, so `Show {{h.title}}` is two flex items `gap`
+/// apart, and the space between them collapses.
+pub const BINDING: char = '\u{1F}';
 
 /// A click target's screen-reader name, as a `<button>`'s text or `aria-label` gives it.
 pub fn button_name(response: &eframe::egui::Response, label: &str) {
@@ -110,14 +114,22 @@ pub const PILL: u8 = u8::MAX;
 impl Inline<'_> {
     /// Allocates and paints the box. `colors` gets the hover state and returns the colors.
     pub fn show(self, ui: &mut Ui, colors: impl Fn(bool) -> Colors, opacity: f32) -> Response {
-        let galley = (!self.label.is_empty())
-            .then(|| self.text.galley(ui, self.label, Color32::PLACEHOLDER, None));
+        let galleys: Vec<_> = self
+            .label
+            .split(BINDING)
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(|part| self.text.galley(ui, part, Color32::PLACEHOLDER, None))
+            .collect();
         let lead_w = self.lead.map_or(0.0, Lead::width);
-        let content_w = match &galley {
-            Some(g) if self.lead.is_some() => lead_w + self.gap + g.size().x,
-            Some(g) => g.size().x,
-            None => lead_w,
-        };
+        // Flex items `gap` apart: the lead, then each part of the label.
+        let widths = self
+            .lead
+            .map(|_| lead_w)
+            .into_iter()
+            .chain(galleys.iter().map(|g| g.size().x));
+        let (count, sum) = widths.fold((0, 0.0), |(n, w), x| (n + 1, w + x));
+        let content_w = sum + self.gap * (count.max(1) - 1) as f32;
         // `box-sizing:border-box` with an auto width: the 1px border adds to the
         // padding on both sides, even when it is transparent.
         let border_w = if self.border == Border::None {
@@ -158,7 +170,7 @@ impl Inline<'_> {
                         painter,
                         rect.shrink(0.5),
                         f32::from(radius.nw),
-                        fade(c.border),
+                        Stroke::new(BORDER, fade(c.border)),
                     );
                 }
             }
@@ -175,8 +187,9 @@ impl Inline<'_> {
                 }
                 x += size + self.gap;
             }
-            if let Some(g) = galley {
+            for g in galleys {
                 let pos = pos2(x, rect.center().y - g.size().y / 2.0);
+                x += g.size().x + self.gap;
                 painter.galley(pos, g, fade(c.content));
             }
             if response.has_focus() {
@@ -191,8 +204,8 @@ impl Inline<'_> {
     }
 }
 
-/// A 1px dashed outline along `rect` with rounded corners of `radius`.
-fn dashed_rect(painter: &eframe::egui::Painter, rect: Rect, radius: f32, color: Color32) {
+/// A dashed line along `rect` with rounded corners of `radius`, centered on it.
+pub fn dashed_rect(painter: &eframe::egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
     const ARC_STEPS: usize = 6;
     let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
     let corners = [
@@ -209,12 +222,8 @@ fn dashed_rect(painter: &eframe::egui::Painter, rect: Rect, radius: f32, color: 
         }
     }
     points.push(pos2(rect.left() + r, rect.top()));
-    painter.extend(Shape::dashed_line(
-        &points,
-        Stroke::new(1.0, color),
-        DASH,
-        DASH,
-    ));
+    let dash = DASH * stroke.width;
+    painter.extend(Shape::dashed_line(&points, stroke, dash, dash));
 }
 
 #[cfg(test)]
