@@ -1709,12 +1709,12 @@ mod tests {
             let title = text(&s, &ws.state().validation.checks[i].title);
             assert_eq!(title.min, pos2(57.0, y));
         }
-        // 15/30 in the tabular face: 188 wide here, 9 short of Edge's tabular hyphens
-        // (`validate.md`).
+        // 15/30 in the tabular face, hyphens at their tabular advance as in Edge (ink
+        // 195 wide in both screenshots).
         let name = text(&s, "dev-workstation-2026-12");
         assert_near(
             &[name.min.x, name.min.y, name.width(), name.height()],
-            &[13.0, 191.0, 188.0, 30.0],
+            &[13.0, 191.0, 196.78, 30.0],
             0.01,
         );
         assert_eq!(text(&s, "Not run").min.y, 199.0);
