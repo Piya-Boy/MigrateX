@@ -26,12 +26,18 @@ const DESTINATION: &str = "WORKSTATION-NEW";
 const CLOCK_START: u64 = 14 * 3600 + 32 * 60;
 
 struct DeviceFixture {
+    id: &'static str,
     name: &'static str,
     kind: DeviceKind,
     role: DeviceRole,
     address: &'static str,
     connection: &'static str,
     online: bool,
+    os: &'static str,
+    agent: &'static str,
+    snapshot: &'static str,
+    /// The first disk's size less its use, in GB.
+    free_gb: u64,
 }
 
 struct PackageFixture {
@@ -62,52 +68,82 @@ struct JobFixture {
 
 const DEVICES: [DeviceFixture; 6] = [
     DeviceFixture {
+        id: "d1",
         name: "WORKSTATION-OLD",
         kind: DeviceKind::Desktop,
         role: DeviceRole::Source,
         address: "192.168.1.24",
         connection: "LAN",
         online: true,
+        os: "Windows 10 Pro 22H2",
+        agent: "Running · v0.9.2",
+        snapshot: "SNAP-0412 · today 13:48",
+        free_gb: 194,
     },
     DeviceFixture {
+        id: "d2",
         name: "DEV-LAPTOP-2022",
         kind: DeviceKind::Laptop,
         role: DeviceRole::Source,
         address: "192.168.1.37",
         connection: "Wi-Fi",
         online: false,
+        os: "Windows 11 Home 22H2",
+        agent: "On demand",
+        snapshot: "SNAP-0388 · 3 Dec 09:10 (stale)",
+        free_gb: 271,
     },
     DeviceFixture {
+        id: "d3",
         name: "WORKSTATION-NEW",
         kind: DeviceKind::Desktop,
         role: DeviceRole::Destination,
         address: "192.168.1.41",
         connection: "LAN",
         online: true,
+        os: "Windows 11 Pro 23H2",
+        agent: "Started for this session",
+        snapshot: "SNAP-0413 · today 13:50",
+        free_gb: 914,
     },
     DeviceFixture {
+        id: "d4",
         name: "STUDIO-PC",
         kind: DeviceKind::Desktop,
         role: DeviceRole::Destination,
         address: "169.254.18.5",
         connection: "Direct",
         online: true,
+        os: "Windows 11 Pro 23H2",
+        agent: "Installed · v0.9.2",
+        snapshot: "SNAP-0409 · 2 Dec 16:22",
+        free_gb: 1590,
     },
     DeviceFixture {
+        id: "d5",
         name: "NAS-DS920",
         kind: DeviceKind::Server,
         role: DeviceRole::Storage,
         address: "192.168.1.5",
         connection: "Network Drive",
         online: true,
+        os: "DSM 7.2 (SMB share)",
+        agent: "Not applicable",
+        snapshot: "—",
+        free_gb: 4900,
     },
     DeviceFixture {
+        id: "d6",
         name: "SAMSUNG-T7 (E:)",
         kind: DeviceKind::Drive,
         role: DeviceRole::Storage,
         address: "USB 3.2",
         connection: "External SSD",
         online: true,
+        os: "exFAT volume",
+        agent: "Not applicable",
+        snapshot: "—",
+        free_gb: 786,
     },
 ];
 const PACKAGES: [PackageFixture; 5] = [
@@ -318,12 +354,17 @@ impl SimulatedWorkspace {
             devices: DEVICES
                 .iter()
                 .map(|d| DeviceSummary {
+                    id: d.id.to_owned(),
                     name: d.name.to_owned(),
                     kind: d.kind,
                     role: d.role,
                     address: d.address.to_owned(),
                     connection: d.connection.to_owned(),
                     online: d.online,
+                    os: d.os.to_owned(),
+                    agent: d.agent.to_owned(),
+                    snapshot: d.snapshot.to_owned(),
+                    free_gb: d.free_gb,
                 })
                 .collect(),
             packages: PACKAGES

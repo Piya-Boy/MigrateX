@@ -567,6 +567,7 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
                         border: super::Border::None,
                         lead: item.icon.map(|icon| super::Lead::Icon(icon, 14.0)),
                         label: item.label,
+                        trail: None,
                         sense: Sense::click(),
                         square: false,
                     }
@@ -710,7 +711,13 @@ pub fn tabs(ui: &mut Ui, selected: &mut usize, tabs: &[Tab<'_>]) -> Response {
 /// border turns `border2` and the inset stays (`.opt:hover:not([disabled])` outranks
 /// `.opt.on`). Disabled: opacity .55. `add` draws the children; the response is the
 /// button's.
-pub fn opt(ui: &mut Ui, on: bool, enabled: bool, add: impl FnOnce(&mut Ui)) -> Response {
+pub fn opt(
+    ui: &mut Ui,
+    on: bool,
+    enabled: bool,
+    name: &str,
+    add: impl FnOnce(&mut Ui),
+) -> Response {
     faded(ui, enabled, OPT_DISABLED, |ui| {
         let p = theme::palette(ui);
         let mut prepared = Frame::new()
@@ -734,6 +741,9 @@ pub fn opt(ui: &mut Ui, on: bool, enabled: bool, add: impl FnOnce(&mut Ui)) -> R
             Sense::hover()
         };
         let response = ui.interact(rect, ui.auto_id_with("opt"), sense);
+        response.widget_info(|| {
+            eframe::egui::WidgetInfo::selected(eframe::egui::Role::Button, enabled, on, name)
+        });
         let hovered = enabled && response.hovered();
         let (fill, border) = match (hovered, on) {
             (true, _) => (p.surface2, p.border2),
@@ -778,6 +788,8 @@ pub struct Step<'a> {
     pub n: &'a str,
     pub label: &'a str,
     pub state: StepState,
+    /// The button's `title`: a tip below it.
+    pub title: &'a str,
 }
 
 /// One `.sg` group: an uppercase label over its steps.
@@ -803,40 +815,65 @@ const STEP_NUMBER_TEXT: TextSpec = typography::control(10.0, 600.0);
 pub fn stepper(ui: &mut Ui, groups: &[StepGroup<'_>]) -> Option<(usize, usize)> {
     let p = theme::palette(ui);
     let mut clicked = None;
-    eframe::egui::ScrollArea::horizontal()
-        .id_salt("stepper")
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                for (g, group) in groups.iter().enumerate() {
-                    Frame::new()
-                        .fill(p.surface)
-                        .stroke(Stroke::new(BORDER, p.border))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(8, 6))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
-                            ui.vertical(|ui| {
-                                let label = group.label.to_uppercase();
-                                super::text::text(ui, STEP_GROUP_TEXT, p.text3, &label);
-                                ui.horizontal(|ui| {
-                                    for (s, step) in group.steps.iter().enumerate() {
-                                        if step_button(ui, step).clicked() {
-                                            clicked = Some((g, s));
+    ui.scope(|ui| {
+        eframe::egui::ScrollArea::horizontal()
+            .id_salt("stepper")
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                    for (g, group) in groups.iter().enumerate() {
+                        Frame::new()
+                            .fill(p.surface)
+                            .stroke(Stroke::new(BORDER, p.border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                                ui.vertical(|ui| {
+                                    let label = group.label.to_uppercase();
+                                    // `.sg{flex:none}`: past the viewport the label keeps
+                                    // its line instead of wrapping in no room.
+                                    let galley = STEP_GROUP_TEXT.galley(ui, &label, p.text3, None);
+                                    let (r, _) =
+                                        ui.allocate_exact_size(galley.size(), Sense::hover());
+                                    ui.painter().galley(r.min, galley, p.text3);
+                                    ui.horizontal(|ui| {
+                                        for (s, step) in group.steps.iter().enumerate() {
+                                            let r = step_button(ui, step);
+                                            r.widget_info(|| {
+                                                eframe::egui::WidgetInfo::labeled(
+                                                    eframe::egui::Role::Button,
+                                                    step.state != StepState::Locked,
+                                                    step.label,
+                                                )
+                                            });
+                                            if !step.title.is_empty() {
+                                                super::overlay::tip(
+                                                    ui,
+                                                    &r,
+                                                    step.title,
+                                                    super::overlay::TipSide::Below,
+                                                );
+                                            }
+                                            if r.clicked() {
+                                                clicked = Some((g, s));
+                                            }
                                         }
-                                    }
+                                    });
                                 });
                             });
-                        });
-                }
+                    }
+                });
+                ui.add_space(2.0);
             });
-            ui.add_space(2.0);
-        });
+    });
     clicked
 }
 
 /// `.st`: 26px high, 8px padding, radius 6, a 16px `.n` circle 6px before the label.
-/// `text2`; `.done` is `text` with a `success` circle; `.cur` is `surface` on `text`.
+/// `text`: `:is(.mx,.page) button{color:inherit}` outranks `.st{color:var(--text2)}`
+/// (Edge computes `text`); `.done` has a `success` circle; `.cur` is `surface` on `text`.
 /// Hover fills `surface2`, and `.st:hover:not([disabled])` outranks `.st.cur`, so a
 /// hovered current step is `surface` on `surface2`. Locked steps fade to .45.
 fn step_button(ui: &mut Ui, step: &Step<'_>) -> Response {
@@ -860,7 +897,7 @@ fn step_button(ui: &mut Ui, step: &Step<'_>) -> Response {
     let content = match step.state {
         StepState::Current => p.surface,
         StepState::Done => p.text,
-        StepState::Todo | StepState::Locked => p.text2,
+        StepState::Todo | StepState::Locked => p.text,
     };
     let fill = if enabled && response.hovered() {
         Some(p.surface2)
@@ -1021,7 +1058,7 @@ mod tests {
         assert!((g.width() - 132.72).abs() < 0.1, "{}", g.width());
         assert_eq!(g.height(), 32.0);
         let o = rect_of(&ctx, &mut |ui| {
-            opt(ui, false, true, |ui| {
+            opt(ui, false, true, "x", |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     super::super::text::text(ui, typography::T_BODY13, LIGHT.text, "LAN");
@@ -1315,7 +1352,7 @@ mod tests {
     fn a_hovered_disabled_option_does_not_change() {
         let ctx = ctx(ThemePreference::Light);
         let mut add = |ui: &mut Ui| {
-            opt(ui, false, false, |ui| {
+            opt(ui, false, false, "x", |ui| {
                 ui.label("x");
             });
         };
@@ -1335,7 +1372,7 @@ mod tests {
     fn a_hovered_selected_option_keeps_its_inset() {
         let ctx = ctx(ThemePreference::Light);
         let mut add = |ui: &mut Ui| {
-            opt(ui, true, true, |ui| {
+            opt(ui, true, true, "x", |ui| {
                 ui.label("x");
             });
         };
@@ -1363,25 +1400,30 @@ mod tests {
             n: "1",
             label: "Source",
             state: StepState::Done,
+            title: "",
         },
         Step {
             n: "2",
             label: "Scan",
             state: StepState::Current,
+            title: "",
         },
         Step {
             n: "4",
             label: "Methods",
             state: StepState::Locked,
+            title: "",
         },
         Step {
             n: "3",
             label: "Items",
             state: StepState::Todo,
+            title: "",
         },
     ];
 
-    /// `.st` is `text2`, `.st.done` `text`, `.st.cur` `surface`.
+    /// `.st` inherits `text` (Edge's computed color in `Main.dc.html`), `.st.done` is
+    /// `text`, `.st.cur` `surface`.
     #[test]
     fn step_labels_follow_their_state() {
         let ctx = ctx(ThemePreference::Light);
@@ -1406,7 +1448,7 @@ mod tests {
         };
         assert_eq!(of("Source"), Some(LIGHT.text));
         assert_eq!(of("Scan"), Some(LIGHT.surface));
-        assert_eq!(of("Items"), Some(LIGHT.text2));
+        assert_eq!(of("Items"), Some(LIGHT.text));
     }
 
     /// Edge: the `.sg` is 64 high; `Source` (done) is 82 wide and `Scan` 69.23, 2px apart,

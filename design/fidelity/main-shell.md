@@ -33,4 +33,4 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 
 ### Not Compared
 
-The stepper, the device tabs, and the wizard footer are driven by wizard data. They land with the Migration pages. The job pill and the sidebar and bell counts come from the workspace since the Dashboard slice (`dashboard.md`).
+The device tabs land with the Devices pages. The stepper and the wizard footer are compared in `new-migration.md`. The job pill and the sidebar and bell counts come from the workspace since the Dashboard slice (`dashboard.md`).

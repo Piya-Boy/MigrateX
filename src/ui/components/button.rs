@@ -88,6 +88,7 @@ impl Kind {
 pub struct Button<'a> {
     label: &'a str,
     icon: Option<(Icon, f32)>,
+    icon_end: Option<(Icon, f32)>,
     kind: Kind,
     small: bool,
     enabled: bool,
@@ -99,6 +100,7 @@ impl<'a> Button<'a> {
         Self {
             label,
             icon: None,
+            icon_end: None,
             kind: Kind::Default,
             small: false,
             enabled: true,
@@ -121,6 +123,12 @@ impl<'a> Button<'a> {
     /// Leading icon at `size` px, as `<dc-import name="Icon" size=…>` inside the button.
     pub fn icon(mut self, icon: Icon, size: f32) -> Self {
         self.icon = Some((icon, size));
+        self
+    }
+
+    /// Trailing icon at `size` px, after the label (Continue's arrow).
+    pub fn icon_end(mut self, icon: Icon, size: f32) -> Self {
+        self.icon_end = Some((icon, size));
         self
     }
 
@@ -165,6 +173,7 @@ impl<'a> Button<'a> {
             border: Border::Solid,
             lead: self.icon.map(|(i, s)| Lead::Icon(i, s)),
             label: self.label,
+            trail: self.icon_end.map(|(i, s)| Lead::Icon(i, s)),
             sense: if enabled {
                 Sense::click()
             } else {
@@ -183,6 +192,13 @@ impl<'a> Button<'a> {
             },
             if enabled { 1.0 } else { DISABLED_OPACITY },
         );
+        // Named by its label and disabled with it; icon buttons are named by the caller.
+        let label = self.label;
+        if !label.is_empty() {
+            response.widget_info(|| {
+                eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, enabled, label)
+            });
+        }
         if enabled {
             response
         } else {
@@ -211,6 +227,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, size: f32, side: f32) -> Respo
         border: Border::None,
         lead: Some(Lead::Icon(icon, size)),
         label: "",
+        trail: None,
         sense: Sense::click(),
         square: true,
     }

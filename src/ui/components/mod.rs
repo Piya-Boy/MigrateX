@@ -34,6 +34,27 @@ const DASH: f32 = 3.0;
 /// apart, and the space between them collapses.
 pub const BINDING: char = '\u{1F}';
 
+/// The width `add` takes in a row, from a hidden pass.
+pub fn measure_width(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui),
+) -> f32 {
+    // Only the width counts; a right-to-left cursor has no finite left edge.
+    let rect = Rect::from_min_size(ui.max_rect().min, vec2(f32::INFINITY, 0.0));
+    let mut m = ui.new_child(
+        eframe::egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(rect)
+            .layout(eframe::egui::Layout::left_to_right(
+                eframe::egui::Align::Center,
+            ))
+            .invisible(),
+    );
+    add(&mut m);
+    m.min_rect().width()
+}
+
 /// A click target's screen-reader name, as a `<button>`'s text or `aria-label` gives it.
 pub fn button_name(response: &eframe::egui::Response, label: &str) {
     use eframe::egui::{Role, WidgetInfo};
@@ -81,6 +102,8 @@ pub struct Inline<'a> {
     pub border: Border,
     pub lead: Option<Lead>,
     pub label: &'a str,
+    /// After the label: Continue's arrow.
+    pub trail: Option<Lead>,
     /// `None` makes a static element that only reports hover.
     pub sense: Sense,
     /// Square box with no padding: `.btn-i`.
@@ -122,12 +145,13 @@ impl Inline<'_> {
             .map(|part| self.text.galley(ui, part, Color32::PLACEHOLDER, None))
             .collect();
         let lead_w = self.lead.map_or(0.0, Lead::width);
-        // Flex items `gap` apart: the lead, then each part of the label.
+        // Flex items `gap` apart: the lead, each part of the label, the trail.
         let widths = self
             .lead
             .map(|_| lead_w)
             .into_iter()
-            .chain(galleys.iter().map(|g| g.size().x));
+            .chain(galleys.iter().map(|g| g.size().x))
+            .chain(self.trail.map(Lead::width));
         let (count, sum) = widths.fold((0, 0.0), |(n, w), x| (n + 1, w + x));
         let content_w = sum + self.gap * (count.max(1) - 1) as f32;
         // `box-sizing:border-box` with an auto width: the 1px border adds to the
@@ -175,22 +199,28 @@ impl Inline<'_> {
                 }
             }
             let mut x = rect.center().x - content_w / 2.0;
-            if let Some(lead) = self.lead {
-                let size = lead.width();
+            let mark = |x: f32, mark: Lead| {
+                let size = mark.width();
                 let r =
                     Rect::from_min_size(pos2(x, rect.center().y - size / 2.0), Vec2::splat(size));
-                match lead {
+                match mark {
                     Lead::Icon(icon, _) => icons::paint(painter, r, icon, fade(c.content)),
                     Lead::Dot(color) => {
                         painter.circle_filled(r.center(), size / 2.0, fade(color));
                     }
                 }
-                x += size + self.gap;
+                size + self.gap
+            };
+            if let Some(lead) = self.lead {
+                x += mark(x, lead);
             }
             for g in galleys {
                 let pos = pos2(x, rect.center().y - g.size().y / 2.0);
                 x += g.size().x + self.gap;
                 painter.galley(pos, g, fade(c.content));
+            }
+            if let Some(trail) = self.trail {
+                mark(x, trail);
             }
             if response.has_focus() {
                 focus_ring(painter, rect, self.radius.min((self.height / 2.0) as u8));

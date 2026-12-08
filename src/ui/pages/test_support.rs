@@ -1,0 +1,48 @@
+//! Helpers for page tests: the shapes a frame painted.
+
+use eframe::egui::Rect;
+use eframe::egui::epaint::Shape;
+
+pub fn rects(shapes: &[Shape]) -> Vec<eframe::egui::epaint::RectShape> {
+    fn walk(s: &Shape, out: &mut Vec<eframe::egui::epaint::RectShape>) {
+        match s {
+            Shape::Rect(r) => out.push(r.clone()),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(s, &mut out));
+    out
+}
+
+pub fn texts(shapes: &[Shape]) -> Vec<(String, Rect)> {
+    fn walk(s: &Shape, out: &mut Vec<(String, Rect)>) {
+        match s {
+            Shape::Text(t) => out.push((
+                t.galley.text().to_owned(),
+                Rect::from_min_size(t.pos, t.galley.size()),
+            )),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(s, &mut out));
+    out
+}
+
+pub fn text(shapes: &[Shape], label: &str) -> Rect {
+    texts(shapes)
+        .into_iter()
+        .find(|t| t.0 == label)
+        .map(|t| t.1)
+        .unwrap_or_else(|| panic!("no {label}"))
+}
+
+pub fn assert_near(actual: &[f32], expected: &[f32], tolerance: f32) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!((a - e).abs() <= tolerance, "{actual:?} vs {expected:?}");
+    }
+}

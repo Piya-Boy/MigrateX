@@ -121,6 +121,45 @@ pub fn columns(ui: &mut Ui, count: usize, gap: f32, mut add: impl FnMut(usize, &
     });
 }
 
+/// Cells side by side, each `(x offset, width)`, all as tall as the tallest: a CSS grid
+/// row (`align-items:stretch`). `add(i, ui, height)` draws cell `i`; `height` is `None`
+/// in the hidden pass that measures it, then the row height.
+pub fn stretch_row(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug + Copy,
+    cells: &[(f32, f32)],
+    mut add: impl FnMut(usize, &mut Ui, Option<f32>),
+) {
+    let origin = ui.cursor().min;
+    let cell = |x: f32, w: f32, h: f32| Rect::from_min_size(origin + vec2(x, 0.0), vec2(w, h));
+    let mut height: f32 = 0.0;
+    for (i, &(x, w)) in cells.iter().enumerate() {
+        let mut m = ui.new_child(
+            UiBuilder::new()
+                .id_salt((salt, "measure", i))
+                .max_rect(cell(x, w, f32::INFINITY))
+                .layout(Layout::top_down(Align::Min))
+                .invisible(),
+        );
+        add(i, &mut m, None);
+        height = height.max(m.min_rect().height());
+    }
+    for (i, &(x, w)) in cells.iter().enumerate() {
+        let mut c = ui.new_child(
+            UiBuilder::new()
+                .id_salt((salt, "cell", i))
+                .max_rect(cell(x, w, height))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        add(i, &mut c, Some(height));
+    }
+    let right = cells.iter().map(|(x, w)| x + w).fold(0.0, f32::max);
+    ui.allocate_rect(
+        Rect::from_min_size(origin, vec2(right, height)),
+        Sense::hover(),
+    );
+}
+
 /// `.card`: a `surface` box with a 1px `border`, radius 10, and the card shadow, as wide
 /// as the space it is in. Children stack with no gap: use the `card_*` sections.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {

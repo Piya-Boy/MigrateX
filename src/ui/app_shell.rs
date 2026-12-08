@@ -16,7 +16,7 @@ use crate::ui::components::form::Input;
 use crate::ui::components::overlay::{self, TipSide};
 use crate::ui::components::{Lead, button_name, text};
 use crate::ui::navigation::{self, NARROW_WIDTH, Page, Route};
-use crate::ui::pages::{self, Intent, Pages};
+use crate::ui::pages::{self, Confirmation, Intent, Pages, migration};
 use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::{self, colors, typography};
 
@@ -31,11 +31,17 @@ const SEARCH_MAX: f32 = 400.0;
 /// Top bar menus open `top:38px` under 32px buttons.
 const MENU_GAP: f32 = 6.0;
 
-/// A shell dialog (`dlg`): About or the Quit confirmation.
+/// `approveAgent`'s body.
+const APPROVE_AGENT_BODY: &str = "The agent runs on demand for this migration, listens only on your local network, and stops when the job ends. It can install applications and write files on the destination after your final confirmation.
+
+Nothing is installed permanently.";
+
+/// A shell dialog (`dlg`): About, the Quit confirmation, or a page's confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
     About,
     Quit,
+    Confirm(Confirmation),
 }
 
 /// What the shell shows and which of its transient surfaces are open.
@@ -129,7 +135,11 @@ impl Shell {
         match intent {
             Intent::Go(route) => self.go(route),
             // The wizard starts over at its first step (`newMigration`).
-            Intent::NewMigration => self.go(Route::new(Page::Migration, "start")),
+            Intent::NewMigration => {
+                self.pages.migration.reset();
+                self.go(Route::new(Page::Migration, "start"));
+            }
+            Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
             Intent::Inform(text) => self.toasts.push(Toast {
                 notice: Notice {
                     text: text.to_owned(),
@@ -178,11 +188,25 @@ impl Shell {
             pos2(full.right(), full.top() + TOP_HEIGHT),
         );
         self.top_bar(ui, top, expanded, ws.state());
-        let content = Rect::from_min_max(pos2(left, top.bottom()), full.max);
+        let mut content = Rect::from_min_max(pos2(left, top.bottom()), full.max);
+        // `footer.foot` follows `main.content`: the content area ends above it.
+        if migration::has_footer(self.route) {
+            let (height, intent) = migration::footer(
+                ui,
+                content,
+                self.route,
+                &mut self.pages.migration,
+                ws.state(),
+            );
+            content.max.y -= height;
+            if let Some(intent) = intent {
+                self.apply(intent, ws);
+            }
+        }
         if let Some(intent) = self.content(ui, content, ws.state()) {
             self.apply(intent, ws);
         }
-        self.dialog(ui);
+        self.dialog(ui, ws.state());
         self.show_toasts(ui);
     }
 
@@ -566,13 +590,19 @@ impl Shell {
     }
 
     /// The shell's `.modal` (`dlg`): About, or the Quit confirmation.
-    fn dialog(&mut self, ui: &mut Ui) {
+    fn dialog(&mut self, ui: &mut Ui, state: &WorkspaceState) {
         let Some(dialog) = self.dialog else {
             return;
         };
         let ctx = ui.ctx().clone();
         let mut close = false;
         let mut quit = false;
+        let mut yes = false;
+        let destination = self.pages.migration.choice.destination.clone();
+        let destination_name = destination
+            .as_deref()
+            .and_then(|id| state.devices.iter().find(|d| d.id == id))
+            .map_or_else(|| "the destination".to_owned(), |d| d.name.clone());
         let response = overlay::modal(&ctx, Id::unique("shell-dialog"), false, |ui| match dialog {
             Dialog::About => {
                 overlay::modal_header(ui, Tone::Info, Icon::Info, "About MigrateX");
@@ -611,7 +641,31 @@ impl Shell {
                     }
                 });
             }
+            Dialog::Confirm(Confirmation::ApproveAgent) => {
+                let title = format!("Start the MigrateX Agent on {destination_name}?");
+                overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
+                overlay::modal_body(ui, |ui| {
+                    overlay::modal_text(ui, APPROVE_AGENT_BODY);
+                });
+                overlay::modal_footer(ui, |ui| {
+                    if Button::new("Cancel").show(ui).clicked() {
+                        close = true;
+                    }
+                    if Button::new("Approve and start")
+                        .primary()
+                        .show(ui)
+                        .clicked()
+                    {
+                        yes = true;
+                    }
+                });
+            }
         });
+        if yes {
+            self.dialog = None;
+            // The approval holds for this destination only.
+            self.pages.migration.choice.agent_approved_for = destination;
+        }
         if close || response.should_close() {
             self.dialog = None;
         }
@@ -1270,6 +1324,91 @@ mod tests {
             }
         );
         assert_eq!(shell.toasts[1].ttl, ACTION_TOAST_TICKS);
+    }
+
+    /// `approveAgent`: the page asks, the dialog names the destination, and only
+    /// "Approve and start" approves; starting over drops the approval.
+    #[test]
+    fn the_agent_is_approved_in_a_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::NewMigration, &mut ws);
+        shell.apply(Intent::Confirm(Confirmation::ApproveAgent), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Start the MigrateX Agent on WORKSTATION-NEW?");
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
+        assert_eq!(shell.dialog, None);
+        assert!(!shell.pages.migration.choice.agent_approved());
+
+        shell.apply(Intent::Confirm(Confirmation::ApproveAgent), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(
+            &ctx,
+            &mut shell,
+            text_rect(&shapes, "Approve and start").center(),
+        );
+        assert_eq!(shell.dialog, None);
+        assert_eq!(
+            shell.pages.migration.choice.agent_approved_for.as_deref(),
+            Some("d3")
+        );
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Ready. Next: Read-only Diagnostics");
+
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert!(!shell.pages.migration.choice.agent_approved());
+    }
+
+    /// The wizard's footer sits along the bottom of the content, which ends above it;
+    /// steps with their own actions have none.
+    #[test]
+    fn the_wizard_footer_ends_the_content() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        shell.go(Route::new(Page::Migration, "start"));
+        let shapes = settle(&ctx, &mut shell);
+        let back = text_rect(&shapes, "Back");
+        assert!(
+            near(back.center().y, PROBE.y - 57.0 / 2.0 + 0.5),
+            "{back:?}"
+        );
+        let continue_ = text_rect(&shapes, "Continue to Diagnostics");
+        assert!(
+            near(continue_.right(), PROBE.x - 24.0 - 13.0 - 14.0 - 6.0),
+            "{continue_:?}"
+        );
+        // Scrolled to the end, the page's last line stays above the footer.
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -2000.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        frame(
+            &ctx,
+            &mut shell,
+            PROBE,
+            vec![Event::PointerMoved(pos2(800.0, 400.0)), wheel],
+        );
+        for _ in 0..30 {
+            frame(&ctx, &mut shell, PROBE, vec![]);
+        }
+        let shapes = settle(&ctx, &mut shell);
+        let note = texts(&shapes)
+            .into_iter()
+            .find(|t| t.0.starts_with("Your choices"))
+            .expect("note");
+        let foot_top = PROBE.y - 57.0;
+        assert!(
+            near(note.1.bottom(), foot_top - 24.0 - 13.0),
+            "{:?}",
+            note.1
+        );
+        shell.go(Route::new(Page::Migration, "confirm"));
+        let shapes = settle(&ctx, &mut shell);
+        assert!(texts(&shapes).iter().all(|t| t.0 != "Back"));
     }
 
     /// The sidebar counts: running jobs on the Job Center, unread notifications.

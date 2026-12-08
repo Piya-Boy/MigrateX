@@ -79,35 +79,51 @@ impl Page {
     }
 }
 
-/// A wizard step: its key and screen title (`D.steps`; the stepper's group and short
-/// label come with the Migration page).
+/// A wizard step (`D.steps`): its key, stepper group and label, and screen title.
 pub struct Step {
     pub key: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
     pub title: &'static str,
 }
 
-const fn step(key: &'static str, title: &'static str) -> Step {
-    Step { key, title }
+const fn step(
+    key: &'static str,
+    group: &'static str,
+    label: &'static str,
+    title: &'static str,
+) -> Step {
+    Step {
+        key,
+        group,
+        label,
+        title,
+    }
 }
 
 /// The migration wizard's steps, in order.
 pub const STEPS: [Step; 16] = [
-    step("start", "New Migration"),
-    step("diagnostics", "Read-only Diagnostics"),
-    step("scan", "Application Scanner"),
-    step("items", "Item Selection"),
-    step("methods", "Migration Methods"),
-    step("deps", "Dependencies"),
-    step("package", "Package Configuration"),
-    step("backup", "Backup Configuration"),
-    step("transfer", "Transfer Configuration"),
-    step("validate", "Package Validation"),
-    step("preview", "Migration Preview"),
-    step("conflicts", "Conflict Resolution"),
-    step("confirm", "Final Confirmation"),
-    step("progress", "Migration Progress"),
-    step("verify", "Verification"),
-    step("results", "Migration Results"),
+    step("start", "Setup", "Devices", "New Migration"),
+    step(
+        "diagnostics",
+        "Setup",
+        "Diagnostics",
+        "Read-only Diagnostics",
+    ),
+    step("scan", "Setup", "Scan", "Application Scanner"),
+    step("items", "Select", "Items", "Item Selection"),
+    step("methods", "Select", "Methods", "Migration Methods"),
+    step("deps", "Select", "Dependencies", "Dependencies"),
+    step("package", "Package", "Package", "Package Configuration"),
+    step("backup", "Package", "Backup", "Backup Configuration"),
+    step("transfer", "Package", "Transfer", "Transfer Configuration"),
+    step("validate", "Package", "Validate", "Package Validation"),
+    step("preview", "Review", "Preview", "Migration Preview"),
+    step("conflicts", "Review", "Conflicts", "Conflict Resolution"),
+    step("confirm", "Review", "Confirm", "Final Confirmation"),
+    step("progress", "Run", "Progress", "Migration Progress"),
+    step("verify", "Run", "Verify", "Verification"),
+    step("results", "Run", "Results", "Migration Results"),
 ];
 
 /// The Devices page's views, key and title (`devSubLabel`).

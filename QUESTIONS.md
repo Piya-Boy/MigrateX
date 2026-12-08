@@ -94,6 +94,17 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: drop the three prototype texts when the first real operation ships, and show a user icon (there are no accounts) on the application menu.
 - Answer:
 
+### Q-009 — Agent approval when the destination changes
+
+- Raised: 2026-12-08
+- Trigger: §4.5 (approved UI screen content)
+- Blocks: nothing. Provisional behavior applied in `src/application/use_cases/choose_devices.rs` (`DeviceChoice::agent_approved`).
+- Context: on New Migration the user approves starting the MigrateX Agent on the destination ("Start the MigrateX Agent on WORKSTATION-NEW?"). In the mockup the approval (`w.agent`) stays when the user then picks another destination (`setDst`), so Continue opens for a PC the user never approved. `SECURITY.md` and CLAUDE.md require explicit approval before the destination is modified.
+- Provisional: the approval is stored with the destination it was given for; picking another destination shows "Not approved" and asks again. Picking the first one back restores it.
+- Question: keep the approval tied to its destination, or follow the mockup?
+- Recommendation: keep it tied to its destination; the dialog names one PC.
+- Answer:
+
 ## Resolved
 
 ### Q-002 — Use the recovered mockup stylesheet for values DESIGN.md does not define?
