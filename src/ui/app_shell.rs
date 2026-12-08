@@ -138,13 +138,26 @@ impl Shell {
             Intent::NewMigration => {
                 self.pages.migration.reset();
                 ws.reset_diagnostics();
+                ws.reset_scan();
                 self.go(Route::new(Page::Migration, "start"));
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
             Intent::StartDiagnostics(device) => ws.start_diagnostics(&device),
-            Intent::ResetDiagnostics => ws.reset_diagnostics(),
+            Intent::SourceChanged => {
+                ws.reset_diagnostics();
+                ws.reset_scan();
+            }
             Intent::GrantElevation => {
                 let notice = ws.grant_elevation();
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
+            Intent::StartScan(device) => ws.start_scan(&device),
+            Intent::SimulateSourceChange => ws.mark_source_changed(),
+            Intent::RevalidateScan => {
+                let notice = ws.revalidate_scan();
                 self.toasts.push(Toast {
                     notice,
                     ttl: ACTION_TOAST_TICKS,
@@ -1387,11 +1400,29 @@ mod tests {
             shell.toasts.last().map(|t| t.notice.text.as_str()),
             Some("Elevation granted for this session (simulated UAC prompt).")
         );
-        shell.apply(Intent::ResetDiagnostics, &mut ws);
+        shell.apply(Intent::SourceChanged, &mut ws);
         assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
         shell.apply(Intent::StartDiagnostics("d1".into()), &mut ws);
+        shell.apply(Intent::StartScan("d1".into()), &mut ws);
+        shell.apply(Intent::SimulateSourceChange, &mut ws);
+        assert_eq!(ws.state().scan.status, RunStatus::Running);
+        assert!(ws.state().scan.stale);
         shell.apply(Intent::NewMigration, &mut ws);
         assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+        assert_eq!(ws.state().scan.status, RunStatus::Idle);
+        assert!(!ws.state().scan.stale);
+
+        shell.apply(Intent::StartScan("d1".into()), &mut ws);
+        ws.advance(10);
+        shell.apply(Intent::SimulateSourceChange, &mut ws);
+        shell.apply(Intent::RevalidateScan, &mut ws);
+        assert_eq!(
+            shell.toasts.last().map(|t| t.notice.text.as_str()),
+            Some("Re-validating snapshot SNAP-0412…")
+        );
+        assert!(!ws.state().scan.stale);
+        shell.apply(Intent::SourceChanged, &mut ws);
+        assert_eq!(ws.state().scan.status, RunStatus::Idle);
     }
 
     /// The wizard's footer sits along the bottom of the content, which ends above it;

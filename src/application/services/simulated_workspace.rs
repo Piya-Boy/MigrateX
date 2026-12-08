@@ -4,9 +4,10 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, CheckOutcome, DeviceKind, DeviceRole, DeviceSummary,
+    ActivityEvent, AgentSummary, CategoryKind, CheckOutcome, DeviceKind, DeviceRole, DeviceSummary,
     DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Metric, Metrics, Notice,
-    PackageSummary, PluginUpdate, RunStatus, Validation, Workspace, WorkspaceState,
+    PackageSummary, PluginUpdate, RunStatus, Scan, ScanCategory, Validation, Workspace,
+    WorkspaceState,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -370,6 +371,85 @@ const CHECKS: [(&str, CheckOutcome, &str); 8] = [
         "Reachable at 1 Gbps, 2 ms round trip. Direct port 47600 is open.",
     ),
 ];
+/// The scan's categories (`Scanner.dc.html` `CAT`): title, entries, what is read, and
+/// whether the simulated source change touches it.
+const CATEGORIES: [(CategoryKind, &str, u32, &str, bool); 10] = [
+    (
+        CategoryKind::Applications,
+        "Installed applications",
+        142,
+        "Programs and Features, winget and Store apps",
+        true,
+    ),
+    (
+        CategoryKind::DevTools,
+        "Development tools and runtimes",
+        23,
+        "Node.js, Rust, Python, Git, Docker, SDKs",
+        true,
+    ),
+    (
+        CategoryKind::Services,
+        "Services and startup items",
+        87,
+        "Names and start type only",
+        false,
+    ),
+    (
+        CategoryKind::Environment,
+        "Environment variables",
+        38,
+        "User scope. Values with secrets are masked",
+        false,
+    ),
+    (
+        CategoryKind::Registry,
+        "Registry (sampled keys)",
+        412,
+        "Uninstall keys and file associations, read-only",
+        false,
+    ),
+    (
+        CategoryKind::Browsers,
+        "Browser profiles",
+        3,
+        "Chrome, Edge, Firefox. Passwords are not read",
+        false,
+    ),
+    (
+        CategoryKind::UserFolders,
+        "User folders index",
+        12480,
+        "File names and sizes under Documents and D:\\Dev",
+        false,
+    ),
+    (
+        CategoryKind::PackageManagers,
+        "Package managers",
+        4,
+        "winget, npm, cargo, pip",
+        false,
+    ),
+    (
+        CategoryKind::Wsl,
+        "WSL distributions",
+        1,
+        "Ubuntu 22.04 (WSL 2)",
+        false,
+    ),
+    (
+        CategoryKind::Drivers,
+        "Drivers (inventory only)",
+        31,
+        "Not migrated. Listed for reference",
+        false,
+    ),
+];
+const SNAPSHOT: &str = "SNAP-0412";
+const SNAPSHOT_TAKEN: &str = "Today 13:48";
+/// `revalidate` re-reads from the seventh category.
+const REVALIDATE_FROM: usize = 6;
+
 const ELEVATION_GRANTED: &str = "Elevation granted for this session (simulated UAC prompt).";
 
 const UNREAD: usize = 4;
@@ -471,6 +551,23 @@ impl SimulatedWorkspace {
                 checks: vec![],
             },
             elevated: false,
+            scan: Scan {
+                status: RunStatus::Idle,
+                completed: 0,
+                stale: false,
+                categories: CATEGORIES
+                    .iter()
+                    .map(|&(kind, title, count, detail, changed)| ScanCategory {
+                        kind,
+                        title: title.to_owned(),
+                        count,
+                        detail: detail.to_owned(),
+                        changed_by_source: changed,
+                    })
+                    .collect(),
+                snapshot: SNAPSHOT.to_owned(),
+                taken: SNAPSHOT_TAKEN.to_owned(),
+            },
             tick: 0,
         };
         let outcomes = JOBS
@@ -509,6 +606,21 @@ impl SimulatedWorkspace {
         }
     }
 
+    /// One category a second until all are scanned.
+    fn step_scan(&mut self) {
+        let scan = &mut self.state.scan;
+        if scan.status != RunStatus::Running {
+            return;
+        }
+        let next = scan.completed + 1;
+        if next >= scan.categories.len() {
+            scan.status = RunStatus::Done;
+            scan.completed = scan.categories.len();
+        } else {
+            scan.completed = next;
+        }
+    }
+
     /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
     /// indexer work only while a job runs.
     fn refresh_tasks(&mut self) {
@@ -541,6 +653,7 @@ impl SimulatedWorkspace {
     fn step(&mut self, notices: &mut Vec<Notice>) {
         self.state.tick += 1;
         self.step_diagnostics();
+        self.step_scan();
         let running = self
             .state
             .jobs
@@ -690,6 +803,33 @@ impl Workspace for SimulatedWorkspace {
         }
         Notice {
             text: ELEVATION_GRANTED.to_owned(),
+            kind: EventKind::Info,
+        }
+    }
+
+    fn start_scan(&mut self, _device: &str) {
+        self.state.scan.status = RunStatus::Running;
+        self.state.scan.completed = 0;
+    }
+
+    fn reset_scan(&mut self) {
+        let scan = &mut self.state.scan;
+        scan.status = RunStatus::Idle;
+        scan.completed = 0;
+        scan.stale = false;
+    }
+
+    fn mark_source_changed(&mut self) {
+        self.state.scan.stale = true;
+    }
+
+    fn revalidate_scan(&mut self) -> Notice {
+        let scan = &mut self.state.scan;
+        scan.stale = false;
+        scan.status = RunStatus::Running;
+        scan.completed = REVALIDATE_FROM;
+        Notice {
+            text: format!("Re-validating snapshot {}…", scan.snapshot),
             kind: EventKind::Info,
         }
     }
@@ -931,6 +1071,69 @@ mod tests {
         ws.reset_diagnostics();
         assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
         assert_eq!(ws.state().diagnostics.summary().percent, 0);
+    }
+
+    /// `sims.scan`: one category a second to ten; a source change makes the snapshot
+    /// stale, and re-validating reads again from the seventh category.
+    #[test]
+    fn the_scan_finishes_goes_stale_and_revalidates() {
+        use crate::application::services::workspace::CategoryState;
+        let mut ws = SimulatedWorkspace::new(1);
+        let scan = &ws.state().scan;
+        assert_eq!((scan.status, scan.categories.len()), (RunStatus::Idle, 10));
+        assert_eq!(scan.categories[6].count, 12480);
+        assert_eq!(
+            scan.categories[6].detail,
+            r"File names and sizes under Documents and D:\Dev"
+        );
+        ws.start_scan("d1");
+        ws.advance(4);
+        let scan = &ws.state().scan;
+        assert_eq!(
+            (scan.status, scan.completed, scan.percent()),
+            (RunStatus::Running, 4, 40)
+        );
+        assert_eq!(scan.states()[3], CategoryState::Found);
+        assert_eq!(scan.states()[4], CategoryState::Scanning);
+        assert_eq!(scan.states()[5], CategoryState::Waiting);
+        ws.advance(5);
+        assert_eq!(ws.state().scan.status, RunStatus::Running);
+        ws.advance(1);
+        let scan = &ws.state().scan;
+        assert_eq!(
+            (scan.status, scan.completed, scan.percent()),
+            (RunStatus::Done, 10, 100)
+        );
+        ws.mark_source_changed();
+        let states = ws.state().scan.states();
+        assert_eq!(
+            &states[..3],
+            [
+                CategoryState::Changed,
+                CategoryState::Changed,
+                CategoryState::Found
+            ]
+        );
+        let notice = ws.revalidate_scan();
+        assert_eq!(notice.text, "Re-validating snapshot SNAP-0412…");
+        let scan = &ws.state().scan;
+        assert_eq!(
+            (scan.status, scan.completed, scan.stale),
+            (RunStatus::Running, 6, false)
+        );
+        ws.advance(4);
+        assert_eq!(ws.state().scan.status, RunStatus::Done);
+        ws.mark_source_changed();
+        // Scanning again keeps the change (`rescan` leaves `scanStale`).
+        ws.start_scan("d1");
+        assert!(ws.state().scan.stale);
+        assert_eq!(ws.state().scan.completed, 0);
+        ws.reset_scan();
+        let scan = &ws.state().scan;
+        assert_eq!(
+            (scan.status, scan.completed, scan.stale),
+            (RunStatus::Idle, 0, false)
+        );
     }
 
     /// With rights already granted the run does not pause.
