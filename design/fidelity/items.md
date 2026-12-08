@@ -40,7 +40,7 @@ Compared 2026-12-09.
 
 ### Approximations
 
-- **Font shaping.** egui's Inter advances run up to about 0.7% wider than Edge's on some lines, likely GPOS kerning. The drawer callout for Adobe Photoshop 2024 wraps "to" onto its second line, where Edge keeps it on the first. Chips and columns move by fractions of a pixel for the same reason.
+- **Font shaping.** egui lays some lines out a few pixels wider than Edge does (likely GPOS kerning, which egui does not apply): at the callout's 371px width, egui wraps the Adobe Photoshop 2024 note after "sign in" where Edge keeps "to" on the first line. Chips and columns move by fractions of a pixel for the same reason.
 - `<b>` renders in Inter Bold from egui; glyph edges differ from Edge's, as elsewhere.
 
 ### Not Compared
