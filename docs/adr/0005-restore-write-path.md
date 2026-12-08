@@ -25,6 +25,7 @@ The restore engine (roadmap item 13) is the first code that changes a device. `A
    - Anything else fails the item without writing.
    - PATH is merged, never replaced: missing entries are appended and existing entries keep their order.
 4. Every write reports the value it replaced, or that there was none, so rollback and checkpoints can use it.
+5. Rollback (`roll_back`) undoes the reported writes, newest first, through the same store: the previous value is written back, or a variable that did not exist is removed (`VariableStore::remove_variable`). Each value is read first and put back only while it still holds what the restore wrote; a value changed after the restore is left as it is and reported (`SPEC.md` §12).
 5. The engine receives decoded, typed payloads. Decoding and verifying package contents belongs to the package reader (item 9).
 
 ## Alternatives

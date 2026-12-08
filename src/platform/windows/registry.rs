@@ -3,11 +3,11 @@
 //! One of the two files allowed to contain `unsafe` code (ADR 0003). [`Key`] is opened
 //! with query and enumerate rights only, so it cannot change the registry
 //! (`SPEC.md` §6). [`WriteKey`] adds the right to set values, and is used only by the
-//! restore engine on the destination (ADR 0005); it cannot create or delete keys or
-//! delete values. Registry data is untrusted input (`SECURITY.md` §17): sizes are
-//! capped, string data is not assumed to be terminated, and a value of an unexpected
-//! type is reported as absent rather than reinterpreted, or returned with its type
-//! code as raw bytes.
+//! restore engine on the destination (ADR 0005); it deletes values only to roll a
+//! restore back, and cannot create or delete keys. Registry data is untrusted input
+//! (`SECURITY.md` §17): sizes are capped, string data is not assumed to be
+//! terminated, and a value of an unexpected type is reported as absent rather than
+//! reinterpreted, or returned with its type code as raw bytes.
 #![expect(
     unsafe_code,
     reason = "Win32 registry calls through windows-sys (ADR 0003)"
@@ -25,8 +25,8 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
     KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_ROUTINE_FLAGS,
     REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD,
-    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegGetValueW,
-    RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
+    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteValueW, RegEnumKeyExW,
+    RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
 };
 #[cfg(test)]
 use windows_sys::Win32::System::Registry::{REG_PROCESS_APPKEY, RegLoadAppKeyW};
@@ -359,10 +359,12 @@ impl Drop for Key {
     }
 }
 
-/// A registry key opened with the rights to read and set its values, for restoring
-/// values on the destination (ADR 0005). Closed on drop, through its inner [`Key`].
+/// A registry key opened with the rights to read, set and delete its values, for
+/// restoring values on the destination and rolling them back (ADR 0005). Closed on
+/// drop, through its inner [`Key`].
 ///
 /// Invariant: the inner key's handle was opened with `KEY_QUERY_VALUE | KEY_SET_VALUE`.
+/// Only the test-only `load_hive` breaks it, on purpose, to reach Windows errors.
 pub struct WriteKey(Key);
 
 impl WriteKey {
@@ -378,20 +380,20 @@ impl WriteKey {
     /// registry; the hive is unloaded when the key is dropped.
     #[cfg(test)]
     pub fn private_hive(file: &Path) -> Result<Self, RegistryError> {
+        Self::load_hive(file, KEY_QUERY_VALUE | KEY_SET_VALUE)
+    }
+
+    /// Loads `file` with `rights` only. Tests use it to reach the errors a key without
+    /// KEY_SET_VALUE gets; it breaks the type invariant on purpose.
+    #[cfg(test)]
+    fn load_hive(file: &Path, rights: REG_SAM_FLAGS) -> Result<Self, RegistryError> {
         let path: Vec<u16> = file.as_os_str().encode_wide().collect();
         let path = terminated(&path)?;
         let mut handle: HKEY = ptr::null_mut();
         // SAFETY: `path` is NUL-terminated and outlives the call. `handle` is a live out
         // pointer. REG_PROCESS_APPKEY and a zero reserved argument are documented values.
-        let status = unsafe {
-            RegLoadAppKeyW(
-                path.as_ptr(),
-                &mut handle,
-                KEY_QUERY_VALUE | KEY_SET_VALUE,
-                REG_PROCESS_APPKEY,
-                0,
-            )
-        };
+        let status =
+            unsafe { RegLoadAppKeyW(path.as_ptr(), &mut handle, rights, REG_PROCESS_APPKEY, 0) };
         match status {
             ERROR_SUCCESS => Ok(Self(Key {
                 handle,
@@ -424,6 +426,25 @@ impl WriteKey {
             unsafe { RegSetValueExW(self.0.handle, name.as_ptr(), 0, kind, data.as_ptr(), size) };
         match status {
             ERROR_SUCCESS => Ok(()),
+            code => Err(RegistryError::Win32(code)),
+        }
+    }
+}
+
+impl WriteKey {
+    /// Deletes the value `name`, to roll a restore back. A value that does not exist is
+    /// not an error. An empty name is refused: Windows would delete the key's default
+    /// value (`RegDeleteValueW`).
+    pub fn delete(&self, name: &str) -> Result<(), RegistryError> {
+        if name.is_empty() {
+            return Err(RegistryError::InvalidName);
+        }
+        let name = wide(name)?;
+        // SAFETY: the handle is open with KEY_SET_VALUE (type invariant), the right the
+        // API requires. `name` is NUL-terminated, not empty, and outlives the call.
+        let status = unsafe { RegDeleteValueW(self.0.handle, name.as_ptr()) };
+        match status {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
             code => Err(RegistryError::Win32(code)),
         }
     }
@@ -497,6 +518,20 @@ fn decode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn delete_reports_windows_errors() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let key = WriteKey::load_hive(&dir.path().join("read-only.hive"), KEY_QUERY_VALUE)
+            .expect("hive loads");
+        assert_eq!(
+            key.delete("X"),
+            Err(RegistryError::Win32(ERROR_ACCESS_DENIED))
+        );
+        assert_eq!(key.delete(""), Err(RegistryError::InvalidName));
+        drop(key);
+    }
 
     fn bytes(text: &str) -> Vec<u8> {
         text.encode_utf16().flat_map(u16::to_le_bytes).collect()

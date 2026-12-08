@@ -150,3 +150,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 14 Verification: review fix | In Progress | PATH merge and verification share one expansion rule (restore had reported Completed for a PATH verify failed); a manual step recorded first no longer blocks restore; combined summary state tracked.
 2026-12-08 | 14 Reporting: report summary state lowered by verification | In Progress | merge of feature/report-summary
 2026-12-08 | 14 Reporting: review fix | In Progress | tiles and rows use the same reported outcome as the headline (counts had kept raw restore outcomes); retry hand-off.
+2026-12-08 | 13 Restore: rollback of written variables | In Progress | merge of feature/restore-rollback; SECURITY.md 17 review of the RegDeleteValueW block pending before merge

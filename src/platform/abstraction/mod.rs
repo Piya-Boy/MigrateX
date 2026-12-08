@@ -111,6 +111,10 @@ pub trait VariableStore {
 
     /// Store `value` as given: an expandable value stays expandable.
     fn write_variable(&mut self, name: &str, value: &ComponentValue) -> Result<(), StoreError>;
+
+    /// Remove the variable, to roll a restore back. Removing one that is not set is
+    /// not an error.
+    fn remove_variable(&mut self, name: &str) -> Result<(), StoreError>;
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.
