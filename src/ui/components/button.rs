@@ -173,6 +173,7 @@ impl<'a> Button<'a> {
             border: Border::Solid,
             lead: self.icon.map(|(i, s)| Lead::Icon(i, s)),
             label: self.label,
+            note: None,
             trail: self.icon_end.map(|(i, s)| Lead::Icon(i, s)),
             sense: if enabled {
                 Sense::click()
@@ -227,6 +228,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, size: f32, side: f32) -> Respo
         border: Border::None,
         lead: Some(Lead::Icon(icon, size)),
         label: "",
+        note: None,
         trail: None,
         sense: Sense::click(),
         square: true,

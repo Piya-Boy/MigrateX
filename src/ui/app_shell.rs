@@ -139,6 +139,7 @@ impl Shell {
                 self.pages.migration.reset();
                 ws.reset_diagnostics();
                 ws.reset_scan();
+                ws.clear_selection();
                 self.go(Route::new(Page::Migration, "start"));
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
@@ -156,6 +157,16 @@ impl Shell {
             }
             Intent::StartScan(device) => ws.start_scan(&device),
             Intent::SimulateSourceChange => ws.mark_source_changed(),
+            Intent::ToggleItem(id) => ws.toggle_item(&id),
+            Intent::SetSelected(ids, on) => ws.set_selected(&ids, on),
+            Intent::SelectRecommended => {
+                let notice = ws.select_recommended();
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
+            Intent::ClearSelection => ws.clear_selection(),
             Intent::RevalidateScan => {
                 let notice = ws.revalidate_scan();
                 self.toasts.push(Toast {
@@ -1423,6 +1434,35 @@ mod tests {
         assert!(!ws.state().scan.stale);
         shell.apply(Intent::SourceChanged, &mut ws);
         assert_eq!(ws.state().scan.status, RunStatus::Idle);
+    }
+
+    /// The selection lives in the workspace: a new source keeps it (`setSrc`), a new
+    /// migration clears it (`freshW`).
+    #[test]
+    fn item_selection_runs_on_the_workspace() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let selected =
+            |ws: &SimulatedWorkspace| ws.state().items.iter().filter(|i| i.selected).count();
+        shell.apply(Intent::ToggleItem("git".into()), &mut ws);
+        assert_eq!(selected(&ws), 1);
+        shell.apply(
+            Intent::SetSelected(vec!["vscode".into(), "pg".into()], true),
+            &mut ws,
+        );
+        assert_eq!(selected(&ws), 3);
+        shell.apply(Intent::SourceChanged, &mut ws);
+        assert_eq!(selected(&ws), 3);
+        shell.apply(Intent::ClearSelection, &mut ws);
+        assert_eq!(selected(&ws), 0);
+        shell.apply(Intent::SelectRecommended, &mut ws);
+        assert_eq!(selected(&ws), 14);
+        assert_eq!(
+            shell.toasts.last().map(|t| t.notice.text.as_str()),
+            Some("Recommended items selected. Secrets stay unselected on purpose.")
+        );
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert_eq!(selected(&ws), 0);
     }
 
     /// The wizard's footer sits along the bottom of the content, which ends above it;

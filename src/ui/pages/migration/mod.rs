@@ -4,6 +4,7 @@
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
 mod diagnostics;
+mod items;
 mod scanner;
 mod start;
 
@@ -43,6 +44,8 @@ pub struct MigrationPage {
     pub choice: DeviceChoice,
     /// The index of the furthest step reached; later steps are locked.
     pub max_step: usize,
+    /// Item Selection's filters, sort, and open drawer.
+    pub items: items::ItemsView,
     /// Whether `choice` has its first picks (`freshW`): the first source and the first
     /// destination in the workspace.
     seeded: bool,
@@ -59,6 +62,11 @@ impl MigrationPage {
     fn sync(&mut self, route: Route, ws: &WorkspaceState) {
         if let Some(index) = step_index(route.sub) {
             self.max_step = self.max_step.max(index);
+        }
+        // The step's view state starts over each time it is shown (its component
+        // unmounts when the wizard leaves it).
+        if route.sub != "items" {
+            self.items = items::ItemsView::default();
         }
         self.seed(ws);
     }
@@ -168,6 +176,7 @@ pub fn show(
         "start" => start::show(ui, page, ws),
         "diagnostics" => diagnostics::show(ui, page, ws),
         "scan" => scanner::show(ui, page, ws),
+        "items" => items::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -274,6 +283,9 @@ fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<&'sta
             }
             RunStatus::Done => None,
         },
+        "items" => {
+            (!ws.items.iter().any(|i| i.selected)).then_some("Select at least one item to migrate.")
+        }
         _ => Some(NOT_BUILT),
     }
 }
@@ -406,6 +418,7 @@ mod tests {
     };
 
     use super::diagnostics::{BLOCKED_DETAIL, COPIED};
+    use super::items::{CLEAR, ItemsView, NO_MATCH, RECOMMENDED, Sort, SortKey, visible};
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
@@ -414,6 +427,8 @@ mod tests {
 
     /// The 1152px page at the 1440 window (Edge: `board_probe.py Main.dc.html … 1464`).
     const PAGE: f32 = 1152.0;
+    /// The narrowest page: the 984 probes.
+    const NARROW: f32 = 672.0;
 
     fn ctx() -> Context {
         let ctx = Context::default();
@@ -602,15 +617,24 @@ mod tests {
 
     /// Some painted rect is `[x, y, width, height]`, to 0.1.
     fn assert_rect(shapes: &[Shape], expected: [f32; 4]) {
+        assert_rect_within(shapes, expected, 0.1);
+    }
+
+    /// Some painted rect is `[x, y, width, height]`, to `tolerance`.
+    fn assert_rect_within(shapes: &[Shape], expected: [f32; 4], tolerance: f32) {
         let found = rects(shapes).into_iter().any(|r| {
             let r = r.rect;
             [r.min.x, r.min.y, r.width(), r.height()]
                 .iter()
                 .zip(expected)
-                .all(|(a, e)| (a - e).abs() <= 0.1)
+                .all(|(a, e)| (a - e).abs() <= tolerance)
         });
         assert!(found, "no rect {expected:?}");
     }
+
+    /// egui lays a label's glyphs out on a 1/32px grid, Edge does not: chips in a row
+    /// drift up to 0.04 each, so a row of ten ends 0.11 apart.
+    const CHIP_DRIFT: f32 = 0.15;
 
     /// Edge, `Main.dc.html` in the wizard at 1464 (`NewMigration.dc.html` at 1176 plus
     /// the 66px stepper and the 20px gap).
@@ -757,19 +781,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 3;
-        let (s, _, _) = foot(&ctx, route("items"), &mut page, vec![]);
+        page.max_step = 4;
+        let (s, _, _) = foot(&ctx, route("methods"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Methods");
+        text(&s, "Continue to Dependencies");
         assert_eq!(
-            click_foot(&ctx, route("items"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("methods"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("items"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("scan")))
+            click_foot(&ctx, route("methods"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("items")))
         );
-        assert_eq!(page.max_step, 3);
+        assert_eq!(page.max_step, 4);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1328,6 +1352,411 @@ mod tests {
         assert_rect(&s, [529.0, 277.0, 130.0, 6.0]);
         assert_rect(&s, [0.0, 316.0, 672.0, 580.0]);
         assert_rect(&s, [591.1, 680.0, 63.9, 20.0]);
+    }
+
+    /// The workspace with `ids` selected.
+    fn picked(ids: &[&str]) -> SimulatedWorkspace {
+        let mut ws = SimulatedWorkspace::new(1);
+        for id in ids {
+            ws.toggle_item(id);
+        }
+        ws
+    }
+
+    /// Two frames of Item Selection over `ws`, with `view` as the step's view state.
+    fn items_shapes(ws: &WorkspaceState, width: f32, view: ItemsView) -> Vec<Shape> {
+        let ctx = ctx();
+        let mut page = MigrationPage {
+            items: view,
+            ..MigrationPage::default()
+        };
+        run_on(&ctx, route("items"), &mut page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("items"), &mut page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Clicks `at` on Item Selection; returns the intent and the view state after.
+    fn click_items(ws: &WorkspaceState, view: ItemsView, at: Pos2) -> (Option<Intent>, ItemsView) {
+        let ctx = ctx();
+        let mut page = MigrationPage {
+            items: view,
+            ..MigrationPage::default()
+        };
+        let route = route("items");
+        run_on(&ctx, route, &mut page, PAGE, vec![], ws);
+        let [a, b, c] = press(at);
+        let mut intents = Vec::new();
+        for events in [a, b, c] {
+            intents.extend(run_on(&ctx, route, &mut page, PAGE, events, ws).1);
+        }
+        assert!(intents.len() <= 1, "one click, one intent: {intents:?}");
+        (intents.pop(), page.items)
+    }
+
+    /// The names in the order the table paints them, top to bottom.
+    fn row_names(s: &[Shape], ws: &WorkspaceState) -> Vec<String> {
+        let mut rows: Vec<(f32, String)> = ws
+            .items
+            .iter()
+            .map(|i| (text(s, &i.name).min.y, i.name.clone()))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|r| r.1).collect()
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Items, nothing selected: the header
+    /// actions under the subtitle, the toolbar on three lines, and the table by name.
+    #[test]
+    fn items_match_edge_at_1152() {
+        let ws = SimulatedWorkspace::new(1);
+        let s = items_shapes(ws.state(), PAGE, ItemsView::default());
+        assert_rect(&s, [0.0, 156.0, 178.4, 32.0]);
+        assert_rect(&s, [186.4, 156.0, 118.9, 32.0]);
+        assert_rect(&s, [0.0, 208.0, 280.0, 32.0]);
+        for (x, w) in [
+            (0.0, 56.61),
+            (62.61, 106.44),
+            (175.05, 141.75),
+            (322.8, 92.23),
+            (421.03, 115.56),
+            (542.59, 84.41),
+            (633.0, 111.5),
+            (750.5, 80.67),
+            (837.17, 96.06),
+            (939.23, 78.09),
+        ] {
+            assert_rect_within(&s, [x, 248.0, w, 26.0], CHIP_DRIFT);
+        }
+        assert_rect(&s, [51.3, 282.0, 123.0, 32.0]);
+        assert_near(
+            &[text(&s, "Support").min.x, text(&s, "Support").min.y],
+            &[0.0, 288.0],
+            0.1,
+        );
+        assert_rect(&s, [0.0, 334.0, 1152.0, 1049.0]);
+        for (label, x) in [("Category", 453.3), ("Version", 630.1), ("Support", 904.9)] {
+            let found = texts(&s).into_iter().any(|t| {
+                t.0 == label && (t.1.min.x - x).abs() <= 0.1 && (t.1.min.y - 345.0).abs() <= 1.0
+            });
+            assert!(found, "{label} at {x}");
+        }
+        assert_rect(&s, [13.0, 344.0, 16.0, 16.0]);
+        assert_rect(&s, [13.0, 393.0, 16.0, 16.0]);
+        assert_rect(&s, [13.0, 1305.0, 16.0, 16.0]);
+        let first = text(&s, "Adobe Photoshop 2024");
+        assert_near(&[first.min.x, first.min.y], &[53.0, 385.0], 0.1);
+        assert_near(
+            &[text(&s, "Windows Terminal settings").min.y],
+            &[1297.0],
+            0.1,
+        );
+        let footer = text(&s, "0 selected · 0 MB to transfer (before compression)");
+        assert_near(&[footer.min.x, footer.min.y], &[17.0, 1354.0], 0.1);
+        let hint = text(&s, "Select at least one item to continue.");
+        assert_near(&[hint.max.x, hint.min.y], &[1135.0, 1355.0], 0.1);
+        assert_eq!(
+            row_names(&s, ws.state()),
+            [
+                "Adobe Photoshop 2024",
+                "Docker Desktop",
+                "Documents (เอกสารงาน)",
+                "Git for Windows",
+                "Google Chrome profile",
+                "LegacyERP Client 7.1",
+                "Microsoft 365 Apps",
+                "Node.js (nvm-windows)",
+                "NVIDIA Graphics Driver",
+                "PostgreSQL 16",
+                "PowerShell profile + environment variables",
+                r"Projects (D:\Dev)",
+                "Python 3.12 + virtualenvs",
+                "Rust toolchain (rustup)",
+                "SSH keys and known_hosts",
+                "Visual Studio Code",
+                "Windows Terminal settings",
+            ]
+        );
+    }
+
+    /// Edge at 984: the actions lower, the chips on two lines, and the Support filter
+    /// at the end of its line (`.sp` wrapped with it); the narrow table wraps names.
+    #[test]
+    fn items_match_edge_at_672() {
+        let ws = SimulatedWorkspace::new(1);
+        let s = items_shapes(ws.state(), NARROW, ItemsView::default());
+        assert_rect(&s, [0.0, 174.0, 178.4, 32.0]);
+        assert_rect(&s, [0.0, 226.0, 280.0, 32.0]);
+        assert_rect_within(&s, [542.61, 266.0, 84.41, 26.0], CHIP_DRIFT);
+        assert_rect(&s, [0.0, 298.0, 111.5, 26.0]);
+        assert_rect_within(&s, [306.25, 298.0, 78.09, 26.0], CHIP_DRIFT);
+        assert_rect(&s, [549.0, 332.0, 123.0, 32.0]);
+        assert_rect(&s, [0.0, 384.0, 672.0, 1301.0]);
+        // Shrunk toward min-content (each column's widest word); egui's glyph widths
+        // differ from Edge's by a fraction, so the columns land within half a pixel.
+        for (label, x) in [("Category", 213.25), ("Version", 322.17)] {
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == label && (t.1.min.x - x).abs() <= 0.5);
+            assert!(found, "{label} at {x}");
+        }
+        let hint = text(&s, "Select at least one item to continue.");
+        assert_near(&[hint.max.x, hint.min.y], &[655.0, 1657.0], 0.1);
+    }
+
+    /// Selected rows fill `surface2` (`tr.sel`); the footer counts them and their size,
+    /// and Clear selection is enabled.
+    #[test]
+    fn items_show_the_selection() {
+        let ws = picked(&["vscode", "pg"]);
+        let s = items_shapes(ws.state(), PAGE, ItemsView::default());
+        text(&s, "2 selected · 18.4 GB to transfer (before compression)");
+        text(&s, "Next: choose a method for each selected item.");
+        // PostgreSQL 16 is the tenth row, Visual Studio Code the sixteenth.
+        for y in [888.5, 1230.5] {
+            let row = rects(&s)
+                .into_iter()
+                .find(|r| (r.rect.min.y - y).abs() <= 1.0 && r.rect.width() > 1000.0)
+                .unwrap_or_else(|| panic!("no row fill at {y}"));
+            assert_eq!(row.fill, crate::ui::theme::colors::LIGHT.surface2);
+        }
+        let none = SimulatedWorkspace::new(1);
+        let clear =
+            |ws: &WorkspaceState| click_items(ws, ItemsView::default(), pos2(245.0, 172.0)).0;
+        assert_eq!(clear(ws.state()), Some(Intent::ClearSelection));
+        assert_eq!(clear(none.state()), None);
+        text(&s, CLEAR);
+    }
+
+    /// Every control asks once: the row and header checkboxes, the header buttons, sort,
+    /// chips, and the name and chevron that open the details.
+    #[test]
+    fn items_controls_ask_once() {
+        let none = SimulatedWorkspace::new(1);
+        let ws = none.state();
+        let view = ItemsView::default;
+        let at = |x, y| pos2(x, y);
+        assert_eq!(
+            click_items(ws, view(), at(21.0, 401.0)).0,
+            Some(Intent::ToggleItem("ps".into()))
+        );
+        // LegacyERP Client 7.1, sixth, is locked.
+        assert_eq!(click_items(ws, view(), at(21.0, 686.0)).0, None);
+        let Some(Intent::SetSelected(ids, true)) = click_items(ws, view(), at(21.0, 352.0)).0
+        else {
+            panic!("the header checkbox selects");
+        };
+        assert_eq!(ids.len(), 15);
+        assert!(!ids.iter().any(|id| id == "legacy" || id == "nvidia"));
+        assert_eq!(
+            click_items(ws, view(), at(80.0, 172.0)).0,
+            Some(Intent::SelectRecommended)
+        );
+        let (_, v) = click_items(ws, view(), at(70.0, 355.0));
+        assert_eq!(
+            v.sort,
+            Sort {
+                key: SortKey::Name,
+                descending: true
+            }
+        );
+        let (_, v) = click_items(ws, view(), at(860.0, 355.0));
+        assert_eq!(
+            v.sort,
+            Sort {
+                key: SortKey::Size,
+                descending: true
+            }
+        );
+        let (_, v) = click_items(ws, view(), at(110.0, 261.0));
+        assert_eq!(v.category, 1);
+        let (_, v) = click_items(ws, view(), at(80.0, 395.0));
+        assert_eq!(v.open.as_deref(), Some("ps"));
+        let (_, v) = click_items(ws, view(), at(1123.0, 403.0));
+        assert_eq!(v.open.as_deref(), Some("ps"));
+    }
+
+    /// Filters by category, support and name or publisher; sorts by name or size.
+    #[test]
+    fn items_filter_and_sort() {
+        let ws = SimulatedWorkspace::new(1);
+        let items = &ws.state().items;
+        let ids = |view: ItemsView| -> Vec<&str> {
+            visible(items, &view)
+                .into_iter()
+                .map(|i| items[i].id.as_str())
+                .collect()
+        };
+        let view = |category, support, query: &str, sort| ItemsView {
+            query: query.to_owned(),
+            category,
+            support,
+            sort,
+            open: None,
+        };
+        let by_name = Sort::default();
+        assert_eq!(ids(view(3, 0, "", by_name)), ["pg"]);
+        assert_eq!(ids(view(0, 3, "", by_name)), ["legacy", "nvidia"]);
+        assert_eq!(
+            ids(view(0, 0, "  MICROSOFT ", by_name)),
+            ["office", "vscode", "terminal"]
+        );
+        assert_eq!(ids(view(1, 2, "", by_name)), ["ps", "docker", "office"]);
+        assert_eq!(ids(view(1, 1, "", by_name)), ["git", "vscode"]);
+        let size = |descending| Sort {
+            key: SortKey::Size,
+            descending,
+        };
+        assert_eq!(ids(view(8, 0, "", size(true))), ["projects", "docs"]);
+        assert_eq!(ids(view(8, 0, "", size(false))), ["docs", "projects"]);
+        let name_down = Sort {
+            key: SortKey::Name,
+            descending: true,
+        };
+        assert_eq!(ids(view(2, 0, "", name_down)), ["rust", "python", "node"]);
+        assert!(ids(view(0, 0, "zzz", by_name)).is_empty());
+    }
+
+    /// No match: the header row stays, then the empty state whose button clears the
+    /// filters.
+    #[test]
+    fn items_empty_state_clears_the_filters() {
+        let ws = SimulatedWorkspace::new(1);
+        let view = ItemsView {
+            query: "zzz".into(),
+            category: 2,
+            support: 1,
+            ..ItemsView::default()
+        };
+        let s = items_shapes(ws.state(), PAGE, view.clone());
+        let title = text(&s, NO_MATCH);
+        text(&s, "Name");
+        let button = text(&s, "Clear filters");
+        let (intent, after) = click_items(ws.state(), view, button.center());
+        assert_eq!(intent, None);
+        assert_eq!(after, ItemsView::default());
+        assert!(title.min.y > 374.0);
+    }
+
+    /// Edge at 1464 with the PostgreSQL 16 details open: the 460px drawer at the window's
+    /// right edge, its header, body, and footer.
+    #[test]
+    fn items_drawer_matches_edge() {
+        let ws = SimulatedWorkspace::new(1);
+        let view = || ItemsView {
+            open: Some("pg".into()),
+            ..ItemsView::default()
+        };
+        let s = items_shapes(ws.state(), PAGE, view());
+        // The window is 1464 wide here (Edge's was 1440): x from its right edge.
+        let right = PAGE + SHELL_AROUND_PAGE;
+        let left = right - 460.0;
+        assert_rect(&s, [left + 17.0, 16.0, 32.0, 32.0]);
+        let name = text(&s, "PostgreSQL 16");
+        let names = texts(&s)
+            .into_iter()
+            .filter(|t| t.0 == "PostgreSQL 16" && (t.1.min.x - (left + 57.0)).abs() <= 0.1)
+            .count();
+        assert_eq!(names, 1, "{name:?}");
+        let caption = text(&s, "PostgreSQL Global Dev. Group · 16.3");
+        assert_near(&[caption.min.y], &[34.0], 0.1);
+        assert_rect(&s, [left + 17.0, 81.0, 52.3, 20.0]);
+        assert_rect(&s, [left + 17.0, 117.0, 427.0, 62.0]);
+        for (label, y) in [
+            ("Category", 208.0),
+            ("Available methods", 264.0),
+            ("Recommended", 312.0),
+        ] {
+            let found = texts(&s).into_iter().any(|t| {
+                t.0 == label
+                    && (t.1.min.x - (left + 17.0)).abs() <= 0.1
+                    && (t.1.min.y - y).abs() <= 0.1
+            });
+            assert!(found, "{label} at {y}");
+        }
+        let methods = text(&s, "Dump & restore data, Guided manual install");
+        assert_near(&[methods.min.x, methods.min.y], &[left + 193.0, 264.0], 0.1);
+        let note = text(
+            &s,
+            "The recommendation is a suggestion. You choose the method for each item in the next step.",
+        );
+        assert_near(&[note.min.y], &[361.0], 0.1);
+        assert_rect(&s, [right - 16.0 - 126.7, 3000.0 - 44.0, 126.7, 32.0]);
+        assert_rect(&s, [right - 212.0, 3000.0 - 44.0, 61.3, 32.0]);
+        text(&s, "Add to selection");
+
+        let primary = pos2(right - 60.0, 3000.0 - 28.0);
+        let ctx = ctx();
+        let mut page = MigrationPage {
+            items: view(),
+            ..MigrationPage::default()
+        };
+        run_on(&ctx, route("items"), &mut page, PAGE, vec![], ws.state());
+        let mut asked = Vec::new();
+        for events in press(primary) {
+            asked.extend(run_on(&ctx, route("items"), &mut page, PAGE, events, ws.state()).1);
+        }
+        assert_eq!(asked, [Intent::ToggleItem("pg".into())]);
+        for events in press(pos2(right - 180.0, 3000.0 - 28.0)) {
+            run_on(&ctx, route("items"), &mut page, PAGE, events, ws.state());
+        }
+        assert_eq!(page.items.open, None, "Close closes");
+        // The header's `.icon-btn` (32 square at 1392,16 in Edge) closes too.
+        page.items = view();
+        run_on(&ctx, route("items"), &mut page, PAGE, vec![], ws.state());
+        for events in press(pos2(right - 20.0, 20.0)) {
+            run_on(&ctx, route("items"), &mut page, PAGE, events, ws.state());
+        }
+        assert_eq!(page.items.open, None, "the header's close button closes");
+
+        let picked = picked(&["pg"]);
+        let s = items_shapes(picked.state(), PAGE, view());
+        text(&s, "Remove from selection");
+        let locked = ItemsView {
+            open: Some("legacy".into()),
+            ..ItemsView::default()
+        };
+        let s = items_shapes(ws.state(), PAGE, locked.clone());
+        text(&s, "Cannot be migrated");
+        let mut page = MigrationPage {
+            items: locked,
+            ..MigrationPage::default()
+        };
+        run_on(&ctx, route("items"), &mut page, PAGE, vec![], ws.state());
+        for events in press(primary) {
+            let asked = run_on(&ctx, route("items"), &mut page, PAGE, events, ws.state()).1;
+            assert_eq!(asked, None, "a locked item cannot be added");
+        }
+        text(&s, "None");
+        text(&s, "Not available");
+    }
+
+    /// Continue waits for a selection; the step's filters start over once the wizard
+    /// leaves it.
+    #[test]
+    fn items_gate_continue_and_reset_their_view() {
+        let ws = SimulatedWorkspace::new(1);
+        let page = MigrationPage::default();
+        assert_eq!(
+            blocked("items", &page, ws.state()),
+            Some("Select at least one item to migrate.")
+        );
+        assert_eq!(blocked("items", &page, picked(&["git"]).state()), None);
+        let ctx = ctx();
+        let mut page = MigrationPage {
+            items: ItemsView {
+                category: 3,
+                ..ItemsView::default()
+            },
+            ..MigrationPage::default()
+        };
+        run_on(&ctx, route("items"), &mut page, PAGE, vec![], ws.state());
+        assert_eq!(page.items.category, 3);
+        run_on(&ctx, route("methods"), &mut page, PAGE, vec![], ws.state());
+        assert_eq!(page.items, ItemsView::default());
+        text(
+            &items_shapes(ws.state(), PAGE, ItemsView::default()),
+            RECOMMENDED,
+        );
     }
 
     /// The fill of the painted rect at `[x, y, width, height]`.

@@ -215,7 +215,10 @@ impl<'a> Table<'a> {
         let mut min_content = |c: usize, ui: &mut Ui| {
             let mut w = sizes[0][c].x;
             for r in 0..self.rows {
-                w = w.max(measure(ui, ("min", r, c), 0.0, |ui| cell(ui, r, c)).x);
+                let min = typography::min_content(|| {
+                    measure(ui, ("min", r, c), 0.0, |ui| cell(ui, r, c))
+                });
+                w = w.max(min.x);
             }
             w + 2.0 * PAD_X
         };

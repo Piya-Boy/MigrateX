@@ -386,6 +386,68 @@ impl Scan {
     }
 }
 
+/// How much of an item MigrateX can migrate on its own (`sup`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    Full,
+    Partial,
+    /// Shown, but locked: it cannot be selected, so nothing is dropped silently.
+    None,
+}
+
+/// A way to migrate an item (`D.M`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Reinstall,
+    Export,
+    Copy,
+    Dump,
+    Guided,
+    Skip,
+}
+
+impl Method {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reinstall => "Reinstall + restore settings",
+            Self::Export => "Export / import configuration",
+            Self::Copy => "Copy files",
+            Self::Dump => "Dump & restore data",
+            Self::Guided => "Guided manual install",
+            Self::Skip => "Skip this item",
+        }
+    }
+}
+
+/// One item the scan found on the source, and whether it is selected to migrate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogItem {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub category: String,
+    pub size_mb: u64,
+    pub publisher: String,
+    pub support: Support,
+    pub methods: Vec<Method>,
+    pub recommended: Option<Method>,
+    /// What migrating it involves, in a sentence.
+    pub note: String,
+    pub selected: bool,
+}
+
+impl CatalogItem {
+    /// Unsupported items cannot be selected.
+    pub fn locked(&self) -> bool {
+        self.support == Support::None
+    }
+}
+
+/// The selected items' total size before compression, in MB.
+pub fn selected_size_mb(items: &[CatalogItem]) -> u64 {
+    items.iter().filter(|i| i.selected).map(|i| i.size_mb).sum()
+}
+
 /// Something the user should hear about as it happens (a toast in the mockup).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
@@ -418,6 +480,8 @@ pub struct WorkspaceState {
     pub elevated: bool,
     /// The read-only scan of the migration's source.
     pub scan: Scan,
+    /// What the scan found, and what is selected to migrate.
+    pub items: Vec<CatalogItem>,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -493,6 +557,18 @@ pub trait Workspace {
 
     /// Re-reads what changed since the snapshot (`revalidate`).
     fn revalidate_scan(&mut self) -> Notice;
+
+    /// Selects an item, or deselects it if selected. Locked items stay unselected.
+    fn toggle_item(&mut self, id: &str);
+
+    /// Selects or deselects the items given. Locked items stay unselected.
+    fn set_selected(&mut self, ids: &[String], on: bool);
+
+    /// Selects every item the scan recommends; secrets and drivers stay unselected.
+    fn select_recommended(&mut self) -> Notice;
+
+    /// Deselects every item (also when a new migration starts).
+    fn clear_selection(&mut self);
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.
@@ -654,6 +730,7 @@ mod tests {
                 snapshot: String::new(),
                 taken: String::new(),
             },
+            items: vec![],
             tick: 0,
         };
         assert_eq!(

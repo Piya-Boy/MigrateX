@@ -112,6 +112,9 @@ pub struct Inline<'a> {
     pub border: Border,
     pub lead: Option<Lead>,
     pub label: &'a str,
+    /// After the label, in its own color and 2px further (`.faint` with
+    /// `margin-left:2px`): a category chip's count.
+    pub note: Option<(&'a str, Color32)>,
     /// After the label: Continue's arrow.
     pub trail: Option<Lead>,
     /// `None` makes a static element that only reports hover.
@@ -138,6 +141,9 @@ impl Lead {
     }
 }
 
+/// `margin-left` of an [`Inline`] note.
+const NOTE_MARGIN: f32 = 2.0;
+
 /// `.dot` diameter.
 pub const DOT: f32 = 8.0;
 
@@ -154,6 +160,12 @@ impl Inline<'_> {
             .filter(|part| !part.is_empty())
             .map(|part| self.text.galley(ui, part, Color32::PLACEHOLDER, None))
             .collect();
+        let note = self.note.map(|(text, color)| {
+            (
+                self.text.galley(ui, text, Color32::PLACEHOLDER, None),
+                color,
+            )
+        });
         let lead_w = self.lead.map_or(0.0, Lead::width);
         // Flex items `gap` apart: the lead, each part of the label, the trail.
         let widths = self
@@ -161,6 +173,7 @@ impl Inline<'_> {
             .map(|_| lead_w)
             .into_iter()
             .chain(galleys.iter().map(|g| g.size().x))
+            .chain(note.as_ref().map(|(g, _)| NOTE_MARGIN + g.size().x))
             .chain(self.trail.map(Lead::width));
         let (count, sum) = widths.fold((0, 0.0), |(n, w), x| (n + 1, w + x));
         let content_w = sum + self.gap * (count.max(1) - 1) as f32;
@@ -228,6 +241,11 @@ impl Inline<'_> {
                 let pos = pos2(x, rect.center().y - g.size().y / 2.0);
                 x += g.size().x + self.gap;
                 painter.galley(pos, g, fade(c.content));
+            }
+            if let Some((g, color)) = note {
+                let pos = pos2(x + NOTE_MARGIN, rect.center().y - g.size().y / 2.0);
+                x += NOTE_MARGIN + g.size().x + self.gap;
+                painter.galley(pos, g, fade(color));
             }
             if let Some(trail) = self.trail {
                 mark(x, trail);

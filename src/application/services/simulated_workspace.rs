@@ -4,10 +4,10 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, CategoryKind, CheckOutcome, DeviceKind, DeviceRole, DeviceSummary,
-    DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Metric, Metrics, Notice,
-    PackageSummary, PluginUpdate, RunStatus, Scan, ScanCategory, Validation, Workspace,
-    WorkspaceState,
+    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, DeviceKind, DeviceRole,
+    DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Method, Metric,
+    Metrics, Notice, PackageSummary, PluginUpdate, RunStatus, Scan, ScanCategory, Support,
+    Validation, Workspace, WorkspaceState,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -371,6 +371,237 @@ const CHECKS: [(&str, CheckOutcome, &str); 8] = [
         "Reachable at 1 Gbps, 2 ms round trip. Direct port 47600 is open.",
     ),
 ];
+/// What the scan finds (`Main.dc.html` `catalog`): id, name, version, category, size
+/// in MB, publisher, support, methods, recommended method, note.
+type CatalogRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    u64,
+    &'static str,
+    Support,
+    &'static [Method],
+    Option<Method>,
+    &'static str,
+);
+
+const CATALOG: [CatalogRow; 17] = {
+    use Method::{Copy, Dump, Export, Guided, Reinstall, Skip};
+    use Support::{Full, None as Unsupported, Partial};
+    [
+        (
+            "vscode",
+            "Visual Studio Code",
+            "1.92.2",
+            "Application",
+            412,
+            "Microsoft",
+            Full,
+            &[Reinstall, Export, Copy, Skip],
+            Some(Reinstall),
+            "Reinstall with winget, then restore settings.json, keybindings and the extension list.",
+        ),
+        (
+            "git",
+            "Git for Windows",
+            "2.46.0",
+            "Application",
+            310,
+            "Git for Windows",
+            Full,
+            &[Reinstall, Export, Skip],
+            Some(Reinstall),
+            "Global .gitconfig restored. Stored credentials are never exported.",
+        ),
+        (
+            "node",
+            "Node.js (nvm-windows)",
+            "20.16.0 LTS",
+            "Dev environment",
+            960,
+            "OpenJS",
+            Full,
+            &[Reinstall, Export, Copy, Skip],
+            Some(Reinstall),
+            "Reinstall nvm-windows and the pinned Node versions. Global packages are re-resolved from the lockfile.",
+        ),
+        (
+            "rust",
+            "Rust toolchain (rustup)",
+            "1.80.1 stable",
+            "Dev environment",
+            1900,
+            "Rust Foundation",
+            Full,
+            &[Reinstall, Export, Skip],
+            Some(Reinstall),
+            "Reinstall rustup and toolchains, restore ~/.cargo/config.toml. target/ build output is excluded.",
+        ),
+        (
+            "python",
+            "Python 3.12 + virtualenvs",
+            "3.12.4",
+            "Dev environment",
+            2300,
+            "PSF",
+            Partial,
+            &[Reinstall, Export, Skip],
+            Some(Export),
+            "Virtualenvs are not relocatable. They are recreated from requirements.txt on the destination.",
+        ),
+        (
+            "docker",
+            "Docker Desktop",
+            "4.33.1",
+            "Application",
+            1400,
+            "Docker Inc.",
+            Partial,
+            &[Reinstall, Guided, Skip],
+            Some(Reinstall),
+            "Needs WSL 2. Images and volumes are not migrated unless exported separately.",
+        ),
+        (
+            "pg",
+            "PostgreSQL 16",
+            "16.3",
+            "Database",
+            18400,
+            "PostgreSQL Global Dev. Group",
+            Partial,
+            &[Dump, Guided, Skip],
+            Some(Dump),
+            "Copying the data directory is unsafe. Uses pg_dump / pg_restore from a consistent snapshot.",
+        ),
+        (
+            "ps",
+            "Adobe Photoshop 2024",
+            "25.9",
+            "Application",
+            5200,
+            "Adobe",
+            Partial,
+            &[Guided, Skip],
+            Some(Guided),
+            "Licensed software. Install from Creative Cloud and sign in to activate. Files cannot be copied.",
+        ),
+        (
+            "office",
+            "Microsoft 365 Apps",
+            "16.0.17928",
+            "Application",
+            4300,
+            "Microsoft",
+            Partial,
+            &[Guided, Skip],
+            Some(Guided),
+            "Account-based licence. Reinstall with the Office Deployment Tool and sign in.",
+        ),
+        (
+            "chrome",
+            "Google Chrome profile",
+            "127.0",
+            "Browser data",
+            1100,
+            "Google",
+            Partial,
+            &[Export, Copy, Skip],
+            Some(Export),
+            "Bookmarks, extensions and settings. Saved passwords are not exported unless you opt in on the Package step.",
+        ),
+        (
+            "terminal",
+            "Windows Terminal settings",
+            "1.20",
+            "Settings",
+            2,
+            "Microsoft",
+            Full,
+            &[Export, Copy, Skip],
+            Some(Export),
+            "settings.json and custom colour schemes.",
+        ),
+        (
+            "psprofile",
+            "PowerShell profile + environment variables",
+            "38 variables",
+            "Environment",
+            1,
+            "System",
+            Full,
+            &[Export, Skip],
+            Some(Export),
+            "PATH entries are merged, never replaced. System variables are not touched.",
+        ),
+        (
+            "ssh",
+            "SSH keys and known_hosts",
+            "4 keys",
+            "Secrets",
+            1,
+            "OpenSSH",
+            Partial,
+            &[Export, Skip],
+            Some(Skip),
+            "Private keys are never exported silently. Exporting needs explicit opt-in and a passphrase-protected package.",
+        ),
+        (
+            "docs",
+            "Documents (เอกสารงาน)",
+            "12,480 files",
+            "User data",
+            38400,
+            "User folder",
+            Full,
+            &[Copy, Skip],
+            Some(Copy),
+            "Plain file copy with SHA-256 per file. Thai file names are preserved (UTF-16).",
+        ),
+        (
+            "projects",
+            r"Projects (D:\Dev)",
+            "86 repositories",
+            "User data",
+            112000,
+            "User folder",
+            Full,
+            &[Copy, Skip],
+            Some(Copy),
+            "node_modules and target/ are excluded by default. Git history is copied as is.",
+        ),
+        (
+            "legacy",
+            "LegacyERP Client 7.1",
+            "7.1.4",
+            "Application",
+            640,
+            "Unknown vendor",
+            Unsupported,
+            &[],
+            None,
+            "Needs a hardware licence key and an installer that is no longer available. Cannot be migrated automatically.",
+        ),
+        (
+            "nvidia",
+            "NVIDIA Graphics Driver",
+            "556.12",
+            "Drivers",
+            880,
+            "NVIDIA",
+            Unsupported,
+            &[],
+            None,
+            "Drivers are hardware specific. Install the driver that matches the destination GPU.",
+        ),
+    ]
+};
+
+/// Categories Select recommended leaves alone (`selRec`).
+const NOT_RECOMMENDED: [&str; 2] = ["Secrets", "Drivers"];
+const RECOMMENDED_SELECTED: &str =
+    "Recommended items selected. Secrets stay unselected on purpose.";
+
 /// The scan's categories (`Scanner.dc.html` `CAT`): title, entries, what is read, and
 /// whether the simulated source change touches it.
 const CATEGORIES: [(CategoryKind, &str, u32, &str, bool); 10] = [
@@ -568,6 +799,37 @@ impl SimulatedWorkspace {
                 snapshot: SNAPSHOT.to_owned(),
                 taken: SNAPSHOT_TAKEN.to_owned(),
             },
+            items: CATALOG
+                .iter()
+                .map(
+                    |&(
+                        id,
+                        name,
+                        version,
+                        category,
+                        size_mb,
+                        publisher,
+                        support,
+                        methods,
+                        recommended,
+                        note,
+                    )| {
+                        CatalogItem {
+                            id: id.to_owned(),
+                            name: name.to_owned(),
+                            version: version.to_owned(),
+                            category: category.to_owned(),
+                            size_mb,
+                            publisher: publisher.to_owned(),
+                            support,
+                            methods: methods.to_vec(),
+                            recommended,
+                            note: note.to_owned(),
+                            selected: false,
+                        }
+                    },
+                )
+                .collect(),
             tick: 0,
         };
         let outcomes = JOBS
@@ -833,6 +1095,38 @@ impl Workspace for SimulatedWorkspace {
             kind: EventKind::Info,
         }
     }
+
+    fn toggle_item(&mut self, id: &str) {
+        if let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) {
+            item.selected = !item.selected && !item.locked();
+        }
+    }
+
+    fn set_selected(&mut self, ids: &[String], on: bool) {
+        for item in &mut self.state.items {
+            if ids.contains(&item.id) {
+                item.selected = on && !item.locked();
+            }
+        }
+    }
+
+    fn select_recommended(&mut self) -> Notice {
+        for item in &mut self.state.items {
+            if !item.locked() && !NOT_RECOMMENDED.contains(&item.category.as_str()) {
+                item.selected = true;
+            }
+        }
+        Notice {
+            text: RECOMMENDED_SELECTED.to_owned(),
+            kind: EventKind::Info,
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        for item in &mut self.state.items {
+            item.selected = false;
+        }
+    }
 }
 
 /// SplitMix64 (Steele, Lea, Flood 2014): a small, fast generator for the simulated
@@ -1075,6 +1369,57 @@ mod tests {
 
     /// `sims.scan`: one category a second to ten; a source change makes the snapshot
     /// stale, and re-validating reads again from the seventh category.
+    #[test]
+    fn selection_skips_locked_items_and_secrets() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let selected = |ws: &SimulatedWorkspace| -> Vec<String> {
+            let state = ws.state();
+            state
+                .items
+                .iter()
+                .filter(|i| i.selected)
+                .map(|i| i.id.clone())
+                .collect()
+        };
+        assert!(selected(&ws).is_empty());
+        ws.toggle_item("legacy");
+        ws.toggle_item("git");
+        assert_eq!(selected(&ws), ["git"]);
+        ws.toggle_item("git");
+        assert!(selected(&ws).is_empty());
+        let ids = ["nvidia", "ssh", "pg"].map(String::from);
+        ws.set_selected(&ids, true);
+        assert_eq!(selected(&ws), ["pg", "ssh"]);
+        ws.set_selected(&ids[1..2], false);
+        assert_eq!(selected(&ws), ["pg"]);
+        let notice = ws.select_recommended();
+        assert_eq!(notice.text, RECOMMENDED_SELECTED);
+        assert_eq!(notice.kind, EventKind::Info);
+        let all = selected(&ws);
+        assert_eq!(all.len(), 14);
+        for id in ["legacy", "nvidia", "ssh"] {
+            assert!(!all.iter().any(|s| s == id), "{id}");
+        }
+        assert_eq!(
+            crate::application::services::workspace::selected_size_mb(&ws.state().items),
+            412 + 310
+                + 960
+                + 1900
+                + 2300
+                + 1400
+                + 18400
+                + 5200
+                + 4300
+                + 1100
+                + 2
+                + 1
+                + 38400
+                + 112000
+        );
+        ws.clear_selection();
+        assert!(selected(&ws).is_empty());
+    }
+
     #[test]
     fn the_scan_finishes_goes_stale_and_revalidates() {
         use crate::application::services::workspace::CategoryState;

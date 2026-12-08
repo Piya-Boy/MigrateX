@@ -42,7 +42,43 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Source lines without line comments, so doc comments may name crates freely.
+/// `line` with the contents of its one-line string literals blanked: UI text may say
+/// "unsafe" or name a crate without being code.
+fn without_strings(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            match c {
+                '\\' => i += 1,
+                '"' => {
+                    in_string = false;
+                    out.push(c);
+                }
+                _ => {}
+            }
+        } else if c == '\'' && chars.get(i + 1) == Some(&'"') && chars.get(i + 2) == Some(&'\'') {
+            // The char literal '"' opens no string.
+            out.push_str("'\"'");
+            i += 2;
+        } else if c == '\'' && chars.get(i + 1) == Some(&'\\') && chars.get(i + 2) == Some(&'"') {
+            // '\"' neither.
+            out.push_str("'\\\"");
+            i += 2;
+        } else {
+            in_string = c == '"';
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Source lines without line comments or string contents, so doc comments and UI text
+/// may name crates freely.
 fn code_lines(path: &Path) -> Vec<(usize, String)> {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     text.lines()
@@ -50,7 +86,7 @@ fn code_lines(path: &Path) -> Vec<(usize, String)> {
         .map(|(i, line)| {
             (
                 i + 1,
-                line.split("//").next().unwrap_or_default().to_owned(),
+                without_strings(line.split("//").next().unwrap_or_default()),
             )
         })
         .collect()
@@ -138,4 +174,18 @@ fn detector_flags_ui_crate_use() {
     assert!(mentions_crate("use eframe::egui;", "egui"));
     assert!(mentions_crate("use eframe::egui;", "eframe"));
     assert!(!mentions_crate("let egui_like = 1;", "egui"));
+}
+
+#[test]
+fn string_contents_are_not_code() {
+    assert_eq!(
+        without_strings(r#"let s = "unsafe"; unsafe {"#),
+        r#"let s = ""; unsafe {"#
+    );
+    assert_eq!(without_strings(r#"x("a\"b") + y"#), r#"x("") + y"#);
+    assert_eq!(without_strings(r#"'"' => unsafe {"#), r#"'"' => unsafe {"#);
+    assert_eq!(
+        without_strings(r#"'\"' => unsafe {"#),
+        r#"'\"' => unsafe {"#
+    );
 }
