@@ -12,6 +12,7 @@
 //! installed, since no installer exists yet, and the items needing them finish with
 //! warnings at best.
 
+use crate::domain::entities::migration_report::{ReportAnnouncement, ReportRestore, RestoreResult};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -168,6 +169,43 @@ pub struct RestoreReport {
     pub not_installed: Vec<String>,
     /// Whether running programs were told about the written variables.
     pub announcement: Announcement,
+}
+
+impl RestoreReport {
+    /// The results as the job's report shows them: what happened to each item, never a
+    /// value (`SECURITY.md` §15).
+    pub fn for_report(&self) -> ReportRestore {
+        ReportRestore {
+            items: self
+                .items
+                .iter()
+                .map(|i| (i.item.clone(), i.result.step()))
+                .collect(),
+            not_installed: self.not_installed.clone(),
+            announcement: match &self.announcement {
+                Announcement::NotNeeded => ReportAnnouncement::NotNeeded,
+                Announcement::Sent => ReportAnnouncement::Sent,
+                Announcement::Failed(e) => ReportAnnouncement::Failed(e.0.clone()),
+            },
+        }
+    }
+}
+
+impl ItemResult {
+    /// This result without the values it carries.
+    fn step(&self) -> RestoreResult {
+        match self {
+            Self::SkippedByUser => RestoreResult::SkippedByUser,
+            Self::Written { .. } => RestoreResult::Written,
+            Self::AlreadyPresent => RestoreResult::AlreadyPresent,
+            Self::KeptDestination => RestoreResult::KeptDestination,
+            Self::DestinationDiffers => RestoreResult::DestinationDiffers,
+            Self::NotText => RestoreResult::NotText,
+            Self::ReadFailed(e) => RestoreResult::ReadFailed(e.0.clone()),
+            Self::WriteFailed(e) => RestoreResult::WriteFailed(e.0.clone()),
+            Self::Waiting(method) => RestoreResult::Waiting(*method),
+        }
+    }
 }
 
 /// Telling running programs about changed variables, once per restore or rollback.
@@ -1178,6 +1216,50 @@ pub(crate) mod tests {
             Announcement::Failed(StoreError("announce refused".to_owned()))
         );
         assert_eq!(store.get("EDITOR"), None, "the rollback still ran");
+    }
+
+    #[test]
+    fn the_report_gets_results_without_values() {
+        let mut store = FakeStore::with(&[("PATH", Text(r"C:\Windows".to_owned()))]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let shown = report.for_report();
+        assert_eq!(
+            shown.items,
+            [
+                (id("var:path"), RestoreResult::Written),
+                (id("var:editor"), RestoreResult::Written),
+                (id("var:lang"), RestoreResult::Written),
+                (
+                    id("app:notes"),
+                    RestoreResult::Waiting(MigrationMethod::Manual)
+                ),
+            ]
+        );
+        assert_eq!(shown.announcement, ReportAnnouncement::Sent);
+        assert!(
+            !format!("{shown:?}").contains("Windows"),
+            "no value is shown"
+        );
+
+        let mut store = FakeStore {
+            fail_read: true,
+            fail_announce: true,
+            ..FakeStore::default()
+        };
+        let mut job = running(plan());
+        let shown = restore(&mut job, &package(), &approval(), &payloads(), &mut store)
+            .expect("ran")
+            .for_report();
+        assert_eq!(
+            shown.items[0],
+            (
+                id("var:path"),
+                RestoreResult::ReadFailed("read refused".to_owned())
+            )
+        );
+        assert_eq!(shown.announcement, ReportAnnouncement::NotNeeded);
     }
 
     #[test]
