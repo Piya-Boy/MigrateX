@@ -163,3 +163,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 14 Reporting: CSV review fix | In Progress | Q-005 crate bullets limited to crates.io descriptions; SPEC.md 7 citation; BOM hand-off. PushNotification sent for Q-005.
 2026-12-08 | 14 Reporting: HTML report export | In Progress | merge of feature/report-html
 2026-12-08 | 14 Reporting: HTML review fix | In Progress | transfer method labels are the TransferCfg mockup's card titles.
+2026-12-08 | 12 Job management: destination revalidation on resume | In Progress | resume takes the destination as it is now; checkpoint row split, integrity moved to the persistence row.
