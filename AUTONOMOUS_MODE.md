@@ -140,3 +140,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 11 Transfer: destination storage validation | Blocked | merge of feature/transfer-space. SECURITY.md 17 review of the path-based GetDiskFreeSpaceExW block (advisor, after 48b263d): passed. Review fixes: the space_at doc states the real NUL rule; the Tracked test adapter no longer claims MeasureFreeSpace.
 2026-12-08 | 12 Jobs: queue and job control; persistence Blocked (Q-003 c) | Blocked | merge of feature/job-queue
 2026-12-08 | 12 Jobs: queue review fix | Blocked | run takes only a prepared job and resume only a paused one, so a paused job cannot bypass the limit; a retry checks the current devices and refuses other ones; worker slot hand-off.
+2026-12-08 | 13 Restore: engine core for user environment variables (ADR 0005); 15 Blocked on Q-004 (plugin runtime) | In Progress | merge of feature/restore-variables
+2026-12-08 | 13 Restore: review fix | In Progress | restore runs once per job (a second call wrote, then lost the rollback value); payloads must be listed in the package and name the approved variable; 15 split: permission model Pending, runtime host Blocked (Q-004).

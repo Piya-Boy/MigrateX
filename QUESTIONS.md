@@ -32,6 +32,18 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Question: (a) Which pairing and authentication design: TLS with pinned self-signed certificates (`rustls` + `rcgen`), or another? (b) Which discovery mechanism: mDNS (`mdns-sd`) or a custom UDP broadcast? (c) Device persistence: a JSON file (`serde_json`), or SQLite (`rusqlite`), or decide later together with jobs and checkpoints?
 - Recommendation: (a) `rustls` + `rcgen` with the fingerprint shown as a QR code and a short code, both using the `ring` provider (rustls with default features off plus `ring`, `std`, `tls12`), so one crypto provider is linked; it meets certificate-based authentication and `SECURITY.md` §6 in one design. Pairing must refuse the local device's own identity. (b) `mdns-sd`; it is a standard protocol, and manual connection by IP covers networks that block multicast. (c) A JSON file for now, written atomically. Settings and devices are small, and the choice can be revisited with job checkpoints (item 12).
 - Answer:
+### Q-004 — Plugin runtime and protocol
+
+- Raised: 2026-12-08
+- Trigger: §4.1 (a plugin runtime or protocol, and a crate not on the allowlist; `CLAUDE.md`: "No new language, UI framework, plugin runtime/protocol, or major dependency without approval")
+- Blocks: roadmap item 15's runtime host and protocol (slice `Blocked`). The permission model does not depend on it and continues.
+- Context: `ARCHITECTURE.md` §13 and `SECURITY.md` §9.3 list three runtime types: native Rust, WebAssembly, and external processes using JSON-RPC over stdio. They require isolated storage, declared permissions checked before activation, and resource limits "where the runtime allows". Candidates (crates.io, checked 2026-12-08; none vetted or added):
+  - WebAssembly: `wasmtime` 51.0.1 (github.com/bytecodealliance/wasmtime), a JIT compiler with fuel and memory limits; large, with many dependencies. Or `wasmi` 2.0.5 (github.com/wasmi-labs/wasmi), an interpreter with fuel metering; smaller and slower.
+  - External processes: `std::process` with JSON-RPC over stdio needs no new crate beyond `serde_json`, which is pre-approved but waits for its age gate (1.0.157 on or after 2026-12-10). This is the same date item 9 waits for.
+  - Native Rust plugins: loading a dynamic library needs `unsafe` and a crate such as `libloading`, and cannot be sandboxed. Compiled-in plugins need no runtime, but third parties cannot ship them.
+- Question: Which runtime types does Phase 1 support? (a) External processes only (JSON-RPC over stdio, OS-level limits), (b) also WebAssembly, and with which crate, or (c) also native dynamic libraries?
+- Recommendation: (a) for Phase 1. It needs no new crate beyond the pre-approved `serde_json`, and the process boundary isolates a plugin from MigrateX's memory. Native Rust plugins would be compiled-in only. Add WebAssembly later with `wasmi`, if sandboxed in-process plugins are needed. Leave native dynamic libraries out, since they cannot be isolated.
+- Answer:
 
 ## Resolved
 

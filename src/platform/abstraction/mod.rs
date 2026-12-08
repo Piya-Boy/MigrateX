@@ -1,13 +1,15 @@
 //! OS-independent platform traits (`ARCHITECTURE.md` §4).
 //!
 //! Adapters only read: scanning and diagnostics never modify the source device
-//! (`SPEC.md` §6). The trait therefore has no method that changes the system.
+//! (`SPEC.md` §6). [`PlatformAdapter`] therefore has no method that changes the system.
+//! Restore writes go through separate traits, such as [`VariableStore`], used only on
+//! the destination (ADR 0005).
 
 use std::fmt;
 use std::path::Path;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
-use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
+use crate::domain::entities::inventory::{ApplicationInfo, ComponentValue, EnvironmentComponent};
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
 
 /// Something an adapter may or may not be able to do on its OS.
@@ -85,6 +87,30 @@ pub trait PlatformAdapter: Send + Sync {
             PlatformCapability::MeasureFreeSpace,
         ))
     }
+}
+
+/// A read or write of a destination variable that failed. The message is shown to the
+/// user and logged, so it never contains the value (`SECURITY.md` §15).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreError(pub String);
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// The destination's persisted user environment variables, read and written by the
+/// restore engine (`ARCHITECTURE.md` §5, ADR 0005). Names are matched as the platform
+/// matches them; on Windows, without regard to case.
+pub trait VariableStore {
+    /// The stored value, or `None` when the variable is not set.
+    fn read_variable(&self, name: &str) -> Result<Option<ComponentValue>, StoreError>;
+
+    /// Store `value` as given: an expandable value stays expandable.
+    fn write_variable(&mut self, name: &str, value: &ComponentValue) -> Result<(), StoreError>;
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.

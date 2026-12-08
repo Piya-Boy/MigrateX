@@ -1,0 +1,914 @@
+//! Restore of a running job's items on the destination (`ARCHITECTURE.md` §5, steps 7
+//! and 8; `SPEC.md` §4, Restore Engine).
+//!
+//! This slice restores user environment variables. Nothing is written unless the
+//! package was validated for the job's destination, the user approved restoring this
+//! package there, and the job is running (`CLAUDE.md`: validate compatibility before
+//! restore; restore requires explicit approval). A destination value is never replaced
+//! silently: only the user's Overwrite resolution replaces it, and PATH is merged.
+//!
+//! Items whose method has no executor yet get no outcome here, so the job cannot
+//! finish until one records it. Approved dependency installs are reported as not
+//! installed, since no installer exists yet, and the items needing them finish with
+//! warnings at best.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::domain::entities::conflict::ConflictResolution;
+use crate::domain::entities::device::DeviceId;
+use crate::domain::entities::inventory::ComponentValue;
+use crate::domain::entities::migration_item::{ItemId, MethodChoice, MigrationMethod};
+use crate::domain::entities::migration_job::MigrationJob;
+use crate::domain::entities::migration_plan::MigrationPlan;
+use crate::domain::entities::package::{Package, RestoreBlocker};
+use crate::domain::errors::JobError;
+use crate::domain::value_objects::completion_state::CompletionState;
+use crate::domain::value_objects::job_state::JobState;
+use crate::migration::dependencies::{RestoreStep, restore_order};
+use crate::platform::abstraction::{StoreError, VariableStore};
+
+/// The user's explicit approval to restore one package to one destination, given by
+/// the Restore action after they reviewed it. It approves nothing else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreApproval {
+    package: String,
+    destination: DeviceId,
+}
+
+impl RestoreApproval {
+    pub fn new(package: impl Into<String>, destination: DeviceId) -> Self {
+        Self {
+            package: package.into(),
+            destination,
+        }
+    }
+}
+
+/// A variable's value as the package holds it, for the migration item `item`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariablePayload {
+    pub item: ItemId,
+    pub name: String,
+    pub value: ComponentValue,
+}
+
+/// Why a restore did not start. Nothing was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    JobNotRunning(JobState),
+    Package(RestoreBlocker),
+    /// The approval names another package or destination.
+    NotApproved,
+    /// Two payloads for one item.
+    DuplicatePayload(ItemId),
+    /// A payload for an item the package does not list.
+    NotInPackage(ItemId),
+    /// A payload names another variable than the item the user approved.
+    NameMismatch(ItemId),
+    /// Items of this job already have outcomes. Restore runs once per job; a retry is
+    /// a separate job (item 12).
+    AlreadyRestored,
+    Job(JobError),
+}
+
+impl fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::JobNotRunning(state) => write!(f, "the job is {state:?}, not running"),
+            Self::Package(blocker) => write!(f, "the package cannot be restored: {blocker:?}"),
+            Self::NotApproved => {
+                f.write_str("the user has not approved restoring this package to this destination")
+            }
+            Self::DuplicatePayload(item) => {
+                write!(f, "the package holds item {} twice", item.as_str())
+            }
+            Self::NotInPackage(item) => {
+                write!(f, "item {} is not listed in the package", item.as_str())
+            }
+            Self::NameMismatch(item) => write!(
+                f,
+                "the package's data for item {} names another variable",
+                item.as_str()
+            ),
+            Self::AlreadyRestored => f.write_str("this job's items already have outcomes"),
+            Self::Job(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
+/// What happened to one item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemResult {
+    /// The user skipped the item in the plan.
+    SkippedByUser,
+    /// Written. `previous` is the destination's value before, `None` if it was not set,
+    /// kept for rollback (`SPEC.md` §11, `SECURITY.md` §14).
+    Written {
+        previous: Option<ComponentValue>,
+    },
+    /// The destination already holds the value, or every PATH entry.
+    AlreadyPresent,
+    /// The destination holds another value and the user chose to keep it.
+    KeptDestination,
+    /// The destination holds another value and no resolution allows replacing it.
+    DestinationDiffers,
+    /// PATH is merged entry by entry, which needs text on both sides.
+    NotText,
+    ReadFailed(StoreError),
+    WriteFailed(StoreError),
+    /// No executor for this item's method yet. No outcome is recorded.
+    Waiting(MigrationMethod),
+}
+
+impl ItemResult {
+    /// The outcome recorded in the job; `None` for an item still waiting. `risky` is
+    /// true when a dependency the item needs is not installed.
+    fn outcome(&self, risky: bool) -> Option<CompletionState> {
+        match self {
+            Self::SkippedByUser | Self::KeptDestination => Some(CompletionState::Skipped),
+            Self::Written { .. } | Self::AlreadyPresent if risky => {
+                Some(CompletionState::CompletedWithWarnings)
+            }
+            Self::Written { .. } | Self::AlreadyPresent => Some(CompletionState::Completed),
+            Self::DestinationDiffers
+            | Self::NotText
+            | Self::ReadFailed(_)
+            | Self::WriteFailed(_) => Some(CompletionState::Failed),
+            Self::Waiting(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemReport {
+    pub item: ItemId,
+    pub result: ItemResult,
+    pub outcome: Option<CompletionState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreReport {
+    /// Skipped items first, then restored items in restore order.
+    pub items: Vec<ItemReport>,
+    /// Dependencies the user approved for install. None is installed: no installer
+    /// exists yet.
+    pub not_installed: Vec<String>,
+}
+
+/// Restore `job`'s items from `package` into `store`, recording each outcome in the
+/// job. The job is not finished here. `variables` are the package's decoded payloads;
+/// each must be for an item the package lists and, for an item in the plan, name the
+/// variable the user approved. Every check runs before anything is read or written.
+pub fn restore(
+    job: &mut MigrationJob,
+    package: &Package,
+    approval: &RestoreApproval,
+    variables: &[VariablePayload],
+    store: &mut dyn VariableStore,
+) -> Result<RestoreReport, RestoreError> {
+    if job.state() != JobState::Running {
+        return Err(RestoreError::JobNotRunning(job.state()));
+    }
+    let plan = job.plan().clone();
+    if let Some(blocker) = package.restore_blocker(&plan.destination.id) {
+        return Err(RestoreError::Package(blocker));
+    }
+    if approval.package != package.id || approval.destination != plan.destination.id {
+        return Err(RestoreError::NotApproved);
+    }
+    if plan.items.iter().any(|i| job.outcome(i.id()).is_some()) {
+        return Err(RestoreError::AlreadyRestored);
+    }
+    let mut seen = HashSet::new();
+    for payload in variables {
+        if !seen.insert(&payload.item) {
+            return Err(RestoreError::DuplicatePayload(payload.item.clone()));
+        }
+        if !package.manifest.items.contains(&payload.item) {
+            return Err(RestoreError::NotInPackage(payload.item.clone()));
+        }
+        if plan
+            .items
+            .iter()
+            .any(|i| *i.id() == payload.item && i.name() != payload.name)
+        {
+            return Err(RestoreError::NameMismatch(payload.item.clone()));
+        }
+    }
+
+    let steps = restore_order(&plan);
+    let not_installed: Vec<String> = steps
+        .iter()
+        .filter_map(|step| match step {
+            RestoreStep::InstallDependency(id) => Some(id.clone()),
+            RestoreStep::RestoreItem { .. } => None,
+        })
+        .collect();
+    let mut items = Vec::new();
+    let mut report = |job: &mut MigrationJob, item: ItemId, result: ItemResult, risky| {
+        let outcome = result.outcome(risky);
+        if let Some(outcome) = outcome {
+            job.record(&item, outcome).map_err(RestoreError::Job)?;
+        }
+        items.push(ItemReport {
+            item,
+            result,
+            outcome,
+        });
+        Ok(())
+    };
+
+    for item in plan
+        .items
+        .iter()
+        .filter(|i| i.choice() == Some(MethodChoice::Skip))
+    {
+        report(job, item.id().clone(), ItemResult::SkippedByUser, false)?;
+    }
+    for step in steps {
+        let RestoreStep::RestoreItem { id, at_risk } = step else {
+            continue;
+        };
+        let Some(MethodChoice::Migrate(method)) = plan
+            .items
+            .iter()
+            .find(|i| *i.id() == id)
+            .and_then(|i| i.choice())
+        else {
+            continue;
+        };
+        let payload = variables.iter().find(|p| p.item == id);
+        let result = match (method, payload) {
+            (MigrationMethod::ConfigurationExportImport, Some(payload)) => {
+                restore_variable(&plan, payload, store)
+            }
+            _ => ItemResult::Waiting(method),
+        };
+        let risky = !at_risk.is_empty()
+            || plan.dependencies.iter().any(|d| {
+                d.required_by().contains(&id) && not_installed.iter().any(|n| n == d.id())
+            });
+        report(job, id, result, risky)?;
+    }
+    Ok(RestoreReport {
+        items,
+        not_installed,
+    })
+}
+
+fn restore_variable(
+    plan: &MigrationPlan,
+    payload: &VariablePayload,
+    store: &mut dyn VariableStore,
+) -> ItemResult {
+    let current = match store.read_variable(&payload.name) {
+        Ok(current) => current,
+        Err(e) => return ItemResult::ReadFailed(e),
+    };
+    let next = match &current {
+        None => payload.value.clone(),
+        Some(current) if *current == payload.value => return ItemResult::AlreadyPresent,
+        // PATH is merged, never replaced (Items step: "its entries are merged").
+        Some(current) if payload.name.eq_ignore_ascii_case("path") => {
+            match merge_path(current, &payload.value) {
+                None => return ItemResult::NotText,
+                Some(merged) if merged == *current => return ItemResult::AlreadyPresent,
+                Some(merged) => merged,
+            }
+        }
+        Some(_) => {
+            let resolution = plan
+                .conflicts
+                .iter()
+                .find(|c| *c.item() == payload.item)
+                .and_then(|c| c.resolution());
+            match resolution {
+                Some(ConflictResolution::Overwrite) => payload.value.clone(),
+                Some(ConflictResolution::KeepDestination) => return ItemResult::KeptDestination,
+                _ => return ItemResult::DestinationDiffers,
+            }
+        }
+    };
+    match store.write_variable(&payload.name, &next) {
+        Ok(()) => ItemResult::Written { previous: current },
+        Err(e) => ItemResult::WriteFailed(e),
+    }
+}
+
+/// The destination's PATH with each incoming entry it lacks appended, in incoming
+/// order. Entries compare without regard to case; the destination's entries and their
+/// order are kept. The result stays expandable if the destination's was, and becomes
+/// expandable only when an appended entry from an expandable value uses a `%` reference.
+/// `None` when either value is not text.
+fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<ComponentValue> {
+    let (text, new) = (current.text()?, incoming.text()?);
+    let mut seen: HashSet<String> = text.split(';').map(str::to_lowercase).collect();
+    let mut merged = text.to_owned();
+    let mut expandable = matches!(current, ComponentValue::Expandable(_));
+    for entry in new.split(';').filter(|e| !e.is_empty()) {
+        if !seen.insert(entry.to_lowercase()) {
+            continue;
+        }
+        if !merged.is_empty() && !merged.ends_with(';') {
+            merged.push(';');
+        }
+        merged.push_str(entry);
+        expandable |= matches!(incoming, ComponentValue::Expandable(_)) && entry.contains('%');
+    }
+    Some(if expandable {
+        ComponentValue::Expandable(merged)
+    } else {
+        ComponentValue::Text(merged)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::entities::conflict::{Conflict, ConflictKind};
+    use crate::domain::entities::dependency::{Dependency, DependencyDecision, DependencyStatus};
+    use crate::domain::entities::device::{ConnectionStatus, Device, DeviceRole, TrustState};
+    use crate::domain::entities::inventory::{
+        ApplicationInfo, ComponentKind, EnvironmentComponent, Freshness,
+    };
+    use crate::domain::entities::migration_item::{MigrationItem, SupportLevel};
+    use crate::domain::entities::migration_job::JobId;
+    use crate::domain::entities::package_manifest::{PackageManifest, SUPPORTED_FORMAT_VERSION};
+    use crate::domain::entities::scan_snapshot::{AreaScan, Findings, ScanResults, ScanSnapshot};
+    use crate::domain::value_objects::check_results::ValidationVerdict;
+    use ComponentValue::{Expandable, Text};
+
+    /// An in-memory destination. Names match without regard to case, as on Windows.
+    #[derive(Default)]
+    struct FakeStore {
+        values: Vec<(String, ComponentValue)>,
+        fail_read: bool,
+        fail_write: bool,
+    }
+
+    impl FakeStore {
+        fn with(values: &[(&str, ComponentValue)]) -> Self {
+            Self {
+                values: values
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), v.clone()))
+                    .collect(),
+                ..Self::default()
+            }
+        }
+
+        fn get(&self, name: &str) -> Option<&ComponentValue> {
+            self.values
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+        }
+    }
+
+    impl VariableStore for FakeStore {
+        fn read_variable(&self, name: &str) -> Result<Option<ComponentValue>, StoreError> {
+            if self.fail_read {
+                return Err(StoreError("read refused".to_owned()));
+            }
+            Ok(self.get(name).cloned())
+        }
+
+        fn write_variable(&mut self, name: &str, value: &ComponentValue) -> Result<(), StoreError> {
+            if self.fail_write {
+                return Err(StoreError("write refused".to_owned()));
+            }
+            self.values.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            self.values.push((name.to_owned(), value.clone()));
+            Ok(())
+        }
+    }
+
+    const VARIABLES: [&str; 3] = ["PATH", "EDITOR", "LANG"];
+
+    fn snapshot() -> ScanSnapshot {
+        let variable = |name: &str| EnvironmentComponent {
+            kind: ComponentKind::EnvironmentVariable,
+            key: name.to_lowercase(),
+            name: name.to_owned(),
+            version: None,
+            value: None,
+            sensitive: false,
+            freshness: Freshness::Current,
+        };
+        let app = ApplicationInfo {
+            key: "notes".to_owned(),
+            name: "Notes".to_owned(),
+            version: None,
+            publisher: None,
+            install_location: None,
+            size_bytes: None,
+            freshness: Freshness::Current,
+        };
+        ScanSnapshot::first(
+            DeviceId::new("old-pc").expect("id"),
+            ScanResults {
+                applications: AreaScan::Scanned(Findings::complete(vec![app])),
+                environment: AreaScan::Scanned(Findings::complete(
+                    VARIABLES.iter().map(|n| variable(n)).collect(),
+                )),
+                capabilities: AreaScan::Unsupported,
+                fingerprints: Vec::new(),
+            },
+        )
+    }
+
+    fn id(s: &str) -> ItemId {
+        ItemId::new(s).expect("id")
+    }
+
+    fn device(name: &str, role: DeviceRole) -> Device {
+        Device {
+            id: DeviceId::new(name).expect("id"),
+            name: name.to_owned(),
+            role,
+            status: ConnectionStatus::Online,
+            trust: TrustState::Trusted,
+        }
+    }
+
+    fn item(s: &str, method: MigrationMethod, choice: MethodChoice) -> MigrationItem {
+        named(s, s, method, choice)
+    }
+
+    fn named(s: &str, name: &str, method: MigrationMethod, choice: MethodChoice) -> MigrationItem {
+        let mut item =
+            MigrationItem::new(s, name, SupportLevel::Full, vec![method], None, "").expect("item");
+        item.choose(choice).expect("offered");
+        item
+    }
+
+    fn export() -> MethodChoice {
+        MethodChoice::Migrate(MigrationMethod::ConfigurationExportImport)
+    }
+
+    /// Every variable migrated, the app restored by a guided manual step.
+    fn plan() -> MigrationPlan {
+        let mut items: Vec<MigrationItem> = VARIABLES
+            .iter()
+            .map(|n| {
+                named(
+                    &format!("var:{}", n.to_lowercase()),
+                    n,
+                    MigrationMethod::ConfigurationExportImport,
+                    export(),
+                )
+            })
+            .collect();
+        items.push(item(
+            "app:notes",
+            MigrationMethod::Manual,
+            MethodChoice::Migrate(MigrationMethod::Manual),
+        ));
+        MigrationPlan {
+            source: device("old-pc", DeviceRole::Source),
+            destination: device("new-pc", DeviceRole::Destination),
+            items,
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+            include_secrets: false,
+        }
+    }
+
+    fn running(plan: MigrationPlan) -> MigrationJob {
+        let mut job = MigrationJob::new(JobId::new("j1").expect("id"), plan, &snapshot())
+            .expect("ready plan");
+        job.advance(JobState::Preparing).expect("allowed");
+        job.advance(JobState::Running).expect("allowed");
+        job
+    }
+
+    fn package() -> Package {
+        let manifest = PackageManifest {
+            format_version: SUPPORTED_FORMAT_VERSION,
+            items: ["var:path", "var:editor", "var:lang", "app:notes"]
+                .map(id)
+                .to_vec(),
+            entries: vec![],
+        };
+        let mut package = Package::new("p1", "fixture", manifest);
+        package
+            .record_validation(
+                DeviceId::new("new-pc").expect("id"),
+                ValidationVerdict::Passed,
+            )
+            .expect("run");
+        package
+    }
+
+    fn approval() -> RestoreApproval {
+        RestoreApproval::new("p1", DeviceId::new("new-pc").expect("id"))
+    }
+
+    fn payload(name: &str, value: ComponentValue) -> VariablePayload {
+        VariablePayload {
+            item: id(&format!("var:{}", name.to_lowercase())),
+            name: name.to_owned(),
+            value,
+        }
+    }
+
+    fn payloads() -> Vec<VariablePayload> {
+        vec![
+            payload("PATH", Expandable(r"C:\tools;%USERPROFILE%\bin".to_owned())),
+            payload("EDITOR", Text("code".to_owned())),
+            payload("LANG", Text("th_TH".to_owned())),
+        ]
+    }
+
+    fn result(report: &RestoreReport, s: &str) -> (ItemResult, Option<CompletionState>) {
+        let r = report
+            .items
+            .iter()
+            .find(|r| r.item == id(s))
+            .expect("reported");
+        (r.result.clone(), r.outcome)
+    }
+
+    #[test]
+    fn nothing_is_written_without_validation_approval_and_a_running_job() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let unvalidated = Package::new(
+            "p1",
+            "fixture",
+            PackageManifest {
+                format_version: SUPPORTED_FORMAT_VERSION,
+                items: vec![],
+                entries: vec![],
+            },
+        );
+        assert_eq!(
+            restore(&mut job, &unvalidated, &approval(), &payloads(), &mut store),
+            Err(RestoreError::Package(RestoreBlocker::NotValidated))
+        );
+        let other_package = RestoreApproval::new("p2", DeviceId::new("new-pc").expect("id"));
+        let other_destination = RestoreApproval::new("p1", DeviceId::new("other").expect("id"));
+        for approval in [other_package, other_destination] {
+            assert_eq!(
+                restore(&mut job, &package(), &approval, &payloads(), &mut store),
+                Err(RestoreError::NotApproved)
+            );
+        }
+        let mut twice = payloads();
+        twice.push(payload("LANG", Text("en_US".to_owned())));
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &twice, &mut store),
+            Err(RestoreError::DuplicatePayload(id("var:lang")))
+        );
+        let mut pending = MigrationJob::new(JobId::new("j2").expect("id"), plan(), &snapshot())
+            .expect("ready plan");
+        assert_eq!(
+            restore(
+                &mut pending,
+                &package(),
+                &approval(),
+                &payloads(),
+                &mut store
+            ),
+            Err(RestoreError::JobNotRunning(JobState::Pending))
+        );
+        assert!(store.values.is_empty());
+        assert_eq!(job.outcome(&id("var:editor")), None);
+    }
+
+    #[test]
+    fn payloads_must_match_the_package_and_the_approved_items() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let mut renamed = payloads();
+        renamed[1].name = "ComSpec".to_owned();
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &renamed, &mut store),
+            Err(RestoreError::NameMismatch(id("var:editor")))
+        );
+        let mut unlisted = payloads();
+        unlisted.push(payload("TEMP", Text("x".to_owned())));
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &unlisted, &mut store),
+            Err(RestoreError::NotInPackage(id("var:temp")))
+        );
+        assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn a_job_is_restored_once() {
+        let mut store = FakeStore {
+            fail_write: true,
+            ..FakeStore::default()
+        };
+        let mut job = running(plan());
+        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(job.outcome(&id("var:path")), Some(CompletionState::Failed));
+        store.fail_write = false;
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store),
+            Err(RestoreError::AlreadyRestored)
+        );
+        assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn new_variables_are_written_and_their_absence_is_kept_for_rollback() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "var:editor"),
+            (
+                ItemResult::Written { previous: None },
+                Some(CompletionState::Completed)
+            )
+        );
+        assert_eq!(store.get("EDITOR"), Some(&Text("code".to_owned())));
+        assert_eq!(
+            store.get("PATH"),
+            Some(&Expandable(r"C:\tools;%USERPROFILE%\bin".to_owned()))
+        );
+        assert_eq!(
+            job.outcome(&id("var:editor")),
+            Some(CompletionState::Completed)
+        );
+    }
+
+    #[test]
+    fn path_is_merged_never_replaced() {
+        let mut store = FakeStore::with(&[("PATH", Text(r"C:\Windows;c:\TOOLS;".to_owned()))]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let merged = Expandable(r"C:\Windows;c:\TOOLS;%USERPROFILE%\bin".to_owned());
+        assert_eq!(store.get("path"), Some(&merged));
+        assert_eq!(
+            result(&report, "var:path"),
+            (
+                ItemResult::Written {
+                    previous: Some(Text(r"C:\Windows;c:\TOOLS;".to_owned()))
+                },
+                Some(CompletionState::Completed)
+            )
+        );
+    }
+
+    #[test]
+    fn a_merged_path_stays_text_without_new_references() {
+        let current = Text(r"C:\Windows".to_owned());
+        assert_eq!(
+            merge_path(&current, &Expandable(r"C:\tools;C:\Windows".to_owned())),
+            Some(Text(r"C:\Windows;C:\tools".to_owned()))
+        );
+        assert_eq!(
+            merge_path(&current, &Text(r"%X%\bin".to_owned())),
+            Some(Text(r"C:\Windows;%X%\bin".to_owned()))
+        );
+        let expandable = Expandable(r"%SystemRoot%".to_owned());
+        assert_eq!(
+            merge_path(&expandable, &Text(r"C:\tools".to_owned())),
+            Some(Expandable(r"%SystemRoot%;C:\tools".to_owned()))
+        );
+        assert_eq!(
+            merge_path(&Text(String::new()), &Text(r"C:\a;;C:\b".to_owned())),
+            Some(Text(r"C:\a;C:\b".to_owned()))
+        );
+        assert_eq!(
+            merge_path(&current, &Text(r"C:\a;".to_owned())),
+            Some(Text(r"C:\Windows;C:\a".to_owned()))
+        );
+        let raw = ComponentValue::Raw {
+            native_type: 3,
+            bytes: vec![1],
+        };
+        assert_eq!(merge_path(&raw, &current), None);
+        assert_eq!(merge_path(&current, &raw), None);
+    }
+
+    #[test]
+    fn a_path_with_every_entry_present_is_not_written() {
+        let current = Expandable(r"%USERPROFILE%\BIN;C:\Tools".to_owned());
+        let mut store = FakeStore::with(&[("Path", current.clone())]);
+        store.fail_write = true;
+        let mut job = running(plan());
+        let only_path = [payloads().remove(0)];
+        let report =
+            restore(&mut job, &package(), &approval(), &only_path, &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "var:path"),
+            (ItemResult::AlreadyPresent, Some(CompletionState::Completed))
+        );
+        assert_eq!(store.get("PATH"), Some(&current));
+    }
+
+    #[test]
+    fn a_different_value_is_kept_unless_the_user_chose_overwrite() {
+        let store_with = || {
+            FakeStore::with(&[
+                ("EDITOR", Text("vim".to_owned())),
+                ("LANG", Text("th_TH".to_owned())),
+            ])
+        };
+        let mut store = store_with();
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "var:editor"),
+            (
+                ItemResult::DestinationDiffers,
+                Some(CompletionState::Failed)
+            )
+        );
+        assert_eq!(
+            result(&report, "var:lang"),
+            (ItemResult::AlreadyPresent, Some(CompletionState::Completed))
+        );
+        assert_eq!(store.get("EDITOR"), Some(&Text("vim".to_owned())));
+
+        for (resolution, expected, value) in [
+            (
+                ConflictResolution::Overwrite,
+                (
+                    ItemResult::Written {
+                        previous: Some(Text("vim".to_owned())),
+                    },
+                    Some(CompletionState::Completed),
+                ),
+                "code",
+            ),
+            (
+                ConflictResolution::KeepDestination,
+                (ItemResult::KeptDestination, Some(CompletionState::Skipped)),
+                "vim",
+            ),
+            (
+                ConflictResolution::Merge,
+                (
+                    ItemResult::DestinationDiffers,
+                    Some(CompletionState::Failed),
+                ),
+                "vim",
+            ),
+        ] {
+            let mut plan = plan();
+            let mut conflict = Conflict::new(
+                "c1",
+                id("var:editor"),
+                ConflictKind::ExistingConfiguration,
+                vec![
+                    ConflictResolution::Overwrite,
+                    ConflictResolution::KeepDestination,
+                    ConflictResolution::Merge,
+                ],
+            )
+            .expect("conflict");
+            conflict.resolve(resolution).expect("offered");
+            plan.conflicts.push(conflict);
+            let mut store = store_with();
+            let mut job = running(plan);
+            let report =
+                restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+            assert_eq!(result(&report, "var:editor"), expected, "{resolution:?}");
+            assert_eq!(store.get("EDITOR"), Some(&Text(value.to_owned())));
+        }
+    }
+
+    #[test]
+    fn read_and_write_failures_fail_the_item_only() {
+        for fail_read in [true, false] {
+            let mut store = FakeStore {
+                fail_read,
+                fail_write: !fail_read,
+                ..FakeStore::default()
+            };
+            let mut job = running(plan());
+            let report =
+                restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+            let expected = if fail_read {
+                ItemResult::ReadFailed(StoreError("read refused".to_owned()))
+            } else {
+                ItemResult::WriteFailed(StoreError("write refused".to_owned()))
+            };
+            assert_eq!(
+                result(&report, "var:editor"),
+                (expected, Some(CompletionState::Failed))
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_that_is_not_text_is_not_merged() {
+        let raw = ComponentValue::Raw {
+            native_type: 3,
+            bytes: vec![1, 2],
+        };
+        let mut store = FakeStore::with(&[("PATH", raw.clone())]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "var:path"),
+            (ItemResult::NotText, Some(CompletionState::Failed))
+        );
+        assert_eq!(store.get("PATH"), Some(&raw));
+    }
+
+    #[test]
+    fn items_without_an_executor_wait_and_the_job_cannot_finish() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "app:notes"),
+            (ItemResult::Waiting(MigrationMethod::Manual), None)
+        );
+        assert_eq!(job.outcome(&id("app:notes")), None);
+        assert_eq!(job.finish(), Err(JobError::OutcomesMissing(1)));
+        job.record(&id("app:notes"), CompletionState::Failed)
+            .expect("recorded");
+        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+    }
+
+    #[test]
+    fn a_payload_applies_only_to_an_item_restored_by_export() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let mut stray = payload("app:notes", Text("x".to_owned()));
+        stray.item = id("app:notes");
+        let report = restore(&mut job, &package(), &approval(), &[stray], &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "app:notes"),
+            (ItemResult::Waiting(MigrationMethod::Manual), None)
+        );
+        assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn skipped_items_are_recorded_and_the_job_finishes() {
+        let mut plan = plan();
+        plan.items.retain(|i| i.id().as_str().starts_with("var:"));
+        plan.items.push(item(
+            "app:notes",
+            MigrationMethod::Manual,
+            MethodChoice::Skip,
+        ));
+        let mut store = FakeStore::default();
+        let mut job = running(plan);
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            result(&report, "app:notes"),
+            (ItemResult::SkippedByUser, Some(CompletionState::Skipped))
+        );
+        assert_eq!(job.finish(), Ok(JobState::Completed));
+    }
+
+    #[test]
+    fn items_needing_a_dependency_not_installed_finish_with_warnings() {
+        let mut plan = plan();
+        let mut approved = Dependency::new(
+            "dep:shell",
+            "Shell",
+            vec![id("var:editor")],
+            DependencyStatus::Missing,
+            "",
+        )
+        .expect("dependency");
+        approved
+            .decide(DependencyDecision::Install)
+            .expect("missing");
+        let mut declined = Dependency::new(
+            "dep:locale",
+            "Locale",
+            vec![id("var:lang")],
+            DependencyStatus::Missing,
+            "",
+        )
+        .expect("dependency");
+        declined.decide(DependencyDecision::Skip).expect("missing");
+        plan.dependencies = vec![approved, declined];
+        let mut store = FakeStore::default();
+        let mut job = running(plan);
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(report.not_installed, ["dep:shell"]);
+        for s in ["var:editor", "var:lang"] {
+            assert_eq!(
+                result(&report, s).1,
+                Some(CompletionState::CompletedWithWarnings),
+                "{s}"
+            );
+        }
+        assert_eq!(
+            result(&report, "var:path").1,
+            Some(CompletionState::Completed)
+        );
+    }
+}
