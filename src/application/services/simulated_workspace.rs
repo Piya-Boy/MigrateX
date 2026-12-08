@@ -863,6 +863,7 @@ impl SimulatedWorkspace {
                 status: RunStatus::Idle,
                 completed: 0,
                 checks: vec![],
+                destination: None,
             },
             scan: Scan {
                 status: RunStatus::Idle,
@@ -1216,6 +1217,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn toggle_item(&mut self, id: &str) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         if let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) {
             item.selected = !item.selected && !item.locked();
             if !item.selected {
@@ -1225,6 +1228,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn set_selected(&mut self, ids: &[String], on: bool) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             if ids.contains(&item.id) {
                 item.selected = on && !item.locked();
@@ -1236,6 +1241,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn select_recommended(&mut self) -> Notice {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             if !item.locked() && !NOT_RECOMMENDED.contains(&item.category.as_str()) {
                 item.selected = true;
@@ -1248,6 +1255,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn clear_selection(&mut self) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             item.selected = false;
             item.method = None;
@@ -1255,24 +1264,32 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn set_dependency(&mut self, id: &str, decision: Decision) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         if let Some(dep) = self.dependencies_mut().find(|d| d.id == id) {
             dep.decision = Some(decision);
         }
     }
 
     fn approve_dependencies(&mut self, ids: &[String]) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for dep in self.dependencies_mut().filter(|d| ids.contains(&d.id)) {
             dep.decision = Some(Decision::Install);
         }
     }
 
     fn reset_dependencies(&mut self) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for dep in &mut self.state.dependencies {
             dep.decision = None;
         }
     }
 
     fn set_method(&mut self, id: &str, method: Option<Method>) {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) else {
             return;
         };
@@ -1283,6 +1300,8 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn apply_recommended_methods(&mut self) -> Notice {
+        // What the validation checked has changed: it must run again.
+        self.reset_validation();
         for item in &mut self.state.items {
             if item.selected && item.method.is_none() {
                 item.method = item.recommended;
@@ -1300,6 +1319,7 @@ impl Workspace for SimulatedWorkspace {
             status: RunStatus::Running,
             completed: 0,
             checks: validation_checks(&self.state, device),
+            destination: destination.map(str::to_owned),
         };
     }
 
@@ -1642,6 +1662,45 @@ mod tests {
         ws.reset_validation();
         assert_eq!(ws.state().validation.status, RunStatus::Idle);
         assert_eq!(ws.state().validation.completed, 0);
+    }
+
+    /// What the validation checked changing forgets the run: every selection, method
+    /// and dependency change.
+    #[test]
+    fn validation_resets_when_its_inputs_change() {
+        type Change = (&'static str, fn(&mut SimulatedWorkspace));
+        let changes: [Change; 9] = [
+            ("toggle_item", |ws| ws.toggle_item("git")),
+            ("set_selected", |ws| {
+                ws.set_selected(&["git".to_owned()], true)
+            }),
+            ("select_recommended", |ws| {
+                ws.select_recommended();
+            }),
+            ("clear_selection", |ws| ws.clear_selection()),
+            ("set_method", |ws| ws.set_method("docker", None)),
+            ("apply_recommended_methods", |ws| {
+                ws.apply_recommended_methods();
+            }),
+            ("set_dependency", |ws| {
+                ws.set_dependency("wsl2", Decision::Skip)
+            }),
+            ("approve_dependencies", |ws| {
+                ws.approve_dependencies(&["wsl2".to_owned()]);
+            }),
+            ("reset_dependencies", |ws| ws.reset_dependencies()),
+        ];
+        for (name, change) in changes {
+            let mut ws = SimulatedWorkspace::new(1);
+            ws.set_selected(&["docker".to_owned()], true);
+            ws.apply_recommended_methods();
+            ws.start_validation(Some("d3"));
+            ws.advance(8);
+            assert_eq!(ws.state().validation.status, RunStatus::Done, "{name}");
+            change(&mut ws);
+            assert_eq!(ws.state().validation.status, RunStatus::Idle, "{name}");
+            assert_eq!(ws.state().validation.completed, 0, "{name}");
+        }
     }
 
     /// `sims.diag`: one check a second; without elevation the run pauses on the HKLM

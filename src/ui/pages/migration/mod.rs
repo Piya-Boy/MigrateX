@@ -418,7 +418,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         // `stepGate` has no Backup case: its settings all have defaults.
         "backup" => None,
         "transfer" => page.transfer.blocker(),
-        "validate" => validate::blocker(ws),
+        "validate" => validate::blocker(page, ws),
         _ => Some(NOT_BUILT),
     }
 }
@@ -1842,19 +1842,52 @@ mod tests {
             continue_on(&mut page, ws.state()),
             Some(Intent::Go(route("preview")))
         );
-        // The source's 194 GB cannot hold the package: the free space check fails and
-        // holds the step.
+        // A run for another destination does not count: the destination changed since.
+        page.choice.destination = Some("d4".into());
+        assert_eq!(
+            blocked("validate", &page, ws.state()).as_deref(),
+            Some(validate::GATE_IDLE)
+        );
+        assert_eq!(continue_on(&mut page, ws.state()), None);
+        run_on(&ctx, route("validate"), &mut page, PAGE, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("validate"), &mut page, PAGE, vec![], ws.state());
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        text(&s, "Not validated yet");
+        text(&s, "Validate package");
+        page.choice.destination = Some("d3".into());
+        assert_eq!(blocked("validate", &page, ws.state()), None);
+        // Changing a method forgets the run.
+        ws.set_method("python", Some(Method::Copy));
+        assert_eq!(
+            blocked("validate", &page, ws.state()).as_deref(),
+            Some(validate::GATE_IDLE)
+        );
+        // Validated for the source's 194 GB: the free space check fails. As in the
+        // mockup, the step goes on (Q-011); the result says to fix it first.
         let mut small = validate_ws(false);
         small.start_validation(Some("d1"));
         small.advance(8);
-        assert_eq!(
-            blocked("validate", &page, small.state()).as_deref(),
-            Some(validate::GATE_FAILED)
+        page.choice.destination = Some("d1".into());
+        assert_eq!(blocked("validate", &page, small.state()), None);
+        run_on(
+            &ctx,
+            route("validate"),
+            &mut page,
+            PAGE,
+            vec![],
+            small.state(),
         );
-        assert_eq!(continue_on(&mut page, small.state()), None);
-        let s = validate_shapes(small.state(), PAGE);
+        let (out, _) = run_on(
+            &ctx,
+            route("validate"),
+            &mut page,
+            PAGE,
+            vec![],
+            small.state(),
+        );
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
         text(&s, "Failed");
-        text(&s, validate::GATE_FAILED);
+        text(&s, validate::FAILED);
         text(
             &s,
             "Only 194.0 GB free; about 246.1 GB needed. Free space or remove items.",

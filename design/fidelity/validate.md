@@ -18,18 +18,21 @@ Compared 2026-12-09.
 
 ### Findings
 
-- **The workspace runs it.** `PackageValidation` (`sims.val`) runs one check a second, as diagnostics do. The checks are taken when the run starts from what it validates: the selected items, the needed dependencies skipped, and the chosen destination's free space against 1.35 times the items to migrate (Skip excluded). The package's own checks (manifest, hashes, encryption, plugins) pass in the simulation. New Migration forgets the run.
+- **The workspace runs it.** `PackageValidation` (`sims.val`) runs one check a second, as diagnostics do. The checks are taken when the run starts from what it validates: the selected items, the needed dependencies skipped, and the chosen destination's free space against 1.35 times the items to migrate (Skip excluded). The package's own checks (manifest, hashes, encryption, plugins) pass in the simulation. New Migration forgets the run (it clears the selection).
 - **Free space** reads "914.0 GB free on WORKSTATION-NEW. Needs about 246.1 GB including backups." in both, from the same selection.
 
 ### Deviations
 
-- A failed check holds the step: "Validation failed. Fix the failed check before continuing." The mockup's `stepGate` lets a failed validation continue, but its own result callout says to fix the failed check first, and `SPEC.md` asks for compatibility to be validated before restore.
+- **A run goes stale when what it checked changes.** Any change to the selection, a method or a dependency decision resets it, and a run for another destination than the wizard's counts as not run, so the gate asks for it again. The mockup keeps "done" and recomputes the rows, which lets the step continue on checks of a different selection or destination.
 - PLACEHOLDER: steps 11 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+
+### Open question
+
+- **Q-011.** A failed check does not hold the step, as in the mockup's `stepGate`, although the result callout says "Fix the failed check before continuing." Holding it would change an approved screen, so the owner decides. Until then Final Confirmation must refuse to start a migration whose validation failed or is not current (hand-off).
 
 ### Approximations
 
 - **The package name's hyphens are narrower.** Inter's `tnum` also gives `-` the figure width, so Edge draws "dev-workstation-2026-12" 195px wide, the app 186px. The app's tabular face (`assets/fonts/InterTabularFigures.ttf`) holds only digits and `, . :`. The fix is in that font and its build script, so it is a separate ROADMAP item (Tabular hyphen).
-- The checks change only when validation runs again; the mockup recomputes them on every render, so after going back and changing the selection it shows new counts under a finished run.
 
 ### Not Compared
 
@@ -40,3 +43,4 @@ Compared 2026-12-09.
 ### Hand-offs
 
 - The engine replaces the simulated checks: it reads the manifest, verifies the chunk hashes and the encryption header, and measures the destination.
+- Final Confirmation: refuse to start while `validate::current` is not done or has a failed check (`SPEC.md`: validate compatibility before restore).

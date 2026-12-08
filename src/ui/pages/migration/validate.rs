@@ -2,11 +2,13 @@
 //! encryption and destination fit, checked one a second by the workspace before
 //! anything is previewed or restored.
 
+use std::borrow::Cow;
+
 use eframe::egui::{Align, Layout, Sense, Ui, vec2};
 
 use super::{MigrationPage, RowPad, check_row, destination_device};
 use crate::application::services::workspace::{
-    RunStatus, ValidationState, ValidationSummary, WorkspaceState,
+    PackageValidation, RunStatus, ValidationState, ValidationSummary, WorkspaceState,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
@@ -21,7 +23,7 @@ const TITLE: &str = "Package Validation";
 const SUBTITLE: &str = "Checks the package manifest, hashes, encryption and destination fit before anything is restored.";
 pub(super) const GATE_IDLE: &str = "Run package validation to continue.";
 pub(super) const GATE_RUNNING: &str = "Validation is running…";
-pub(super) const GATE_FAILED: &str = "Validation failed. Fix the failed check before continuing.";
+pub(super) const FAILED: &str = "Validation failed. Fix the failed check before continuing.";
 const VALID: &str = "The package is valid and ready for preview.";
 pub(super) const VALID_WITH_WARNINGS: &str =
     "The package is intact. Warnings do not block the migration, but review them in the Preview.";
@@ -52,14 +54,31 @@ const ROW: RowPad = RowPad {
 };
 const RULE: f32 = 1.0;
 
-/// The step's footer gate (`stepGate('validate')`). A failed check also holds the
-/// step, as its result says.
-pub(super) fn blocker(ws: &WorkspaceState) -> Option<&'static str> {
+/// The workspace's run, or none when it validated for another destination than the
+/// wizard's: the destination changed since.
+pub(super) fn current<'a>(
+    page: &MigrationPage,
+    ws: &'a WorkspaceState,
+) -> Cow<'a, PackageValidation> {
     let run = &ws.validation;
-    match run.status {
+    if run.status == RunStatus::Idle || run.destination == page.choice.destination {
+        Cow::Borrowed(run)
+    } else {
+        Cow::Owned(PackageValidation {
+            status: RunStatus::Idle,
+            completed: 0,
+            ..run.clone()
+        })
+    }
+}
+
+/// The step's footer gate (`stepGate('validate')`): run it, wait for it. A failed run
+/// does not hold the step, as in the mockup (Q-011); Final Confirmation refuses it.
+pub(super) fn blocker(page: &MigrationPage, ws: &WorkspaceState) -> Option<&'static str> {
+    match current(page, ws).status {
         RunStatus::Idle | RunStatus::Blocked => Some(GATE_IDLE),
         RunStatus::Running => Some(GATE_RUNNING),
-        RunStatus::Done => (run.summary().failed > 0).then_some(GATE_FAILED),
+        RunStatus::Done => None,
     }
 }
 
@@ -75,11 +94,9 @@ fn verdict(status: RunStatus, summary: ValidationSummary) -> Verdict {
     let (label, tone, callout) = match status {
         RunStatus::Idle | RunStatus::Blocked => ("Not run", Tone::Neutral, None),
         RunStatus::Running => ("Running", Tone::Info, None),
-        RunStatus::Done if summary.failed > 0 => (
-            "Failed",
-            Tone::Err,
-            Some((Tone::Err, Icon::Xc, GATE_FAILED)),
-        ),
+        RunStatus::Done if summary.failed > 0 => {
+            ("Failed", Tone::Err, Some((Tone::Err, Icon::Xc, FAILED)))
+        }
         RunStatus::Done if summary.warnings > 0 => (
             "Passed with warnings",
             Tone::Warn,
@@ -102,7 +119,7 @@ fn verdict(status: RunStatus, summary: ValidationSummary) -> Verdict {
 
 pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
     let p = theme::palette(ui);
-    let run = &ws.validation;
+    let run = current(page, ws);
     let summary = run.summary();
     let verdict = verdict(run.status, summary);
     let mut intent = None;

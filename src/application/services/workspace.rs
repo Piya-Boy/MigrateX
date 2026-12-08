@@ -414,13 +414,17 @@ pub enum ValidationState {
 
 /// The package validation of the wizard (`Validation.dc.html`, `sims.val`): manifest,
 /// hashes, encryption and destination fit, one check a second. The checks are taken
-/// when the run starts, from what it validates.
+/// when the run starts, from what it validates; changing the selection, a method or a
+/// dependency decision forgets the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageValidation {
     pub status: RunStatus,
     /// Checks finished so far; while running, the index of the current one.
     pub completed: usize,
     pub checks: Vec<ValidationCheck>,
+    /// The destination the run validated for, by id: a run for another one does not
+    /// count.
+    pub destination: Option<String>,
 }
 
 /// The counts above the checks.
@@ -803,7 +807,8 @@ pub trait Workspace {
 
     /// Validates the package for `destination` from the first check (`run('val')`):
     /// the checks are taken from the selection, the dependency decisions and the
-    /// destination's free space as they are now.
+    /// destination's free space as they are now. Every change to the selection, a
+    /// method or a dependency decision resets the run.
     fn start_validation(&mut self, destination: Option<&str>);
 
     /// Forgets the validation run (`resetSim('val')`), as when a migration starts over.
@@ -973,6 +978,7 @@ mod tests {
                 status: RunStatus::Idle,
                 completed: 0,
                 checks: vec![],
+                destination: None,
             },
             items: vec![],
             dependencies: vec![],

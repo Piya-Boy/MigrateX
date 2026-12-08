@@ -152,7 +152,6 @@ impl Shell {
                 ws.reset_scan();
                 ws.clear_selection();
                 ws.reset_dependencies();
-                ws.reset_validation();
                 self.go(Route::new(Page::Migration, "start"));
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
