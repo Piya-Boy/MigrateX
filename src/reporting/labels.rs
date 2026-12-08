@@ -82,15 +82,16 @@ pub(super) fn job_state_label(state: JobState) -> &'static str {
     }
 }
 
-/// Transfer Configuration mockup names; `SPEC.md` §10 groups External SSD with USB
-/// storage and NAS with network drives.
+/// The Transfer Configuration mockup's method card titles (`TransferCfg.dc.html`),
+/// except that "Cloud (optional)" drops its "(optional)": a report names the method
+/// that was used.
 pub(super) fn transfer_method_label(method: TransferMethod) -> &'static str {
     match method {
-        TransferMethod::RemovableStorage => "USB / external storage",
+        TransferMethod::RemovableStorage => "External SSD / USB",
         TransferMethod::Lan => "LAN",
         TransferMethod::WiFi => "Wi-Fi",
         TransferMethod::DirectPcToPc => "Direct PC-to-PC",
-        TransferMethod::NetworkShare => "Network Drive",
+        TransferMethod::NetworkShare => "Network Drive / NAS",
         TransferMethod::Cloud => "Cloud",
     }
 }
@@ -222,11 +223,11 @@ mod tests {
             assert_eq!(job_state_label(state), label);
         }
         for (method, label) in [
-            (TransferMethod::RemovableStorage, "USB / external storage"),
+            (TransferMethod::RemovableStorage, "External SSD / USB"),
             (TransferMethod::Lan, "LAN"),
             (TransferMethod::WiFi, "Wi-Fi"),
             (TransferMethod::DirectPcToPc, "Direct PC-to-PC"),
-            (TransferMethod::NetworkShare, "Network Drive"),
+            (TransferMethod::NetworkShare, "Network Drive / NAS"),
             (TransferMethod::Cloud, "Cloud"),
         ] {
             assert_eq!(transfer_method_label(method), label);
