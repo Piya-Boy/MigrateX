@@ -56,6 +56,9 @@ pub enum Intent {
     SetDependency(String, Decision),
     /// Approve installing these dependencies (`approveDeps`).
     ApproveDependencies(Vec<String>),
+    /// Fill the Package step's passphrase with a generated one (`gen`). The passphrase
+    /// itself never travels in an intent.
+    GeneratePassphrase,
     /// Grant administrator rights for the session (`elevate`).
     GrantElevation,
 }
@@ -65,6 +68,8 @@ pub enum Intent {
 pub enum Confirmation {
     /// Start the MigrateX Agent on the wizard's destination (`approveAgent`).
     ApproveAgent,
+    /// Put private keys and saved credentials into the package (`toggleSecrets`).
+    IncludeSecrets,
 }
 
 /// The pages' view state, kept while the user moves between them.

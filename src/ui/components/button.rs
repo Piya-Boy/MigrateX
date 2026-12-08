@@ -85,6 +85,7 @@ impl Kind {
 
 /// A `.btn`. Build it, then call [`Button::show`].
 #[must_use]
+#[derive(Clone, Copy)]
 pub struct Button<'a> {
     label: &'a str,
     icon: Option<(Icon, f32)>,
