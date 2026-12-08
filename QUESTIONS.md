@@ -36,7 +36,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 - Raised: 2026-12-08
 - Trigger: §4.1 (a plugin runtime or protocol, and a crate not on the allowlist; `CLAUDE.md`: "No new language, UI framework, plugin runtime/protocol, or major dependency without approval")
-- Blocks: roadmap item 15 (Plugin infrastructure), now `Blocked`. Also the plugin permission review handed off from item 10.
+- Blocks: roadmap item 15's runtime host and protocol (slice `Blocked`). The permission model does not depend on it and continues.
 - Context: `ARCHITECTURE.md` §13 and `SECURITY.md` §9.3 list three runtime types: native Rust, WebAssembly, and external processes using JSON-RPC over stdio. They require isolated storage, declared permissions checked before activation, and resource limits "where the runtime allows". Candidates (crates.io, checked 2026-12-08; none vetted or added):
   - WebAssembly: `wasmtime` 51.0.1 (github.com/bytecodealliance/wasmtime), a JIT compiler with fuel and memory limits; large, with many dependencies. Or `wasmi` 2.0.5 (github.com/wasmi-labs/wasmi), an interpreter with fuel metering; smaller and slower.
   - External processes: `std::process` with JSON-RPC over stdio needs no new crate beyond `serde_json`, which is pre-approved but waits for its age gate (1.0.157 on or after 2026-12-10). This is the same date item 9 waits for.

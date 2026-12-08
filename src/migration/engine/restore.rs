@@ -62,6 +62,13 @@ pub enum RestoreError {
     NotApproved,
     /// Two payloads for one item.
     DuplicatePayload(ItemId),
+    /// A payload for an item the package does not list.
+    NotInPackage(ItemId),
+    /// A payload names another variable than the item the user approved.
+    NameMismatch(ItemId),
+    /// Items of this job already have outcomes. Restore runs once per job; a retry is
+    /// a separate job (item 12).
+    AlreadyRestored,
     Job(JobError),
 }
 
@@ -76,6 +83,15 @@ impl fmt::Display for RestoreError {
             Self::DuplicatePayload(item) => {
                 write!(f, "the package holds item {} twice", item.as_str())
             }
+            Self::NotInPackage(item) => {
+                write!(f, "item {} is not listed in the package", item.as_str())
+            }
+            Self::NameMismatch(item) => write!(
+                f,
+                "the package's data for item {} names another variable",
+                item.as_str()
+            ),
+            Self::AlreadyRestored => f.write_str("this job's items already have outcomes"),
             Self::Job(e) => e.fmt(f),
         }
     }
@@ -143,7 +159,9 @@ pub struct RestoreReport {
 }
 
 /// Restore `job`'s items from `package` into `store`, recording each outcome in the
-/// job. The job is not finished here.
+/// job. The job is not finished here. `variables` are the package's decoded payloads;
+/// each must be for an item the package lists and, for an item in the plan, name the
+/// variable the user approved. Every check runs before anything is read or written.
 pub fn restore(
     job: &mut MigrationJob,
     package: &Package,
@@ -161,9 +179,24 @@ pub fn restore(
     if approval.package != package.id || approval.destination != plan.destination.id {
         return Err(RestoreError::NotApproved);
     }
+    if plan.items.iter().any(|i| job.outcome(i.id()).is_some()) {
+        return Err(RestoreError::AlreadyRestored);
+    }
     let mut seen = HashSet::new();
-    if let Some(dup) = variables.iter().find(|p| !seen.insert(&p.item)) {
-        return Err(RestoreError::DuplicatePayload(dup.item.clone()));
+    for payload in variables {
+        if !seen.insert(&payload.item) {
+            return Err(RestoreError::DuplicatePayload(payload.item.clone()));
+        }
+        if !package.manifest.items.contains(&payload.item) {
+            return Err(RestoreError::NotInPackage(payload.item.clone()));
+        }
+        if plan
+            .items
+            .iter()
+            .any(|i| *i.id() == payload.item && i.name() != payload.name)
+        {
+            return Err(RestoreError::NameMismatch(payload.item.clone()));
+        }
     }
 
     let steps = restore_order(&plan);
@@ -402,8 +435,12 @@ mod tests {
     }
 
     fn item(s: &str, method: MigrationMethod, choice: MethodChoice) -> MigrationItem {
+        named(s, s, method, choice)
+    }
+
+    fn named(s: &str, name: &str, method: MigrationMethod, choice: MethodChoice) -> MigrationItem {
         let mut item =
-            MigrationItem::new(s, s, SupportLevel::Full, vec![method], None, "").expect("item");
+            MigrationItem::new(s, name, SupportLevel::Full, vec![method], None, "").expect("item");
         item.choose(choice).expect("offered");
         item
     }
@@ -417,8 +454,9 @@ mod tests {
         let mut items: Vec<MigrationItem> = VARIABLES
             .iter()
             .map(|n| {
-                item(
+                named(
                     &format!("var:{}", n.to_lowercase()),
+                    n,
                     MigrationMethod::ConfigurationExportImport,
                     export(),
                 )
@@ -450,7 +488,9 @@ mod tests {
     fn package() -> Package {
         let manifest = PackageManifest {
             format_version: SUPPORTED_FORMAT_VERSION,
-            items: vec![],
+            items: ["var:path", "var:editor", "var:lang", "app:notes"]
+                .map(id)
+                .to_vec(),
             entries: vec![],
         };
         let mut package = Package::new("p1", "fixture", manifest);
@@ -477,7 +517,7 @@ mod tests {
 
     fn payloads() -> Vec<VariablePayload> {
         vec![
-            payload("Path", Expandable(r"C:\tools;%USERPROFILE%\bin".to_owned())),
+            payload("PATH", Expandable(r"C:\tools;%USERPROFILE%\bin".to_owned())),
             payload("EDITOR", Text("code".to_owned())),
             payload("LANG", Text("th_TH".to_owned())),
         ]
@@ -537,6 +577,42 @@ mod tests {
         );
         assert!(store.values.is_empty());
         assert_eq!(job.outcome(&id("var:editor")), None);
+    }
+
+    #[test]
+    fn payloads_must_match_the_package_and_the_approved_items() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let mut renamed = payloads();
+        renamed[1].name = "ComSpec".to_owned();
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &renamed, &mut store),
+            Err(RestoreError::NameMismatch(id("var:editor")))
+        );
+        let mut unlisted = payloads();
+        unlisted.push(payload("TEMP", Text("x".to_owned())));
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &unlisted, &mut store),
+            Err(RestoreError::NotInPackage(id("var:temp")))
+        );
+        assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn a_job_is_restored_once() {
+        let mut store = FakeStore {
+            fail_write: true,
+            ..FakeStore::default()
+        };
+        let mut job = running(plan());
+        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(job.outcome(&id("var:path")), Some(CompletionState::Failed));
+        store.fail_write = false;
+        assert_eq!(
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store),
+            Err(RestoreError::AlreadyRestored)
+        );
+        assert!(store.values.is_empty());
     }
 
     #[test]
@@ -764,7 +840,7 @@ mod tests {
     fn a_payload_applies_only_to_an_item_restored_by_export() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        let mut stray = payload("NOTES", Text("x".to_owned()));
+        let mut stray = payload("app:notes", Text("x".to_owned()));
         stray.item = id("app:notes");
         let report = restore(&mut job, &package(), &approval(), &[stray], &mut store).expect("ran");
         assert_eq!(
