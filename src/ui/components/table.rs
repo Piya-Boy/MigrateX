@@ -93,20 +93,26 @@ impl Col {
     }
 }
 
-/// Column widths, padding included, for a table `total` wide: the browser's automatic
-/// layout. `widest` is each column's widest cell (max-content) and `narrowest` its
-/// narrowest fit (min-content), both with padding.
-pub fn auto_widths(cols: &[Col], widest: &[f32], narrowest: &[f32], total: f32) -> Vec<f32> {
+/// Each column's preferred width: max-content, raised to its `min-width`, its set or
+/// percent width, and its min-content.
+fn max_widths(cols: &[Col], widest: &[f32], narrowest: &[f32], total: f32) -> Vec<f32> {
     let floor = |i: usize, w: f32| w.max(cols[i].min).max(narrowest[i]);
-    let max: Vec<f32> = cols
-        .iter()
+    cols.iter()
         .enumerate()
         .map(|(i, c)| match c.width {
             Width::Auto => floor(i, widest[i]),
             Width::Px(px) => floor(i, px),
             Width::Percent(pct) => floor(i, pct / 100.0 * total),
         })
-        .collect();
+        .collect()
+}
+
+/// Column widths, padding included, for a table `total` wide: the browser's automatic
+/// layout. `widest` is each column's widest cell (max-content) and `narrowest` its
+/// narrowest fit (min-content), both with padding.
+pub fn auto_widths(cols: &[Col], widest: &[f32], narrowest: &[f32], total: f32) -> Vec<f32> {
+    let floor = |i: usize, w: f32| w.max(cols[i].min).max(narrowest[i]);
+    let max = max_widths(cols, widest, narrowest, total);
     let sum: f32 = max.iter().sum();
     if sum >= total {
         // Too narrow: shrink each column from max-content toward min-content.
@@ -202,22 +208,32 @@ impl<'a> Table<'a> {
         let widest: Vec<f32> = (0..n)
             .map(|c| sizes.iter().map(|row| row[c].x).fold(0.0, f32::max) + 2.0 * PAD_X)
             .collect();
-        let fits = widest.iter().sum::<f32>() <= inner;
-        // Min-content: needed when the columns do not fit, and for set widths, which
-        // still grow to it. Measured at zero width; headers do not wrap
-        // (`white-space:nowrap`).
-        let narrowest: Vec<f32> = (0..n)
-            .map(|c| {
-                if fits && self.cols[c].width == Width::Auto {
-                    return 0.0;
+        // Min-content, measured at zero width; headers do not wrap
+        // (`white-space:nowrap`). Set widths always need it (they grow to it); auto
+        // columns only when the preferred widths overflow.
+        let mut narrowest = vec![0.0; n];
+        let mut min_content = |c: usize, ui: &mut Ui| {
+            let mut w = sizes[0][c].x;
+            for r in 0..self.rows {
+                w = w.max(measure(ui, ("min", r, c), 0.0, |ui| cell(ui, r, c)).x);
+            }
+            w + 2.0 * PAD_X
+        };
+        for (c, slot) in narrowest.iter_mut().enumerate() {
+            if self.cols[c].width != Width::Auto {
+                *slot = min_content(c, ui);
+            }
+        }
+        let preferred: f32 = max_widths(self.cols, &widest, &narrowest, inner)
+            .iter()
+            .sum();
+        if preferred >= inner {
+            for (c, slot) in narrowest.iter_mut().enumerate() {
+                if self.cols[c].width == Width::Auto {
+                    *slot = min_content(c, ui);
                 }
-                let mut w = sizes[0][c].x;
-                for r in 0..self.rows {
-                    w = w.max(measure(ui, ("min", r, c), 0.0, |ui| cell(ui, r, c)).x);
-                }
-                w + 2.0 * PAD_X
-            })
-            .collect();
+            }
+        }
         let widths = auto_widths(self.cols, &widest, &narrowest, inner);
         // Cells narrower than their max-content wrap: measure their height again.
         for c in 0..n {
@@ -735,6 +751,41 @@ mod tests {
             .map(|(_, r)| r)
             .expect("right");
         assert_eq!(right.right(), WIDTH - 12.0);
+    }
+
+    /// Raw max-content fits, but a `min-width` pushes the preferred widths over the
+    /// table: the auto column still keeps its min-content (an unbreakable word).
+    #[test]
+    fn min_width_overflow_keeps_min_content() {
+        // A badge does not wrap: its width is its min-content.
+        let label = "WORKSTATION-OLD_2026-12-01_FULL_BACKUP";
+        let mut badge_w = 0.0;
+        let shapes = frame(&mut |ui| {
+            Table::new(&[Col::AUTO.min(560.0), Col::AUTO], 1).show(
+                ui,
+                |_, _| {},
+                |ui, _, c| {
+                    if c == 0 {
+                        td(ui, LIGHT.text, "a");
+                    } else {
+                        badge_w = td_badge(ui, Tone::Ok, None, label).rect.width();
+                    }
+                },
+            );
+        });
+        let right = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::LineSegment { points, .. } => Some(points[1].x),
+                _ => None,
+            })
+            .expect("header line");
+        assert!(badge_w > 100.0);
+        assert_eq!(
+            right,
+            560.0 + badge_w + 24.0,
+            "the table overflows as in CSS"
+        );
     }
 
     #[test]

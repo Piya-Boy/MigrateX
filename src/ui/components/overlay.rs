@@ -4,7 +4,7 @@
 use eframe::egui::{
     Align, Align2, Area, Context, CornerRadius, CursorIcon, Frame, Id, InnerResponse, LayerId,
     Layout, Margin, Order, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response,
-    Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::badge::Tone;
@@ -156,9 +156,10 @@ pub fn toast(ui: &mut Ui, tone: Tone, icon: Icon, message: &str) -> bool {
                         text(ui, typography::T_SUB, p.text, message);
                     },
                 );
-                dismissed = button::icon_button_sized(ui, Icon::X, 14.0, 24.0)
-                    .on_hover_text("Dismiss")
-                    .clicked();
+                // `aria-label="Dismiss"`: a screen-reader name, no visible tooltip.
+                let close = button::icon_button_sized(ui, Icon::X, 14.0, 24.0);
+                close.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Dismiss"));
+                dismissed = close.clicked();
             });
         });
     dismissed
@@ -400,5 +401,41 @@ mod tests {
         assert_eq!(boxes[1].right_bottom(), pos2(1440.0 - 16.0, 900.0 - 16.0));
         assert_eq!(boxes[0].width(), 360.0);
         assert_eq!(boxes[1].top() - boxes[0].bottom(), 8.0);
+    }
+
+    /// The dismiss button has `aria-label`, not `title`: hovering shows no tooltip.
+    #[test]
+    fn toast_dismiss_shows_no_tooltip() {
+        let ctx = ctx();
+        let at = pos2(360.0 - 1.0 - 12.0 - 12.0, 1.0 + 10.0 + 12.0);
+        let mut shapes = Vec::new();
+        for i in 0..20 {
+            let input = RawInput {
+                time: Some(f64::from(i) * 0.25),
+                // Move once, then rest: egui shows a tooltip after the pointer stays.
+                events: if i == 0 {
+                    vec![Event::PointerMoved(at)]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut col = ui.new_child(
+                    UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 800.0))),
+                );
+                toast(&mut col, Tone::Ok, Icon::Check, "Saved.");
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        let texts: Vec<String> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Saved.".to_owned()]);
     }
 }

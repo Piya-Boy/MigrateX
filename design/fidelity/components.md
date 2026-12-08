@@ -129,7 +129,8 @@ Compared: a fragment with the Dashboard's packages table (link, `.num`, `.muted`
 
 ### Approximations
 
-- Each table cell is drawn more than once a frame: hidden passes measure max-content (and min-content for set widths, or when columns overflow), then the visible pass draws. Min-content is measured at zero width, so a cell's narrowest fit comes from egui's wrapping.
+- Each table cell is drawn more than once a frame: hidden passes measure max-content (and min-content for set widths, or when columns overflow), then the visible pass draws. Min-content is measured at zero width, where egui breaks a word that does not fit; CSS keeps a word whole, so a text cell's min-content is smaller than Edge's. It matters only when a table is too narrow for its content.
+- Widgets that fill the available width (`Input`, `select` without a width, `bar`, `meter`) take the whole table in the max-content pass. CSS gives them their own min-content. The Methods table's `select.w-full` cell needs this handled when that page is ported.
 - `max-width` on table cells is not modeled; Edge's handling of it in automatic layout was not probed.
 - Menus open through egui's popup, which fades in over egui's animation time and spends its first frame on sizing; CSS shows them at once. Toasts disable the fade.
 - `title` tooltips on steps are not shown.
