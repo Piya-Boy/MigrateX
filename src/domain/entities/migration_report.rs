@@ -106,41 +106,62 @@ impl MigrationReport {
         })
     }
 
-    /// The state shown as the report's headline. The job's own state counts only what
-    /// restore recorded; here each item's outcome is lowered by its verification, so
-    /// Completed means "everything finished and was verified" (Results mockup) and a
-    /// failed check is never shown as success (`SPEC.md` §18). A verification that
-    /// failed makes the item Failed; an item verified with warnings, unverified, or
-    /// missing from the verification (or with no verification at all) is Completed with
-    /// Warnings at best. A job that did not finish keeps its state.
+    /// The state shown as the report's headline: the reported outcomes of the items
+    /// (`reported_outcome`), summarized with the job's own rule. Completed means
+    /// "everything finished and was verified" (Results mockup); a failed check is never
+    /// shown as success (`SPEC.md` §18). A job that did not finish keeps its state.
     pub fn summary(&self) -> JobState {
-        if !matches!(
-            self.state,
-            JobState::Completed | JobState::CompletedWithWarnings
-        ) {
+        if !self.finished() {
             return self.state;
         }
-        summarize(self.items.iter().filter_map(|item| {
-            let outcome = item.outcome?;
-            let checked = self.verification.as_ref().and_then(|v| {
-                v.items
-                    .iter()
-                    .find(|(id, _)| *id == item.id)
-                    .map(|(_, status)| *status)
-            });
-            Some(match (outcome, checked) {
-                (CompletionState::Skipped | CompletionState::Failed, _) => outcome,
-                (_, Some(ItemVerification::Failed)) => CompletionState::Failed,
-                (_, Some(ItemVerification::Passed)) => outcome,
-                _ => CompletionState::CompletedWithWarnings,
-            })
-        }))
+        summarize(
+            self.items
+                .iter()
+                .filter_map(|item| self.reported_outcome(item)),
+        )
+    }
+
+    /// An item's outcome as the report shows it, in the headline, the tiles and the rows.
+    /// In a finished job the restore outcome is lowered by the item's verification: a
+    /// failed check makes it Failed; verified with warnings, unverified, missing from the
+    /// verification, or no verification at all gives Completed with Warnings at best.
+    /// Restore failures stay Failed and skipped items need no check. In a job that did
+    /// not finish, the restore outcome is shown as recorded.
+    pub fn reported_outcome(&self, item: &ReportItem) -> Option<CompletionState> {
+        let outcome = item.outcome?;
+        if !self.finished() {
+            return Some(outcome);
+        }
+        let checked = self.verification.as_ref().and_then(|v| {
+            v.items
+                .iter()
+                .find(|(id, _)| *id == item.id)
+                .map(|(_, status)| *status)
+        });
+        Some(match (outcome, checked) {
+            (CompletionState::Skipped | CompletionState::Failed, _) => outcome,
+            (_, Some(ItemVerification::Failed)) => CompletionState::Failed,
+            (_, Some(ItemVerification::Passed)) => outcome,
+            _ => CompletionState::CompletedWithWarnings,
+        })
+    }
+
+    fn finished(&self) -> bool {
+        matches!(
+            self.state,
+            JobState::Completed | JobState::CompletedWithWarnings
+        )
     }
 
     pub fn counts(&self) -> ItemCounts {
         let mut counts = ItemCounts::default();
-        for item in self.items.iter().chain(&self.unsupported) {
-            let slot = match item.outcome {
+        let outcomes = self
+            .items
+            .iter()
+            .map(|item| self.reported_outcome(item))
+            .chain(self.unsupported.iter().map(|item| item.outcome));
+        for outcome in outcomes {
+            let slot = match outcome {
                 Some(CompletionState::Completed) => &mut counts.completed,
                 Some(CompletionState::CompletedWithWarnings) => &mut counts.with_warnings,
                 Some(CompletionState::Failed) => &mut counts.failed,
@@ -260,11 +281,12 @@ mod tests {
 
         let report = MigrationReport::new(&job, &[driver()], None, None).expect("valid");
         assert_eq!(report.state, JobState::CompletedWithWarnings);
+        // Without a verification, item a is not shown as Completed.
         assert_eq!(
             report.counts(),
             ItemCounts {
-                completed: 1,
-                with_warnings: 0,
+                completed: 0,
+                with_warnings: 1,
                 failed: 1,
                 skipped: 1,
                 unsupported: 1,
@@ -372,6 +394,24 @@ mod tests {
         assert_eq!(
             summary(&warned, checked(Passed, Passed)),
             JobState::CompletedWithWarnings
+        );
+    }
+
+    #[test]
+    fn tiles_count_the_reported_outcomes() {
+        use ItemVerification::{Passed, Unverified};
+        let done = finished(CompletionState::Completed, CompletionState::Completed);
+        let report =
+            MigrationReport::new(&done, &[], None, checked(Passed, Unverified)).expect("valid");
+        assert_eq!(report.summary(), JobState::CompletedWithWarnings);
+        let counts = report.counts();
+        assert_eq!(
+            (counts.completed, counts.with_warnings, counts.skipped),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            report.reported_outcome(&report.items[1]),
+            Some(CompletionState::CompletedWithWarnings)
         );
     }
 
