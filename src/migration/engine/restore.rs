@@ -18,7 +18,9 @@ use std::fmt;
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::inventory::ComponentValue;
-use crate::domain::entities::migration_item::{ItemId, MethodChoice, MigrationMethod};
+use crate::domain::entities::migration_item::{
+    ItemId, MethodChoice, MigrationItem, MigrationMethod,
+};
 use crate::domain::entities::migration_job::MigrationJob;
 use crate::domain::entities::migration_plan::MigrationPlan;
 use crate::domain::entities::package::{Package, RestoreBlocker};
@@ -69,6 +71,8 @@ pub enum RestoreError {
     /// Items of this job already have outcomes. Restore runs once per job; a retry is
     /// a separate job (item 12).
     AlreadyRestored,
+    /// The item is not in the plan as a guided manual step.
+    NotManual(ItemId),
     Job(JobError),
 }
 
@@ -92,6 +96,9 @@ impl fmt::Display for RestoreError {
                 item.as_str()
             ),
             Self::AlreadyRestored => f.write_str("this job's items already have outcomes"),
+            Self::NotManual(item) => {
+                write!(f, "item {} is not a guided manual step", item.as_str())
+            }
             Self::Job(e) => e.fmt(f),
         }
     }
@@ -179,7 +186,15 @@ pub fn restore(
     if approval.package != package.id || approval.destination != plan.destination.id {
         return Err(RestoreError::NotApproved);
     }
-    if plan.items.iter().any(|i| job.outcome(i.id()).is_some()) {
+    // Guided manual steps are recorded by the user, before or after restore.
+    let manual =
+        |i: &&MigrationItem| i.choice() == Some(MethodChoice::Migrate(MigrationMethod::Manual));
+    if plan
+        .items
+        .iter()
+        .filter(|i| !manual(i))
+        .any(|i| job.outcome(i.id()).is_some())
+    {
         return Err(RestoreError::AlreadyRestored);
     }
     let mut seen = HashSet::new();
@@ -259,6 +274,37 @@ pub fn restore(
     })
 }
 
+/// The user's answer after a guided manual step (`Manual` method).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualStep {
+    /// The user says the step is done. MigrateX cannot check it, so the item is
+    /// Completed with Warnings, never Completed (`SPEC.md` §18), and its verification
+    /// stays Unverified.
+    Done,
+    /// The user did not do it: the item was not migrated.
+    NotDone,
+}
+
+/// Records the outcome of a `Manual` item that has none yet.
+pub fn record_manual_step(
+    job: &mut MigrationJob,
+    item: &ItemId,
+    step: ManualStep,
+) -> Result<CompletionState, RestoreError> {
+    let manual = job.plan().items.iter().any(|i| {
+        i.id() == item && i.choice() == Some(MethodChoice::Migrate(MigrationMethod::Manual))
+    });
+    if !manual {
+        return Err(RestoreError::NotManual(item.clone()));
+    }
+    let outcome = match step {
+        ManualStep::Done => CompletionState::CompletedWithWarnings,
+        ManualStep::NotDone => CompletionState::Failed,
+    };
+    job.record(item, outcome).map_err(RestoreError::Job)?;
+    Ok(outcome)
+}
+
 fn restore_variable(
     plan: &MigrationPlan,
     payload: &VariablePayload,
@@ -301,7 +347,9 @@ fn restore_variable(
 /// The destination's PATH with each incoming entry it lacks appended, in incoming
 /// order. Entries compare without regard to case; the destination's entries and their
 /// order are kept. The result stays expandable if the destination's was, and becomes
-/// expandable only when an appended entry from an expandable value uses a `%` reference.
+/// expandable when any entry of an expandable incoming value uses a `%` reference,
+/// appended or already present: stored as plain text, the reference would never be
+/// expanded. Verification checks the same rule.
 /// `None` when either value is not text.
 fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<ComponentValue> {
     let (text, new) = (current.text()?, incoming.text()?);
@@ -309,6 +357,7 @@ fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<Com
     let mut merged = text.to_owned();
     let mut expandable = matches!(current, ComponentValue::Expandable(_));
     for entry in new.split(';').filter(|e| !e.is_empty()) {
+        expandable |= matches!(incoming, ComponentValue::Expandable(_)) && entry.contains('%');
         if !seen.insert(entry.to_lowercase()) {
             continue;
         }
@@ -316,7 +365,6 @@ fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<Com
             merged.push(';');
         }
         merged.push_str(entry);
-        expandable |= matches!(incoming, ComponentValue::Expandable(_)) && entry.contains('%');
     }
     Some(if expandable {
         ComponentValue::Expandable(merged)
@@ -326,7 +374,7 @@ fn merge_path(current: &ComponentValue, incoming: &ComponentValue) -> Option<Com
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::domain::entities::conflict::{Conflict, ConflictKind};
     use crate::domain::entities::dependency::{Dependency, DependencyDecision, DependencyStatus};
@@ -343,14 +391,14 @@ mod tests {
 
     /// An in-memory destination. Names match without regard to case, as on Windows.
     #[derive(Default)]
-    struct FakeStore {
-        values: Vec<(String, ComponentValue)>,
-        fail_read: bool,
-        fail_write: bool,
+    pub(crate) struct FakeStore {
+        pub(crate) values: Vec<(String, ComponentValue)>,
+        pub(crate) fail_read: bool,
+        pub(crate) fail_write: bool,
     }
 
     impl FakeStore {
-        fn with(values: &[(&str, ComponentValue)]) -> Self {
+        pub(crate) fn with(values: &[(&str, ComponentValue)]) -> Self {
             Self {
                 values: values
                     .iter()
@@ -360,7 +408,7 @@ mod tests {
             }
         }
 
-        fn get(&self, name: &str) -> Option<&ComponentValue> {
+        pub(crate) fn get(&self, name: &str) -> Option<&ComponentValue> {
             self.values
                 .iter()
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -420,7 +468,7 @@ mod tests {
         )
     }
 
-    fn id(s: &str) -> ItemId {
+    pub(crate) fn id(s: &str) -> ItemId {
         ItemId::new(s).expect("id")
     }
 
@@ -434,7 +482,7 @@ mod tests {
         }
     }
 
-    fn item(s: &str, method: MigrationMethod, choice: MethodChoice) -> MigrationItem {
+    pub(crate) fn item(s: &str, method: MigrationMethod, choice: MethodChoice) -> MigrationItem {
         named(s, s, method, choice)
     }
 
@@ -450,7 +498,7 @@ mod tests {
     }
 
     /// Every variable migrated, the app restored by a guided manual step.
-    fn plan() -> MigrationPlan {
+    pub(crate) fn plan() -> MigrationPlan {
         let mut items: Vec<MigrationItem> = VARIABLES
             .iter()
             .map(|n| {
@@ -477,7 +525,7 @@ mod tests {
         }
     }
 
-    fn running(plan: MigrationPlan) -> MigrationJob {
+    pub(crate) fn running(plan: MigrationPlan) -> MigrationJob {
         let mut job = MigrationJob::new(JobId::new("j1").expect("id"), plan, &snapshot())
             .expect("ready plan");
         job.advance(JobState::Preparing).expect("allowed");
@@ -485,7 +533,7 @@ mod tests {
         job
     }
 
-    fn package() -> Package {
+    pub(crate) fn package() -> Package {
         let manifest = PackageManifest {
             format_version: SUPPORTED_FORMAT_VERSION,
             items: ["var:path", "var:editor", "var:lang", "app:notes"]
@@ -503,11 +551,11 @@ mod tests {
         package
     }
 
-    fn approval() -> RestoreApproval {
+    pub(crate) fn approval() -> RestoreApproval {
         RestoreApproval::new("p1", DeviceId::new("new-pc").expect("id"))
     }
 
-    fn payload(name: &str, value: ComponentValue) -> VariablePayload {
+    pub(crate) fn payload(name: &str, value: ComponentValue) -> VariablePayload {
         VariablePayload {
             item: id(&format!("var:{}", name.to_lowercase())),
             name: name.to_owned(),
@@ -515,7 +563,7 @@ mod tests {
         }
     }
 
-    fn payloads() -> Vec<VariablePayload> {
+    pub(crate) fn payloads() -> Vec<VariablePayload> {
         vec![
             payload("PATH", Expandable(r"C:\tools;%USERPROFILE%\bin".to_owned())),
             payload("EDITOR", Text("code".to_owned())),
@@ -848,6 +896,66 @@ mod tests {
             (ItemResult::Waiting(MigrationMethod::Manual), None)
         );
         assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn a_manual_step_recorded_first_does_not_block_restore() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        record_manual_step(&mut job, &id("app:notes"), ManualStep::Done).expect("manual");
+        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(store.get("EDITOR"), Some(&Text("code".to_owned())));
+        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+    }
+
+    #[test]
+    fn a_reference_already_in_a_text_path_becomes_expandable() {
+        let mut store = FakeStore::with(&[("PATH", Text(r"%USERPROFILE%\bin".to_owned()))]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            store.get("PATH"),
+            Some(&Expandable(r"%USERPROFILE%\bin;C:\tools".to_owned()))
+        );
+        assert_eq!(
+            result(&report, "var:path").1,
+            Some(CompletionState::Completed)
+        );
+    }
+
+    #[test]
+    fn a_manual_step_is_never_completed_without_warnings() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        assert_eq!(
+            record_manual_step(&mut job, &id("var:path"), ManualStep::Done),
+            Err(RestoreError::NotManual(id("var:path")))
+        );
+        assert_eq!(
+            record_manual_step(&mut job, &id("app:notes"), ManualStep::Done),
+            Ok(CompletionState::CompletedWithWarnings)
+        );
+        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+
+        let mut job = running(plan());
+        restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            &mut FakeStore::default(),
+        )
+        .expect("ran");
+        assert_eq!(
+            record_manual_step(&mut job, &id("app:notes"), ManualStep::NotDone),
+            Ok(CompletionState::Failed)
+        );
+        assert!(matches!(
+            record_manual_step(&mut job, &id("app:notes"), ManualStep::Done),
+            Err(RestoreError::Job(JobError::OutcomeAlreadyRecorded(_)))
+        ));
     }
 
     #[test]
