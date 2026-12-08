@@ -302,6 +302,90 @@ impl Diagnostics {
     }
 }
 
+/// What a scan category covers; the page picks its icon from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CategoryKind {
+    Applications,
+    DevTools,
+    Services,
+    Environment,
+    Registry,
+    Browsers,
+    UserFolders,
+    PackageManagers,
+    Wsl,
+    Drivers,
+}
+
+/// One category of the source scan and what it finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanCategory {
+    pub kind: CategoryKind,
+    pub title: String,
+    /// Entries found once scanned.
+    pub count: u32,
+    pub detail: String,
+    /// Whether a change on the source after the snapshot touches it.
+    pub changed_by_source: bool,
+}
+
+/// How a category's row reads right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CategoryState {
+    Waiting,
+    Scanning,
+    Found,
+    /// Found, but the source changed it after the snapshot.
+    Changed,
+}
+
+/// The read-only scan of the migration's source (`sims.scan`, `scanStale`): one
+/// category a second, then a snapshot that a change on the source makes stale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scan {
+    pub status: RunStatus,
+    /// Categories scanned so far; while running, the index of the current one.
+    pub completed: usize,
+    /// The source changed after the snapshot was taken.
+    pub stale: bool,
+    pub categories: Vec<ScanCategory>,
+    pub snapshot: String,
+    /// When the snapshot was taken, as the page shows it.
+    pub taken: String,
+}
+
+impl Scan {
+    pub fn states(&self) -> Vec<CategoryState> {
+        let done = self.status == RunStatus::Done;
+        self.categories
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if done || i < self.completed {
+                    if self.stale && c.changed_by_source {
+                        CategoryState::Changed
+                    } else {
+                        CategoryState::Found
+                    }
+                } else if i == self.completed && self.status == RunStatus::Running {
+                    CategoryState::Scanning
+                } else {
+                    CategoryState::Waiting
+                }
+            })
+            .collect()
+    }
+
+    /// Whole percent of the categories scanned.
+    pub fn percent(&self) -> u32 {
+        if self.status == RunStatus::Done {
+            return 100;
+        }
+        let total = self.categories.len().max(1) as f32;
+        (self.completed as f32 / total * 100.0).round() as u32
+    }
+}
+
 /// Something the user should hear about as it happens (a toast in the mockup).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
@@ -332,6 +416,8 @@ pub struct WorkspaceState {
     pub diagnostics: Diagnostics,
     /// Whether administrator rights were granted for this session (simulated UAC).
     pub elevated: bool,
+    /// The read-only scan of the migration's source.
+    pub scan: Scan,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -394,6 +480,19 @@ pub trait Workspace {
     /// Grants administrator rights for this session (`elevate`); a run paused for them
     /// goes on.
     fn grant_elevation(&mut self) -> Notice;
+
+    /// Scans `device` from the first category (`run('scan')`); read-only.
+    fn start_scan(&mut self, device: &str);
+
+    /// Forgets the scan and its staleness (`resetSim('scan')`, `scanStale: false`), as
+    /// when the source changes or a migration starts over.
+    fn reset_scan(&mut self);
+
+    /// The source changed after the snapshot (`staleScan`, a simulation control).
+    fn mark_source_changed(&mut self);
+
+    /// Re-reads what changed since the snapshot (`revalidate`).
+    fn revalidate_scan(&mut self) -> Notice;
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.
@@ -471,6 +570,34 @@ mod tests {
         assert_eq!(d.summary().percent, 100);
     }
 
+    /// A finished scan shows every category found, whatever `completed` says; a stale
+    /// one marks only the categories the change touched.
+    #[test]
+    fn a_finished_scan_shows_every_category() {
+        let category = |changed_by_source| ScanCategory {
+            kind: CategoryKind::Applications,
+            title: String::new(),
+            count: 1,
+            detail: String::new(),
+            changed_by_source,
+        };
+        let mut scan = Scan {
+            status: RunStatus::Done,
+            completed: 0,
+            stale: false,
+            categories: vec![category(true), category(false)],
+            snapshot: String::new(),
+            taken: String::new(),
+        };
+        assert_eq!(scan.states(), [CategoryState::Found; 2]);
+        scan.stale = true;
+        assert_eq!(
+            scan.states(),
+            [CategoryState::Changed, CategoryState::Found]
+        );
+        assert_eq!(scan.percent(), 100);
+    }
+
     #[test]
     fn job_counts_group_statuses_as_the_overview_does() {
         let metric = || Metric {
@@ -519,6 +646,14 @@ mod tests {
                 checks: vec![],
             },
             elevated: false,
+            scan: Scan {
+                status: RunStatus::Idle,
+                completed: 0,
+                stale: false,
+                categories: vec![],
+                snapshot: String::new(),
+                taken: String::new(),
+            },
             tick: 0,
         };
         assert_eq!(

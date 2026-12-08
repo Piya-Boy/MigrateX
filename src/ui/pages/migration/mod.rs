@@ -4,6 +4,7 @@
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
 mod diagnostics;
+mod scanner;
 mod start;
 
 use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
@@ -166,6 +167,7 @@ pub fn show(
     let step = match route.sub {
         "start" => start::show(ui, page, ws),
         "diagnostics" => diagnostics::show(ui, page, ws),
+        "scan" => scanner::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -260,6 +262,16 @@ fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<&'sta
                 Some("Permission required: grant elevation to finish diagnostics.")
             }
             RunStatus::Running => Some("Diagnostics are running…"),
+            RunStatus::Done => None,
+        },
+        "scan" => match ws.scan.status {
+            RunStatus::Idle => Some("Run the source scan to continue."),
+            RunStatus::Running | RunStatus::Blocked => {
+                Some("Scan in progress. The source is only read, never changed.")
+            }
+            RunStatus::Done if ws.scan.stale => {
+                Some("The source changed after the snapshot. Re-validate the snapshot.")
+            }
             RunStatus::Done => None,
         },
         _ => Some(NOT_BUILT),
@@ -394,6 +406,7 @@ mod tests {
     };
 
     use super::diagnostics::{BLOCKED_DETAIL, COPIED};
+    use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::Workspace;
@@ -436,8 +449,11 @@ mod tests {
         ws: &WorkspaceState,
     ) -> (FullOutput, Option<Intent>) {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 3000.0));
+        // The window is the page plus the expanded sidebar and the page's margins, as in
+        // the probes (1464 for 1152, 984 for 672); the page stays at the origin.
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width + SHELL_AROUND_PAGE, 3000.0));
         let input = RawInput {
-            screen_rect: Some(screen),
+            screen_rect: Some(window),
             events,
             ..Default::default()
         };
@@ -741,19 +757,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 2;
-        let (s, _, _) = foot(&ctx, route("scan"), &mut page, vec![]);
+        page.max_step = 3;
+        let (s, _, _) = foot(&ctx, route("items"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Items");
+        text(&s, "Continue to Methods");
         assert_eq!(
-            click_foot(&ctx, route("scan"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("items"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("scan"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("diagnostics")))
+            click_foot(&ctx, route("items"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("scan")))
         );
-        assert_eq!(page.max_step, 2);
+        assert_eq!(page.max_step, 3);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -870,7 +886,7 @@ mod tests {
         let d1 = text(&s, "WORKSTATION-OLD").center();
         assert_eq!(
             click(&ctx, start(), &mut page, d1),
-            Some(Intent::ResetDiagnostics)
+            Some(Intent::SourceChanged)
         );
         assert_eq!(page.choice.source.as_deref(), Some("d1"));
         assert_eq!(click(&ctx, start(), &mut page, d1), None);
@@ -946,6 +962,231 @@ mod tests {
             .iter()
             .find(|(_, n)| n.label() == Some("Approved"));
         assert!(approved.expect("Approved").1.is_disabled());
+    }
+
+    /// The sidebar (240), the page's margins (2 x 24), and the probe's 24px scrollbar.
+    const SHELL_AROUND_PAGE: f32 = 312.0;
+    /// `.split`'s aside column.
+    const ASIDE: f32 = 320.0;
+
+    /// The workspace with the scan at `status`, stale when `stale`.
+    fn scanned(status: RunStatus, stale: bool) -> SimulatedWorkspace {
+        let mut ws = SimulatedWorkspace::new(1);
+        match status {
+            RunStatus::Idle | RunStatus::Blocked => {}
+            RunStatus::Running => {
+                ws.start_scan("d1");
+                ws.advance(4);
+            }
+            RunStatus::Done => {
+                ws.start_scan("d1");
+                ws.advance(10);
+            }
+        }
+        if stale {
+            ws.mark_source_changed();
+        }
+        ws
+    }
+
+    fn scan_shapes(ws: &SimulatedWorkspace, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        run_on(&ctx, route("scan"), &mut page, width, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("scan"), &mut page, width, vec![], ws.state());
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Clicks `at` on the scan page over `ws`.
+    fn click_scan(ws: &WorkspaceState, at: Pos2) -> Option<Intent> {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        let route = route("scan");
+        run_on(&ctx, route, &mut page, PAGE, vec![], ws);
+        let [a, b, c] = press(at);
+        run_on(&ctx, route, &mut page, PAGE, a, ws);
+        run_on(&ctx, route, &mut page, PAGE, b, ws);
+        run_on(&ctx, route, &mut page, PAGE, c, ws).1
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Scan: `sims.scan` idle, and done
+    /// with `scanStale`; `.split` puts the 320px aside beside the categories.
+    #[test]
+    fn scanner_matches_edge_at_1152() {
+        let s = scan_shapes(&scanned(RunStatus::Idle, false), PAGE);
+        assert_rect(&s, [943.7, 92.0, 91.0, 20.0]);
+        assert_rect(&s, [1042.8, 86.0, 109.2, 32.0]);
+        assert_rect(&s, [0.0, 160.0, 816.0, 860.0]);
+        assert_rect(&s, [710.2, 175.0, 88.8, 20.0]);
+        assert_rect(&s, [17.0, 211.0, 782.0, 10.0]);
+        assert_near(&[text(&s, "0% · 0 of 10 categories").min.y], &[229.0], 0.1);
+        assert_rect(&s, [17.0, 253.0, 782.0, 192.0]);
+        assert_rect(&s, [388.0, 293.0, 40.0, 40.0]);
+        assert_rect(&s, [17.0, 466.0, 28.0, 28.0]);
+        assert_rect(&s, [17.0, 507.0, 782.0, 1.0]);
+        assert_rect(&s, [17.0, 961.0, 28.0, 28.0]);
+        assert_near(&[text(&s, "Waiting").min.y], &[482.0], 0.1);
+        assert_rect(&s, [832.0, 160.0, 320.0, 227.0]);
+        assert_rect(&s, [832.0, 403.0, 320.0, 164.0]);
+        for (label, y) in [
+            ("ID", 224.0),
+            ("State", 280.0),
+            ("Taken", 309.0),
+            ("Method", 337.0),
+        ] {
+            assert_near(
+                &[text(&s, label).min.x, text(&s, label).min.y],
+                &[849.0, y],
+                0.1,
+            );
+        }
+        assert_near(&[text(&s, "WORKSTATION-OLD").min.x], &[955.0], 0.1);
+        assert_near(
+            &[text(&s, DOES_NOT[1]).min.y, text(&s, DOES_NOT[2]).min.y],
+            &[482.0, 530.0],
+            0.1,
+        );
+
+        let s = scan_shapes(&scanned(RunStatus::Done, true), PAGE);
+        assert_rect(&s, [0.0, 162.0, 91.0, 20.0]);
+        assert_rect(&s, [99.0, 156.0, 195.4, 32.0]);
+        assert_rect(&s, [302.4, 156.0, 114.6, 32.0]);
+        assert_rect(&s, [0.0, 208.0, 1152.0, 120.0]);
+        assert_near(&[text(&s, STALE_TITLE).min.y], &[221.0], 0.1);
+        assert_rect(&s, [41.0, 287.0, 153.4, 28.0]);
+        assert_rect(&s, [0.0, 348.0, 816.0, 660.0]);
+        assert_rect(&s, [754.2, 363.0, 44.8, 20.0]);
+        assert_rect(&s, [18.0, 400.0, 780.0, 8.0]);
+        assert_rect(&s, [17.0, 454.0, 28.0, 28.0]);
+        assert_rect(&s, [955.0, 469.0, 44.8, 20.0]);
+        text(&s, "12,480");
+        text(&s, "Today 13:48 (out of date)");
+        assert!(texts(&s).iter().all(|t| t.0 != "No snapshot yet"));
+    }
+
+    /// Edge at 984: one column (`@media (max-width:1100px)`), 16 between the cards.
+    #[test]
+    fn scanner_matches_edge_at_672() {
+        let s = scan_shapes(&scanned(RunStatus::Idle, false), 672.0);
+        assert_rect(&s, [0.0, 180.0, 91.0, 20.0]);
+        assert_rect(&s, [99.0, 174.0, 109.2, 32.0]);
+        assert_rect(&s, [0.0, 226.0, 672.0, 860.0]);
+        assert_rect(&s, [566.2, 241.0, 88.8, 20.0]);
+        assert_rect(&s, [17.0, 532.0, 28.0, 28.0]);
+        assert_rect(&s, [0.0, 1102.0, 672.0, 227.0]);
+        assert_rect(&s, [0.0, 1345.0, 672.0, 144.0]);
+        assert_near(&[text(&s, "ID").min.y], &[1166.0], 0.1);
+    }
+
+    /// `@media (max-width:1100px)`: the window, not the page, decides; 1101 splits.
+    #[test]
+    fn the_split_follows_the_window_width() {
+        let ws = scanned(RunStatus::Idle, false);
+        // A 1100 window leaves a 788 page; 1101 leaves 789.
+        let s = scan_shapes(&ws, 1100.0 - SHELL_AROUND_PAGE);
+        assert_rect(&s, [0.0, 226.0, 788.0, 860.0]);
+        let s = scan_shapes(&ws, 1101.0 - SHELL_AROUND_PAGE);
+        assert_rect(&s, [789.0 - ASIDE, 226.0, ASIDE, 227.0]);
+    }
+
+    #[test]
+    fn scanner_buttons_ask_the_workspace() {
+        let ws = scanned(RunStatus::Idle, false);
+        assert_eq!(
+            click_scan(ws.state(), pos2(1097.0, 102.0)),
+            Some(Intent::StartScan("d1".into()))
+        );
+        let ws = scanned(RunStatus::Done, false);
+        assert_eq!(
+            click_scan(ws.state(), pos2(190.0, 172.0)),
+            Some(Intent::SimulateSourceChange)
+        );
+        assert_eq!(
+            click_scan(ws.state(), pos2(360.0, 172.0)),
+            Some(Intent::StartScan("d1".into()))
+        );
+        // Stale: the change is already simulated; re-validate instead.
+        let ws = scanned(RunStatus::Done, true);
+        assert_eq!(click_scan(ws.state(), pos2(190.0, 172.0)), None);
+        assert_eq!(
+            click_scan(ws.state(), pos2(110.0, 301.0)),
+            Some(Intent::RevalidateScan)
+        );
+        let ws = scanned(RunStatus::Running, false);
+        assert_eq!(click_scan(ws.state(), pos2(1097.0, 102.0)), None);
+    }
+
+    /// The badge, bar, and tiles follow the scan; changed categories turn warn.
+    #[test]
+    fn scanner_tones_follow_the_scan() {
+        use crate::ui::theme::colors::LIGHT;
+        let s = scan_shapes(&scanned(RunStatus::Running, false), PAGE);
+        let badge = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.min.y == 175.0 && r.rect.max.x == 799.0)
+            .expect("badge");
+        assert_eq!(badge.fill, Tone::Info.colors(&LIGHT).1);
+        text(&s, "Scanning");
+        text(&s, "Scanning…");
+        text(&s, "40% · 4 of 10 categories");
+        assert_eq!(fill_at(&s, [18.0, 212.0, 312.0, 8.0]), LIGHT.primary);
+        let s = scan_shapes(&scanned(RunStatus::Done, false), PAGE);
+        text(&s, "Snapshot ready");
+        text(&s, "Valid");
+        text(&s, "Today 13:48 (current)");
+        assert_eq!(
+            fill_at(&s, [18.0, 260.0, 780.0, 8.0]),
+            Tone::Ok.solid(&LIGHT)
+        );
+        assert_eq!(fill_at(&s, [17.0, 314.0, 28.0, 28.0]), LIGHT.ok_bg);
+        let s = scan_shapes(&scanned(RunStatus::Done, true), PAGE);
+        assert_eq!(
+            fill_at(&s, [18.0, 400.0, 780.0, 8.0]),
+            Tone::Warn.solid(&LIGHT)
+        );
+        assert_eq!(fill_at(&s, [17.0, 454.0, 28.0, 28.0]), LIGHT.warn_bg);
+        assert_eq!(fill_at(&s, [17.0, 564.0, 28.0, 28.0]), LIGHT.ok_bg);
+        assert_eq!(thousands(1), "1");
+        assert_eq!(thousands(412), "412");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    /// `scanGate`: Continue waits for a current snapshot.
+    #[test]
+    fn scanner_gates_continue() {
+        let ctx = ctx();
+        for (ws, reason) in [
+            (
+                scanned(RunStatus::Idle, false),
+                Some("Run the source scan to continue."),
+            ),
+            (
+                scanned(RunStatus::Running, false),
+                Some("Scan in progress. The source is only read, never changed."),
+            ),
+            (
+                scanned(RunStatus::Done, true),
+                Some("The source changed after the snapshot. Re-validate the snapshot."),
+            ),
+            (scanned(RunStatus::Done, false), None),
+        ] {
+            let mut page = approved();
+            page.max_step = 2;
+            let (s, _, _) = foot_on(&ctx, route("scan"), &mut page, PAGE, vec![], ws.state());
+            if let Some(r) = reason {
+                text(&s, r);
+            }
+            let [a, b, c] = press(pos2(1070.0, 872.0));
+            for e in [a, b] {
+                foot_on(&ctx, route("scan"), &mut page, PAGE, e, ws.state());
+            }
+            let (_, _, go) = foot_on(&ctx, route("scan"), &mut page, PAGE, c, ws.state());
+            assert_eq!(
+                go,
+                reason.is_none().then(|| Intent::Go(route("items"))),
+                "{reason:?}"
+            );
+        }
     }
 
     /// The workspace with the diagnostics at `status` (Blocked: paused on HKLM).

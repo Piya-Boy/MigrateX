@@ -32,8 +32,14 @@ pub enum Intent {
     Confirm(Confirmation),
     /// Run the read-only diagnostics of this device (`run('diag')`).
     StartDiagnostics(String),
-    /// Forget the diagnostics run (`resetSim('diag')`): the source changed.
-    ResetDiagnostics,
+    /// The source changed (`setSrc`): forget its diagnostics and scan.
+    SourceChanged,
+    /// Scan this device from the start (`run('scan')`, Scan again).
+    StartScan(String),
+    /// Simulate a change on the source after the snapshot (`staleScan`).
+    SimulateSourceChange,
+    /// Re-read what changed since the snapshot (`revalidate`).
+    RevalidateScan,
     /// Grant administrator rights for the session (`elevate`).
     GrantElevation,
 }

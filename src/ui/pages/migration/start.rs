@@ -77,7 +77,7 @@ fn find<'a>(ws: &'a WorkspaceState, id: Option<&String>) -> Option<&'a DeviceSum
 }
 
 /// `.g2` of the Source and Destination cards, side by side when both fit 380 wide.
-/// Returns `ResetDiagnostics` when the source changed.
+/// Returns `SourceChanged` when the source changed.
 fn devices(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
     let width = ui.available_width();
     let columns = if 2.0 * DEVICE_COLUMN_MIN + GRID_GAP <= width {
@@ -151,7 +151,7 @@ fn devices(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -> Option
         // A new source starts its diagnostics over (`setSrc`).
         Some((_, id)) if page.choice.source.as_ref() != Some(&id) => {
             page.choice.source = Some(id);
-            return Some(Intent::ResetDiagnostics);
+            return Some(Intent::SourceChanged);
         }
         _ => {}
     }

@@ -22,7 +22,7 @@ Compared 2026-12-08: the `Main.dc.html` board on the Diagnostics step (`board_pr
 
 ### Deviations
 
-- PLACEHOLDER: steps 3 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 4 to 16 (3 since `scanner.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - Elevation lasts for the session, as in the mockup (`state.elevated`; neither `newMigration` nor `setSrc` clears it): after a grant, later runs and other sources no longer pause on HKLM. `SECURITY.md` §11 asks for just-in-time elevation that is not kept longer than needed, so the real adapter must not copy this; see the ROADMAP hand-off.
 - The callout's text offers to "skip this check and review a partial inventory", but neither the mockup nor the app has a skip control; the text is kept verbatim. A later slice must not assume a skip action exists.
 - Elevation is simulated, as in the mockup: Grant elevation sets a session flag and shows the "Elevation granted for this session (simulated UAC prompt)." toast; no UAC prompt runs and nothing on the device is read. The real adapter must ask for elevation just in time, for the HKLM read only (`SECURITY.md` §11).
