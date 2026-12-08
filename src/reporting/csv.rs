@@ -85,7 +85,7 @@ fn field(text: &str) -> String {
 }
 
 /// Mockup labels (`Reports.dc.html`) where the mockup has one, otherwise the method's
-/// name in `SPEC.md` §8.
+/// name in `SPEC.md` §7.
 fn method_label(method: MigrationMethod) -> &'static str {
     match method {
         MigrationMethod::FileBased => "Copy files",

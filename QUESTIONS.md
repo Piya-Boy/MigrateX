@@ -51,13 +51,14 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Trigger: §4.1 (a crate not listed in `AUTONOMOUS_MODE.md` §2)
 - Blocks: the PDF format of report export (item 14). CSV is done; HTML needs no crate; JSON waits for `serde_json` 1.0.157 (2026-12-10).
 - Context: the Reports mockup offers PDF, HTML, JSON and "CSV (items only)", with PDF selected by default. `std` cannot write PDF. Candidates (crates.io, checked 2026-12-08; none vetted or added):
-  - `pdf-writer` 0.15.0 (github.com/typst/pdf-writer): low-level PDF writing from the Typst project. Text layout and font embedding are left to the caller.
-  - `krilla` 0.8.2 (github.com/LaurenzV/krilla): high-level PDF creation built on `pdf-writer`, with font embedding and text shaping; more dependencies.
-  - `printpdf` 0.13.1 (github.com/fschutt/printpdf): high-level PDF creation, many dependencies.
-  - `genpdf` 0.2.0: last released 2021; not recommended.
+  - `pdf-writer` 0.15.0 (github.com/typst/pdf-writer), described as "A step-by-step PDF writer."
+  - `krilla` 0.8.2 (github.com/LaurenzV/krilla), described as "A high-level crate for creating PDF files."
+  - `printpdf` 0.13.1 (github.com/fschutt/printpdf), described as "Rust library for reading and writing PDF files".
+  - `genpdf` 0.2.0 (git.sr.ht/~ireas/genpdf-rs), described as "User-friendly PDF generator written in pure Rust"; last updated 2021-06-17.
+  - Descriptions are the crates.io ones. Font embedding, Thai text shaping and dependency counts were not checked for any of them; that is part of vetting the chosen crate.
   - Without a crate: print the HTML export to PDF with the system's browser or print dialog.
 - Question: Should MigrateX write PDF itself, and with which crate? Or does PDF leave Phase 1, with users printing the HTML report to PDF?
-- Recommendation: Leave PDF out of Phase 1 and make HTML the default format. The HTML report prints to PDF through any browser, and no new dependency is added. If native PDF is required, use `krilla`, since Thai text needs font embedding and shaping, and add it with the owner's approval and a vet.
+- Recommendation: Leave PDF out of Phase 1 and make HTML the default format. The HTML report prints to PDF through any browser, and no new dependency is added. If native PDF is required, the owner picks a crate; vetting then checks that it embeds fonts and shapes Thai text, which the report needs.
 - Answer:
 
 ## Resolved
