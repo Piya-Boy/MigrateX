@@ -8,7 +8,8 @@
 //! the log, or a whole log rewritten by someone who can write to it: the hash has no key.
 //!
 //! Events carry constant codes and ids only, never free text, so no secret can be logged.
-//! Ids are percent-encoded, so a tab or line break in an id cannot forge an entry.
+//! A plugin's subject is `<id>:<version>`; plugin ids cannot hold `:`. Subjects are
+//! percent-encoded, so a tab or line break in an id or version cannot forge an entry.
 
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
@@ -17,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::domain::entities::package_manifest::EntryPath;
+use crate::domain::entities::plugin::{Plugin, PluginTrust};
 use crate::domain::value_objects::check_results::ValidationVerdict;
 
 /// The longest line the writer writes and the verifier reads, newline included.
@@ -35,14 +37,39 @@ pub enum SecurityEvent {
     EntryOpenFailed { path: EntryPath },
     /// An entry's size or SHA-256 did not match the manifest.
     IntegrityFailed { path: EntryPath },
+    /// A plugin was installed, updated, rolled back or removed (`SECURITY.md` §9.4).
+    Plugin {
+        action: PluginAction,
+        id: String,
+        version: String,
+        trust: PluginTrust,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginAction {
+    Installed,
+    Updated,
+    RolledBack,
+    Removed,
 }
 
 impl SecurityEvent {
-    fn fields(&self) -> (&'static str, &str, &'static str) {
+    /// The event for `action` on `plugin` as it is now.
+    pub fn plugin(action: PluginAction, plugin: &Plugin) -> Self {
+        Self::Plugin {
+            action,
+            id: plugin.id().to_owned(),
+            version: plugin.version().to_owned(),
+            trust: plugin.trust(),
+        }
+    }
+
+    fn fields(&self) -> (&'static str, String, &'static str) {
         match self {
             Self::PackageValidation { package, verdict } => (
                 "package-validation",
-                package,
+                package.clone(),
                 match verdict {
                     ValidationVerdict::NotRun => "not-run",
                     ValidationVerdict::Passed => "passed",
@@ -50,8 +77,26 @@ impl SecurityEvent {
                     ValidationVerdict::Failed => "failed",
                 },
             ),
-            Self::EntryOpenFailed { path } => ("entry-open-failed", path.as_str(), "-"),
-            Self::IntegrityFailed { path } => ("integrity-failed", path.as_str(), "-"),
+            Self::EntryOpenFailed { path } => ("entry-open-failed", path.as_str().to_owned(), "-"),
+            Self::IntegrityFailed { path } => ("integrity-failed", path.as_str().to_owned(), "-"),
+            Self::Plugin {
+                action,
+                id,
+                version,
+                trust,
+            } => (
+                match action {
+                    PluginAction::Installed => "plugin-installed",
+                    PluginAction::Updated => "plugin-updated",
+                    PluginAction::RolledBack => "plugin-rolled-back",
+                    PluginAction::Removed => "plugin-removed",
+                },
+                format!("{id}:{version}"),
+                match trust {
+                    PluginTrust::Verified => "verified",
+                    PluginTrust::Unverified => "unverified",
+                },
+            ),
         }
     }
 }
@@ -137,6 +182,12 @@ impl<W: Write> AuditLog<W> {
         }
     }
 
+    /// The writer, for reading back what was recorded in tests.
+    #[cfg(test)]
+    pub(crate) fn into_inner(self) -> W {
+        self.out
+    }
+
     pub fn record(&mut self, at: SystemTime, event: &SecurityEvent) -> Result<(), AuditError> {
         if self.failed {
             return Err(AuditError::WriteFailedBefore);
@@ -149,7 +200,7 @@ impl<W: Write> AuditLog<W> {
         let body = format!(
             "{}\t{millis}\t{code}\t{}\t{detail}\t",
             self.end.entries,
-            encode(subject)
+            encode(&subject)
         );
         let hash = chain(&self.end.last_hash, &body);
         let line = format!("{body}{}\n", hex(&hash));
@@ -289,6 +340,36 @@ mod tests {
         assert!(lines[1].starts_with("1\t1001\tentry-open-failed\tsecurity/0.bin\t-\t"));
         assert!(lines[2].starts_with("2\t1002\tintegrity-failed\tenvironments/1.json\t-\t"));
         assert_eq!(verify(log.as_bytes()).expect("valid").entries, 3);
+    }
+
+    #[test]
+    fn plugin_events_name_the_version_and_cannot_forge_a_line() {
+        let event = |action, version: &str, trust| SecurityEvent::Plugin {
+            action,
+            id: "db-dump".to_owned(),
+            version: version.to_owned(),
+            trust,
+        };
+        let log = log_of(&[
+            event(PluginAction::Installed, "2.1.0", PluginTrust::Verified),
+            event(
+                PluginAction::Updated,
+                "2.2 beta\n1\t2",
+                PluginTrust::Unverified,
+            ),
+            event(PluginAction::RolledBack, "2.1.0", PluginTrust::Verified),
+            event(PluginAction::Removed, "2.1.0", PluginTrust::Verified),
+        ]);
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].starts_with("0\t1000\tplugin-installed\tdb-dump:2.1.0\tverified\t"));
+        assert!(
+            lines[1]
+                .starts_with("1\t1001\tplugin-updated\tdb-dump:2.2%20beta%0A1%092\tunverified\t")
+        );
+        assert!(lines[2].starts_with("2\t1002\tplugin-rolled-back\tdb-dump:2.1.0\tverified\t"));
+        assert!(lines[3].starts_with("3\t1003\tplugin-removed\tdb-dump:2.1.0\tverified\t"));
+        assert_eq!(verify(log.as_bytes()).expect("valid").entries, 4);
     }
 
     #[test]
