@@ -146,3 +146,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 15 Plugins: review docs fix | In Progress | history order wording; channels and resource limits tracked; item 2 row points to update/roll_back.
 2026-12-08 | 13 Restore: Windows variable store (registry WriteKey, private-hive fixture); stray blank log line removed | In Progress | merge of feature/windows-variable-store
 2026-12-08 | 13 Restore: SECURITY.md 17 review of registry WriteKey, private_hive, open_with | after 3727e0d: passed | test fixture dropped its folder before its hive and left temp files; fixed, leftovers removed; non-elevated host check added.
+2026-12-08 | 14 Verification: verify restored variables; 13 Manual items decided (Done = Completed with Warnings) | In Progress | merge of feature/verify-variables
