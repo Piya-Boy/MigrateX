@@ -172,3 +172,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 15 Plugin infrastructure: PluginRelease refactor and tool dependencies | In Progress | per-version tools; duplicates refused.
 2026-12-08 | 15 Plugin infrastructure: install and update events | Blocked | manage_plugins use case records plugin events; only the runtime host (Q-004) remains.
 2026-12-08 | 13 Restore engine: rollback events | In Progress | roll_back_restore use case records restore-rolled-back complete/partial; recovery events split out, blocked on Q-003 (c).
+2026-12-08 | 12 Job queue: slot held until the worker stops | In Progress | JobQueue hold/release; resume and retry refuse a held job; pause on a restore handed to item 16.
