@@ -1,13 +1,20 @@
 //! One module per application page.
 
 pub mod dashboard;
+pub mod migration;
+#[cfg(test)]
+pub mod test_support;
 
-use eframe::egui::Ui;
+use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::application::services::workspace::WorkspaceState;
+use crate::application::services::workspace::{DeviceKind, WorkspaceState};
 use crate::ui::components::badge::Tone;
-use crate::ui::components::surface;
+use crate::ui::components::{button, measure_width, surface, text};
 use crate::ui::navigation::{Page, Route};
+use crate::ui::theme;
+use crate::ui::theme::icons::Icon;
+use crate::ui::theme::spacing::{SPACE_1, SPACE_4};
+use crate::ui::theme::typography;
 
 /// What a page asks the shell to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,18 +28,29 @@ pub enum Intent {
     },
     /// An info toast with this text (`toast(msg, 'info')`).
     Inform(&'static str),
+    /// Ask before acting (`confirm`); the shell words the dialog from the state.
+    Confirm(Confirmation),
+}
+
+/// What a confirmation dialog asks about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmation {
+    /// Start the MigrateX Agent on the wizard's destination (`approveAgent`).
+    ApproveAgent,
 }
 
 /// The pages' view state, kept while the user moves between them.
 #[derive(Default)]
 pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
+    pub migration: migration::MigrationPage,
 }
 
 /// Draws the page for `route` in the shell's `.page` column.
 pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -> Option<Intent> {
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
+        Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -53,4 +71,64 @@ fn placeholder(ui: &mut Ui, route: Route) {
             |_| {},
         );
     });
+}
+
+/// `.ph`: the title block (`.ph-t`: `h1.t-page`, then `p.t-sub` 4 below), then the
+/// actions (`.ph-a`) at the end of the row, 16 apart. When both do not fit, the actions
+/// wrap to a line of their own, 16 below, and the title block takes the whole width,
+/// wrapping the subtitle (`flex-wrap:wrap`). `actions` runs once hidden to measure.
+pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str, mut actions: impl FnMut(&mut Ui)) {
+    let p = theme::palette(ui);
+    let width = ui.available_width();
+    let natural = typography::T_SUB
+        .galley(ui, subtitle, p.text2, None)
+        .size()
+        .x
+        .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
+    let actions_width = measure_width(ui, ("ph-measure", title), &mut actions);
+    let one_line = natural + SPACE_4 + actions_width <= width;
+    let block_width = natural.min(width);
+    let top = ui.cursor().top();
+    let left = ui.cursor().left();
+    let block =
+        ui.allocate_ui_with_layout(vec2(block_width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(block_width);
+            ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
+            text::text(ui, typography::T_PAGE, p.text, title);
+            let wrap = (block_width < natural).then_some(block_width);
+            let sub = typography::T_SUB.galley(ui, subtitle, p.text2, wrap);
+            let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
+            ui.painter().galley(rect.min, sub, p.text2);
+        });
+    let actions_rect = if one_line {
+        Rect::from_min_size(
+            pos2(left + width - actions_width, top),
+            vec2(actions_width, button::HEIGHT),
+        )
+    } else {
+        let y = block.response.rect.bottom() + SPACE_4;
+        Rect::from_min_size(pos2(left, y), vec2(actions_width, button::HEIGHT))
+    };
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .id_salt(("ph-actions", title))
+            .max_rect(actions_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    actions(&mut row);
+    let bottom = block.response.rect.bottom().max(actions_rect.bottom());
+    ui.allocate_rect(
+        Rect::from_min_max(pos2(left, top), pos2(left + width, bottom)),
+        Sense::hover(),
+    );
+}
+
+/// A device's tile icon (`d.icon`).
+pub fn device_icon(kind: DeviceKind) -> Icon {
+    match kind {
+        DeviceKind::Desktop => Icon::Devices,
+        DeviceKind::Laptop => Icon::Laptop,
+        DeviceKind::Server => Icon::Server,
+        DeviceKind::Drive => Icon::Drive,
+    }
 }

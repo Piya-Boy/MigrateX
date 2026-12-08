@@ -5,12 +5,8 @@ mod customize;
 pub mod layout;
 mod widgets;
 
-use std::fmt::Debug;
-use std::hash::Hash;
-
 use eframe::egui::{
-    Align, CursorIcon, Id, Layout as EguiLayout, Rect, RectAlign, Sense, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Align, CursorIcon, Id, Layout as EguiLayout, Rect, RectAlign, Sense, Ui, UiBuilder, Vec2, vec2,
 };
 
 use self::customize::Change;
@@ -18,20 +14,18 @@ use self::layout::{Layout, Slot, Visibility, WidgetId};
 use super::Intent;
 use crate::application::services::workspace::WorkspaceState;
 use crate::ui::components::badge::{self, Tone};
-use crate::ui::components::button::{self, Button};
-use crate::ui::components::{Lead, overlay, surface, text};
+use crate::ui::components::button::Button;
+use crate::ui::components::surface::stretch_row;
+use crate::ui::components::{Lead, measure_width, overlay, surface};
 use crate::ui::theme::colors;
 use crate::ui::theme::icons::{self, Icon};
-use crate::ui::theme::spacing::{SPACE_1, SPACE_2, SPACE_4};
+use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2, SPACE_4};
 use crate::ui::theme::{self, typography};
 
 /// `.dash`: 12 columns, 16 apart, rows 16 apart.
 const COLUMNS: usize = 12;
 const GAP: f32 = SPACE_4;
-/// `.page{gap:20px}` between the header and the grid.
-const PAGE_GAP: f32 = 20.0;
-/// `.ph{gap:16px}` between the title block and the actions.
-const HEADER_GAP: f32 = SPACE_4;
+
 /// Header button icons, `size="14"`; the Add widget menu, `width:240px`.
 const HEADER_ICON: f32 = 14.0;
 const ADD_MENU_WIDTH: f32 = 240.0;
@@ -95,56 +89,9 @@ fn drop_dragged(ui: &Ui, page: &mut DashboardPage, change: &mut Option<Change>) 
     }
 }
 
-/// `.ph`: the title and subtitle, then the actions at the end of the row; when both do
-/// not fit, the actions wrap to a line of their own (`flex-wrap:wrap`).
+/// `.ph`: the title and subtitle, then the actions (`.ph-a`).
 fn header(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
-    let p = theme::palette(ui);
-    let width = ui.available_width();
-    let title_width = typography::T_SUB
-        .galley(ui, SUBTITLE, p.text2, None)
-        .size()
-        .x
-        .max(
-            typography::T_PAGE
-                .galley(ui, "Dashboard", p.text, None)
-                .size()
-                .x,
-        );
-    let actions_width = measure_width(ui, "ph-measure", |ui| actions(ui, page, &mut None));
-    let one_line = title_width + HEADER_GAP + actions_width <= width;
-    let top = ui.cursor().top();
-    let left = ui.cursor().left();
-    let block = ui.allocate_ui_with_layout(
-        vec2(title_width.min(width), 0.0),
-        EguiLayout::top_down(Align::Min),
-        |ui| {
-            ui.set_width(title_width.min(width));
-            ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
-            text::text(ui, typography::T_PAGE, p.text, "Dashboard");
-            text::text(ui, typography::T_SUB, p.text2, SUBTITLE);
-        },
-    );
-    let actions_rect = if one_line {
-        Rect::from_min_size(
-            pos2(left + width - actions_width, top),
-            vec2(actions_width, button::HEIGHT),
-        )
-    } else {
-        let y = block.response.rect.bottom() + HEADER_GAP;
-        Rect::from_min_size(pos2(left, y), vec2(actions_width, button::HEIGHT))
-    };
-    let mut row = ui.new_child(
-        UiBuilder::new()
-            .id_salt("ph-actions")
-            .max_rect(actions_rect)
-            .layout(EguiLayout::left_to_right(Align::Center)),
-    );
-    actions(&mut row, page, intent);
-    let bottom = block.response.rect.bottom().max(actions_rect.bottom());
-    ui.allocate_rect(
-        Rect::from_min_max(pos2(left, top), pos2(left + width, bottom)),
-        Sense::hover(),
-    );
+    super::page_header(ui, "Dashboard", SUBTITLE, |ui| actions(ui, page, intent));
 }
 
 /// `.ph-a`: Add widget (when a widget is removed), Customize, New Migration; 8 apart.
@@ -185,60 +132,6 @@ fn actions(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
     {
         *intent = Some(Intent::NewMigration);
     }
-}
-
-/// The width `add` takes in a row, from a hidden pass.
-fn measure_width(ui: &mut Ui, salt: impl Hash + Debug, add: impl FnOnce(&mut Ui)) -> f32 {
-    // Only the width counts; a right-to-left cursor has no finite left edge.
-    let rect = Rect::from_min_size(ui.max_rect().min, vec2(f32::INFINITY, 0.0));
-    let mut m = ui.new_child(
-        UiBuilder::new()
-            .id_salt(salt)
-            .max_rect(rect)
-            .layout(EguiLayout::left_to_right(Align::Center))
-            .invisible(),
-    );
-    add(&mut m);
-    m.min_rect().width()
-}
-
-/// Cells side by side, each `(x offset, width)`, all as tall as the tallest: a CSS grid
-/// row (`align-items:stretch`). `add(i, ui, height)` draws cell `i`; `height` is `None`
-/// in the hidden pass that measures it, then the row height.
-pub(super) fn stretch_row(
-    ui: &mut Ui,
-    salt: impl Hash + Debug + Copy,
-    cells: &[(f32, f32)],
-    mut add: impl FnMut(usize, &mut Ui, Option<f32>),
-) {
-    let origin = ui.cursor().min;
-    let cell = |x: f32, w: f32, h: f32| Rect::from_min_size(origin + vec2(x, 0.0), vec2(w, h));
-    let mut height: f32 = 0.0;
-    for (i, &(x, w)) in cells.iter().enumerate() {
-        let mut m = ui.new_child(
-            UiBuilder::new()
-                .id_salt((salt, "measure", i))
-                .max_rect(cell(x, w, f32::INFINITY))
-                .layout(EguiLayout::top_down(Align::Min))
-                .invisible(),
-        );
-        add(i, &mut m, None);
-        height = height.max(m.min_rect().height());
-    }
-    for (i, &(x, w)) in cells.iter().enumerate() {
-        let mut c = ui.new_child(
-            UiBuilder::new()
-                .id_salt((salt, "cell", i))
-                .max_rect(cell(x, w, height))
-                .layout(EguiLayout::top_down(Align::Min)),
-        );
-        add(i, &mut c, Some(height));
-    }
-    let right = cells.iter().map(|(x, w)| x + w).fold(0.0, f32::max);
-    ui.allocate_rect(
-        Rect::from_min_size(origin, vec2(right, height)),
-        Sense::hover(),
-    );
 }
 
 /// `.dash`: widgets in order, each `span` columns wide, starting a new row when it does
@@ -461,7 +354,9 @@ mod tests {
     use crate::ui::components::DOT;
     use crate::ui::navigation::{Page, Route};
     use crate::ui::pages::dashboard::layout::Span;
+    use crate::ui::pages::test_support::{assert_near, rects, text, texts};
     use crate::ui::theme::colors::LIGHT;
+    use crate::ui::theme::spacing::SPACE_1;
 
     /// The probe's `.page` (`dash_probe.py` at a 1176px viewport): 1152 wide.
     const PAGE: f32 = 1152.0;
@@ -534,50 +429,6 @@ mod tests {
             .filter(|r| r.fill == LIGHT.surface && r.stroke.width == 1.0 && r.rect.height() > 250.0)
             .map(|r| [r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()])
             .collect()
-    }
-
-    fn rects(shapes: &[Shape]) -> Vec<eframe::egui::epaint::RectShape> {
-        fn walk(s: &Shape, out: &mut Vec<eframe::egui::epaint::RectShape>) {
-            match s {
-                Shape::Rect(r) => out.push(r.clone()),
-                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        shapes.iter().for_each(|s| walk(s, &mut out));
-        out
-    }
-
-    fn texts(shapes: &[Shape]) -> Vec<(String, Rect)> {
-        fn walk(s: &Shape, out: &mut Vec<(String, Rect)>) {
-            match s {
-                Shape::Text(t) => out.push((
-                    t.galley.text().to_owned(),
-                    Rect::from_min_size(t.pos, t.galley.size()),
-                )),
-                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        shapes.iter().for_each(|s| walk(s, &mut out));
-        out
-    }
-
-    fn text(shapes: &[Shape], label: &str) -> Rect {
-        texts(shapes)
-            .into_iter()
-            .find(|t| t.0 == label)
-            .map(|t| t.1)
-            .unwrap_or_else(|| panic!("no {label}"))
-    }
-
-    fn assert_near(actual: &[f32], expected: &[f32], tolerance: f32) {
-        assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
-        for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).abs() <= tolerance, "{actual:?} vs {expected:?}");
-        }
     }
 
     /// The default layout's grid: rows of 2 and 2 and 2, each as tall as its tallest
@@ -1257,7 +1108,7 @@ mod tests {
         let shapes = settle(&ctx, &mut DashboardPage::default(), 900.0);
         let sub = text(&shapes, SUBTITLE);
         let customize = text(&shapes, "Customize");
-        assert!(customize.top() > sub.bottom() + HEADER_GAP, "{customize:?}");
+        assert!(customize.top() > sub.bottom() + SPACE_4, "{customize:?}");
     }
 
     #[test]

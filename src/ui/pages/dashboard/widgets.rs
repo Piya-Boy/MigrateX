@@ -6,14 +6,14 @@ use eframe::egui::{
 };
 
 use super::layout::WidgetId;
-use super::stretch_row;
 use crate::application::services::workspace::{
-    DeviceKind, EventKind, JobStatus, Metric, Validation, WorkspaceState, format_size,
+    EventKind, JobStatus, Metric, Validation, WorkspaceState, format_size,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
+use crate::ui::components::surface::stretch_row;
 use crate::ui::components::table::{self, Col, Table};
-use crate::ui::components::{DOT, button_name, focus_ring, surface, text};
+use crate::ui::components::{DOT, button_name, focus_ring, measure_width, surface, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::Intent;
 use crate::ui::theme::colors;
@@ -344,7 +344,7 @@ fn ico_row(
     // The `.grow` text takes what the icon and the end group leave and wraps there; the
     // row is as tall as the taller of the text and the icon (`align-items:center`).
     let width = ui.available_width();
-    let end = super::measure_width(ui, ("ico_row", title), |ui| {
+    let end = measure_width(ui, ("ico_row", title), |ui| {
         ui.spacing_mut().item_spacing = vec2(SPACE_2_5, 0.0);
         add_end(ui);
     });
@@ -387,12 +387,7 @@ fn ico_row(
 fn devices(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     let p = theme::palette(ui);
     for d in ws.devices.iter().take(DEVICE_ROWS) {
-        let icon = match d.kind {
-            DeviceKind::Desktop => Icon::Devices,
-            DeviceKind::Laptop => Icon::Laptop,
-            DeviceKind::Server => Icon::Server,
-            DeviceKind::Drive => Icon::Drive,
-        };
+        let icon = crate::ui::pages::device_icon(d.kind);
         let sub = format!("{} · {}", d.role.label(), d.address);
         let (rect, response) = ico_row(
             ui,
@@ -456,7 +451,7 @@ fn device_actions(ui: &mut Ui, count: &str, intent: &mut Option<Intent>) {
         }
     };
     let width = ui.available_width();
-    let buttons_width = super::measure_width(ui, "device actions", |ui| buttons(ui, &mut None));
+    let buttons_width = measure_width(ui, "device actions", |ui| buttons(ui, &mut None));
     let widest = |text: &str| T_CAP.galley(ui, text, color, None).size().x;
     let max_content = widest(count);
     let min_content = count.split_whitespace().map(widest).fold(0.0, f32::max);

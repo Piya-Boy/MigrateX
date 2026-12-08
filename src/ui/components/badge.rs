@@ -86,6 +86,7 @@ fn badge_box<'a>(icon: Option<Lead>, label: &'a str, border: Border) -> Inline<'
         border,
         lead: icon,
         label,
+        trail: None,
         sense: Sense::hover(),
         square: false,
     }
@@ -127,6 +128,7 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
         border: Border::None,
         lead: None,
         label,
+        trail: None,
         sense: Sense::hover(),
         square: false,
     }
@@ -157,6 +159,7 @@ pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response 
         border: Border::Solid,
         lead: icon,
         label,
+        trail: None,
         sense: Sense::click(),
         square: false,
     }
@@ -195,6 +198,7 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
         border: Border::Solid,
         lead: icon,
         label,
+        trail: None,
         sense: Sense::click(),
         square: false,
     }

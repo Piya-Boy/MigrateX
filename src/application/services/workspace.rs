@@ -92,6 +92,8 @@ impl DeviceRole {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceSummary {
+    /// Stable within the workspace; the wizard keeps its picks by it.
+    pub id: String,
     pub name: String,
     pub kind: DeviceKind,
     pub role: DeviceRole,
@@ -100,6 +102,14 @@ pub struct DeviceSummary {
     /// How it is reached, as the Devices page names it (`LAN`, `Network Drive`).
     pub connection: String,
     pub online: bool,
+    /// Operating system and edition, as last reported (`Windows 11 Pro 23H2`).
+    pub os: String,
+    /// The MigrateX Agent's state on it (`Running · v0.9.2`, `On demand`).
+    pub agent: String,
+    /// The last snapshot of its software (`SNAP-0412 · today 13:48`), or `—`.
+    pub snapshot: String,
+    /// Free space on its first disk, in GB.
+    pub free_gb: u64,
 }
 
 /// A package's last integrity check.

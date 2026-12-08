@@ -15,6 +15,8 @@ pub const SPACE_1_5: f32 = 6.0;
 pub const SPACE_2_5: f32 = 10.0;
 pub const SPACE_3_5: f32 = 14.0;
 
+/// `.page{gap:20px}` between a page's sections.
+pub const PAGE_GAP: f32 = 20.0;
 pub const CONTENT_PADDING: f32 = SPACE_6;
 /// Lower bound of the 16–20px card padding range.
 pub const CARD_PADDING: f32 = SPACE_4;

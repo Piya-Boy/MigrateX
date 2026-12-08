@@ -1,5 +1,7 @@
 //! User-facing operations.
 
+pub mod choose_devices;
+
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "used by the Scanner page (item 16)")
