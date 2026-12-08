@@ -16,7 +16,7 @@ Generated from a vendored font, not downloaded:
 |---|---|---|---|
 | `InterTabularFigures.ttf` | `InterVariable.ttf` above | `scripts/fonts/tabular_figures.py` (fontTools 4.68.0) | `11d9b3671fc0e3ca09ca1fbacd31458419d3341ea9a3d6f8ab9f7e6b3df024e0` |
 
-It holds only the glyphs of Inter's `tnum` feature (`zero.tf` … `nine.tf`, and the `.tf` forms of the space, no-break space, `- , . : ; ( ) [ ] { } * + < = > ~ ± × ÷ − ≈ ≠ ≤ ≥`), mapped to those characters, with the `wght` axis kept. The browser applies the whole feature, so a hyphen or a space in tabular text has its tabular advance too. egui applies no optional OpenType features, so this face stands in for `font-variant-numeric:tabular-nums`. It is a Modified Version under the OFL: Inter declares no Reserved Font Name, and the face is renamed "Inter Tabular Figures" anyway. Inter's license covers it. The script is deterministic; after updating Inter, run it again and update the hash.
+It holds only the glyphs of Inter's `tnum` feature (`zero.tf` … `nine.tf`, and the `.tf` forms of the space, no-break space, punctuation space (U+2008), `- , . : ; ( ) [ ] { } * + < = > ~ ± × ÷ − ≈ ≠ ≤ ≥`), mapped to those characters, with the `wght` axis kept. The browser applies the whole feature, so a hyphen or a space in tabular text has its tabular advance too. egui applies no optional OpenType features, so this face stands in for `font-variant-numeric:tabular-nums`. It is a Modified Version under the OFL: Inter declares no Reserved Font Name, and the face is renamed "Inter Tabular Figures" anyway. Inter's license covers it. The script is deterministic; after updating Inter, run it again and update the hash.
 
 | License file | Font |
 |---|---|
