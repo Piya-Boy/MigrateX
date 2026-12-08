@@ -5,7 +5,7 @@ use std::fmt;
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::migration_item::{ItemId, MigrationMethod};
 use crate::domain::entities::migration_plan::PlanBlocker;
-use crate::domain::entities::plugin::PluginPermission;
+use crate::domain::entities::plugin::{PluginPermission, ToolDependency};
 use crate::domain::entities::transfer_session::{TransferMethod, TransferState};
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
@@ -214,6 +214,8 @@ pub enum PluginError {
     NotInHistory(String),
     /// The same permission is declared twice.
     DuplicatePermission(PluginPermission),
+    /// The same tool is declared twice.
+    DuplicateDependency(ToolDependency),
     /// The plugin does not declare this permission, so it cannot be granted or revoked.
     NotDeclared(PluginPermission),
     /// Enabling needs every declared permission granted; these are not.
@@ -231,6 +233,9 @@ impl fmt::Display for PluginError {
             Self::SameVersion => f.write_str("the plugin already has this version"),
             Self::Pinned => f.write_str("the plugin is pinned to its version; unpin it to update"),
             Self::NotInHistory(v) => write!(f, "version {v:?} was not installed before"),
+            Self::DuplicateDependency(t) => {
+                write!(f, "tool {:?} is declared twice", t.as_str())
+            }
             Self::DuplicatePermission(p) => write!(f, "permission {:?} is declared twice", p.scope),
             Self::NotDeclared(p) => write!(f, "plugin does not declare permission {:?}", p.scope),
             Self::PermissionsNotGranted(p) => {
