@@ -1801,6 +1801,48 @@ mod tests {
         }
     }
 
+    /// Edge with WSL 2 approved too (the app capture's Approve all required): the
+    /// restart line, longer than "No restart is planned.", wraps once more at 672 and
+    /// makes the cards 272 tall; at 1152 nothing moves.
+    #[test]
+    fn preview_restart_matches_edge() {
+        use crate::application::services::workspace::Decision;
+        let mut ws = preview_ws();
+        ws.set_dependency("wsl2", Decision::Install);
+        let s = preview_shapes(&mut approved(), ws.state(), PAGE);
+        text(&s, preview::RESTART);
+        assert_eq!(text(&s, "18").min, pos2(889.0, 191.0));
+        for r in [[0.0, 1162.0, 568.0, 204.0], [584.0, 1162.0, 568.0, 204.0]] {
+            assert_rect(&s, r);
+        }
+        for (x, y) in [
+            (17.0, 1213.0),
+            (17.0, 1245.0),
+            (17.0, 1277.0),
+            (17.0, 1325.0),
+            (601.0, 1213.0),
+            (601.0, 1261.0),
+            (601.0, 1309.0),
+        ] {
+            assert_rect(&s, [x, y, 24.0, 24.0]);
+        }
+        let s = preview_shapes(&mut approved(), ws.state(), NARROW);
+        for r in [[0.0, 1542.0, 328.0, 272.0], [344.0, 1542.0, 328.0, 272.0]] {
+            assert_rect(&s, r);
+        }
+        for (x, y) in [
+            (17.0, 1593.0),
+            (17.0, 1641.0),
+            (17.0, 1689.0),
+            (17.0, 1757.0),
+            (361.0, 1593.0),
+            (361.0, 1681.0),
+            (361.0, 1749.0),
+        ] {
+            assert_rect(&s, [x, y, 24.0, 24.0]);
+        }
+    }
+
     /// The risk chips and the filter (names only) pick the rows; a filter matching none
     /// shows the empty state, whose Clear filters brings them back; a chevron opens and
     /// closes a row's steps; the effects follow the backups, WSL 2 and the guided items;
