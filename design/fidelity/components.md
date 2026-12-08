@@ -68,6 +68,41 @@ Compared: a fragment with each class, rendered by `scripts/fidelity/probe.py` in
 - `.log` scrolls with egui's scroll bar, not the browser's.
 - `.stack` segments wider than the remaining track are cut at its end; CSS would shrink every segment (`flex-shrink`). The mockups' segments sum to 100% or less.
 
+## Form Controls (2026-12-08)
+
+Compared: a fragment with each control (`.field` with a select and an input, a placeholder input, `.input.err`, a disabled input, `.search`, three `.chk`, three switches, a range, two `.seg`, `.tabs` with a count and an icon, three `.opt`), rendered by `scripts/fidelity/probe.py` in two 420px columns, against the same layout in the app, Light and Dark, at 96 DPI. `diff.ps1 -Threshold 16 -Mask` marked the differences; each marked shape was zoomed or sampled. What remains is text antialiasing (glyph boxes agree within 1px) and edge feathering. Unit tests in `src/ui/components/form.rs` pin the measured sizes, colors, and click and keyboard behavior.
+
+| Class | Size (Edge) | Color | Result |
+|---|---|---|---|
+| `.field` | Match: label 20, gap 6, control 32 (58) | Match | Match |
+| `.input`, `.err`, `[disabled]`, placeholder | Match: 32 high, text 11px in | Match | Match |
+| `.input.t-mono` | 13px JetBrains Mono (computed) | Match | Not compared on screen |
+| `.search` | Match: text 31px in, icon at (9, 9) | Match | Match |
+| `.select` | Match: 32 high, text 15px in | Match; arrow sampled | Match (closed) |
+| `.chk`, checkbox | Match: box 16 at +1, label 24px in, 18px lines | Edge's native colors sampled, both themes | Match |
+| `.switch` | Match: 36×20, knob 16 at 2 or 18 | Match | Match |
+| range | Match: 20 high with margins, track 8, thumb 16 | Edge's native colors sampled | Match |
+| `.seg` | Match: 132.72 wide for S/M/L/XL, buttons 26 | Match | Match |
+| `.tabs`, `.cnt` | Match: 36 high, Overview 83.02, Items 94.78 | Match | Match |
+| `.opt`, `.on`, `[disabled]` | Match: 64 high for two lines and a tile | Match | Match |
+
+### Findings
+
+- `:is(.mx,.page) button{color:inherit;font-size:13px}` outranks `.tab`: tabs render 13px in `text`. `.seg button` comes later with the same specificity and keeps 12px `text2`.
+- `.cnt` inherits the tab's weight 500.
+- `.input` comes after `.t-mono` in `shared.css`, so a mono input is 13px, not 12px.
+- `.opt:hover:not([disabled])` outranks `.opt.on`: a hovered selected option shows a `border2` border while its 1px `primary` inset shadow stays.
+- Chromium pads a `<select>`'s text 4px inside its own padding (15px from the box edge).
+- Native controls: Edge draws the checkbox, the select arrow, and the range with its own colors, not the page's. The app draws them from colors sampled in both themes (`CheckColors`; range track `#EFEFEF` with a `#B2B2B2` border, `primary` fill and thumb). The range thumb shows about 7.4px of radius at its edge pixels, and the check mark sits inside the box less 1px.
+
+### Approximations
+
+- The select's open list: Edge shows an OS list, which a screenshot cannot capture. The app opens a `.menu`-style popup (`elev`, `border2`, radius 10, `pop` shadow) and marks the current option with a check. Arrow keys step through options while the select has focus.
+- Native hover and pressed states of the checkbox, select, and range were not sampled; the app does not change them on hover.
+- `.switch[disabled]` fades the whole control as one layer; egui fades each shape, which would turn the knob grey. No mockup disables a switch, so `switch` has no disabled state.
+- Text selection color and caret follow egui (caret 1px in `text`).
+- `.textarea` and radio inputs: no mockup uses them; not ported.
+
 ### Not Yet Ported
 
-Insets (no mockup uses `.inset`), the drop zone (`.dz`), inputs, selects, search, switches, checkboxes, radios, segmented controls, tabs, option cards, tables, menus, modals, drawers, toasts, tooltips, and the stepper. Each lands with its own section here.
+Insets (no mockup uses `.inset`), the drop zone (`.dz`), tables, menus, modals, drawers, toasts, tooltips, and the stepper. Each lands with its own section here.
