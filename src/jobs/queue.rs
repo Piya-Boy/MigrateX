@@ -57,7 +57,7 @@ pub enum QueueError {
     /// A retry names other devices than the failed job. A retry on another
     /// destination needs a new plan and compatibility check, not this retry.
     OtherDevices(JobId),
-    /// A resume named another destination than the job's.
+    /// A start, run or resume named another destination than the job's.
     OtherDestination(JobId),
     /// The job's destination cannot receive it now (`SECURITY.md` §14: revalidate
     /// the destination before resuming).
@@ -97,7 +97,7 @@ impl fmt::Display for QueueError {
                 id.as_str()
             ),
             Self::OtherDestination(id) => {
-                write!(f, "job {} resumes only on its own destination", id.as_str())
+                write!(f, "job {} runs only on its own destination", id.as_str())
             }
             Self::DestinationNotReady(id, blockers) => write!(
                 f,
@@ -186,9 +186,18 @@ impl JobQueue {
         Ok(())
     }
 
-    /// Start a queued job now, ahead of its place, if a slot is free.
-    pub fn start(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+    /// Start a queued job now, ahead of its place, if its destination can receive it
+    /// and a slot is free. `destination` is that device as it is now: a queued job may
+    /// wait long after its plan was checked (`SPEC.md` §5: offline devices are never
+    /// available destinations). A refused job keeps its place.
+    pub fn start(
+        &mut self,
+        id: &JobId,
+        destination: &Device,
+        at: SystemTime,
+    ) -> Result<(), QueueError> {
         let position = self.queue_position(id)?;
+        self.check_destination(id, destination)?;
         self.ensure_slot()?;
         self.advance(id, JobState::Preparing, at)?;
         self.queued.remove(position);
@@ -196,22 +205,45 @@ impl JobQueue {
     }
 
     /// Start queued jobs in queue order until every slot is taken. Returns those started.
-    pub fn start_next(&mut self, at: SystemTime) -> Result<Vec<JobId>, QueueError> {
+    /// `devices` are the devices as they are now. The first job whose destination is
+    /// not among them or cannot receive it stops the starts, so the queue order holds.
+    pub fn start_next(
+        &mut self,
+        devices: &[Device],
+        at: SystemTime,
+    ) -> Result<Vec<JobId>, QueueError> {
         let mut started = Vec::new();
         while self.active() < self.limit.get() {
             let Some(id) = self.queued.first().cloned() else {
                 break;
             };
-            self.start(&id, at)?;
+            let job = self
+                .job(&id)
+                .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
+            let wanted = &job.plan().destination.id;
+            let Some(destination) = devices.iter().find(|d| d.id == *wanted) else {
+                break;
+            };
+            if self.check_destination(&id, destination).is_err() {
+                break;
+            }
+            self.start(&id, destination, at)?;
             started.push(id);
         }
         Ok(started)
     }
 
-    /// A prepared job begins running. A paused job is resumed with [`Self::resume`],
-    /// which checks for a free slot.
-    pub fn run(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+    /// A prepared job begins running, which begins writing to the destination, so the
+    /// destination is checked again: preparing can take long. A paused job is resumed
+    /// with [`Self::resume`], which checks for a free slot.
+    pub fn run(
+        &mut self,
+        id: &JobId,
+        destination: &Device,
+        at: SystemTime,
+    ) -> Result<(), QueueError> {
         self.require(id, JobState::Preparing)?;
+        self.check_destination(id, destination)?;
         self.advance(id, JobState::Running, at)
     }
 
@@ -230,16 +262,7 @@ impl JobQueue {
         at: SystemTime,
     ) -> Result<(), QueueError> {
         self.require(id, JobState::Paused)?;
-        let job = self
-            .job(id)
-            .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
-        if job.plan().destination.id != destination.id {
-            return Err(QueueError::OtherDestination(id.clone()));
-        }
-        let blockers = destination.destination_blockers();
-        if !blockers.is_empty() {
-            return Err(QueueError::DestinationNotReady(id.clone(), blockers));
-        }
+        self.check_destination(id, destination)?;
         self.ensure_slot()?;
         self.advance(id, JobState::Running, at)
     }
@@ -335,6 +358,21 @@ impl JobQueue {
         Ok(())
     }
 
+    /// `destination`, as it is now, is the job's destination and can receive it.
+    fn check_destination(&self, id: &JobId, destination: &Device) -> Result<(), QueueError> {
+        let job = self
+            .job(id)
+            .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
+        if job.plan().destination.id != destination.id {
+            return Err(QueueError::OtherDestination(id.clone()));
+        }
+        let blockers = destination.destination_blockers();
+        if !blockers.is_empty() {
+            return Err(QueueError::DestinationNotReady(id.clone(), blockers));
+        }
+        Ok(())
+    }
+
     fn ensure_slot(&self) -> Result<(), QueueError> {
         if self.active() >= self.limit.get() {
             return Err(QueueError::LimitReached(self.limit));
@@ -378,6 +416,11 @@ mod tests {
 
     fn destination() -> Device {
         device("new-pc", DeviceRole::Destination)
+    }
+
+    /// The devices as they are now.
+    fn devices() -> Vec<Device> {
+        vec![source(), destination()]
     }
 
     fn snapshot() -> ScanSnapshot {
@@ -428,7 +471,9 @@ mod tests {
 
     /// Run `s` to a failed state.
     fn failed(queue: &mut JobQueue, s: &str) {
-        queue.start(&id(s), UNIX_EPOCH).expect("started");
+        queue
+            .start(&id(s), &destination(), UNIX_EPOCH)
+            .expect("started");
         queue.fail(&id(s), UNIX_EPOCH).expect("failed");
     }
 
@@ -444,14 +489,17 @@ mod tests {
     fn queued_jobs_start_in_order_up_to_the_limit() {
         let mut queue = queue(2, &["a", "b", "c"]);
         assert_eq!(
-            queue.start_next(UNIX_EPOCH).expect("started"),
+            queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
             [id("a"), id("b")]
         );
         assert_eq!(queue.queued(), [id("c")]);
         assert_eq!(state(&queue, "a"), JobState::Preparing);
-        assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), []);
         assert_eq!(
-            queue.start(&id("c"), UNIX_EPOCH),
+            queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
+            []
+        );
+        assert_eq!(
+            queue.start(&id("c"), &destination(), UNIX_EPOCH),
             Err(QueueError::LimitReached(
                 ParallelLimit::new(2).expect("limit")
             ))
@@ -462,14 +510,16 @@ mod tests {
     #[test]
     fn a_job_can_start_ahead_of_its_place() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.start(&id("b"), UNIX_EPOCH).expect("started");
+        queue
+            .start(&id("b"), &destination(), UNIX_EPOCH)
+            .expect("started");
         assert_eq!(queue.queued(), [id("a")]);
         assert_eq!(
-            queue.start(&id("b"), UNIX_EPOCH),
+            queue.start(&id("b"), &destination(), UNIX_EPOCH),
             Err(QueueError::NotQueued(id("b")))
         );
         assert_eq!(
-            queue.start(&id("x"), UNIX_EPOCH),
+            queue.start(&id("x"), &destination(), UNIX_EPOCH),
             Err(QueueError::UnknownJob(id("x")))
         );
     }
@@ -486,17 +536,25 @@ mod tests {
             .expect("at the front");
         queue.reorder(&id("b"), Move::Later).expect("at the back");
         assert_eq!(queue.queued(), [id("c"), id("a"), id("b")]);
-        assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), [id("c")]);
+        assert_eq!(
+            queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
+            [id("c")]
+        );
     }
 
     #[test]
     fn a_paused_job_frees_its_slot_and_needs_one_to_resume() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.start_next(UNIX_EPOCH).expect("started");
-        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
+        queue
+            .run(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("running");
         queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
         assert_eq!(queue.active(), 0);
-        assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), [id("b")]);
+        assert_eq!(
+            queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
+            [id("b")]
+        );
         assert_eq!(
             queue.resume(&id("a"), &destination(), UNIX_EPOCH),
             Err(QueueError::LimitReached(
@@ -513,11 +571,95 @@ mod tests {
         assert_eq!(queue.active(), 2);
     }
 
+    /// A queued job for another destination, `nas`.
+    fn job_for_nas(s: &str) -> MigrationJob {
+        let mut plan = plan();
+        plan.destination = device("nas", DeviceRole::Destination);
+        MigrationJob::new(id(s), plan, &snapshot()).expect("ready")
+    }
+
+    #[test]
+    fn starting_and_running_check_the_destination_again() {
+        let mut queue = queue(2, &["a"]);
+        let mut offline = destination();
+        offline.status = ConnectionStatus::Offline;
+        assert_eq!(
+            queue.start(&id("a"), &offline, UNIX_EPOCH),
+            Err(QueueError::DestinationNotReady(
+                id("a"),
+                vec![DestinationBlocker::Offline]
+            ))
+        );
+        let other = device("other-pc", DeviceRole::Destination);
+        assert_eq!(
+            queue.start(&id("a"), &other, UNIX_EPOCH),
+            Err(QueueError::OtherDestination(id("a")))
+        );
+        assert_eq!(queue.queued(), [id("a")], "a refused job keeps its place");
+        assert_eq!(queue.active(), 0);
+
+        queue
+            .start(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("started");
+        let mut untrusted = destination();
+        untrusted.trust = TrustState::Untrusted;
+        assert_eq!(
+            queue.run(&id("a"), &untrusted, UNIX_EPOCH),
+            Err(QueueError::DestinationNotReady(
+                id("a"),
+                vec![DestinationBlocker::NotTrusted]
+            ))
+        );
+        assert_eq!(
+            queue.run(&id("a"), &other, UNIX_EPOCH),
+            Err(QueueError::OtherDestination(id("a")))
+        );
+        assert_eq!(state(&queue, "a"), JobState::Preparing);
+        queue
+            .run(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("running");
+    }
+
+    #[test]
+    fn a_job_whose_destination_is_away_holds_the_queue() {
+        let mut queue = JobQueue::new(ParallelLimit::new(3).expect("limit"));
+        queue.enqueue(job_for_nas("a")).expect("queued");
+        queue.enqueue(job("b")).expect("queued");
+        // The NAS is not among the devices.
+        assert_eq!(
+            queue
+                .start_next(&devices(), UNIX_EPOCH)
+                .expect("nothing failed"),
+            []
+        );
+        let mut nas = device("nas", DeviceRole::Destination);
+        nas.status = ConnectionStatus::Offline;
+        let mut with_nas = devices();
+        with_nas.push(nas.clone());
+        assert_eq!(
+            queue
+                .start_next(&with_nas, UNIX_EPOCH)
+                .expect("nothing failed"),
+            []
+        );
+        assert_eq!(queue.queued(), [id("a"), id("b")]);
+        assert_eq!(queue.active(), 0);
+        nas.status = ConnectionStatus::Online;
+        with_nas.pop();
+        with_nas.push(nas);
+        assert_eq!(
+            queue.start_next(&with_nas, UNIX_EPOCH).expect("started"),
+            [id("a"), id("b")]
+        );
+    }
+
     #[test]
     fn resuming_checks_the_destination_again() {
         let mut queue = queue(2, &["a"]);
-        queue.start_next(UNIX_EPOCH).expect("started");
-        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
+        queue
+            .run(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("running");
         queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
         let other = device("other-pc", DeviceRole::Destination);
         assert_eq!(
@@ -554,17 +696,21 @@ mod tests {
     #[test]
     fn running_a_paused_job_is_refused_so_the_limit_holds() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.start_next(UNIX_EPOCH).expect("started");
-        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
+        queue
+            .run(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("running");
         queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
-        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
         assert_eq!(
-            queue.run(&id("a"), UNIX_EPOCH),
+            queue.run(&id("a"), &destination(), UNIX_EPOCH),
             Err(QueueError::WrongState(id("a"), JobState::Paused))
         );
         assert_eq!(state(&queue, "a"), JobState::Paused);
         assert_eq!(queue.active(), 1);
-        queue.run(&id("b"), UNIX_EPOCH).expect("prepared");
+        queue
+            .run(&id("b"), &destination(), UNIX_EPOCH)
+            .expect("prepared");
         assert_eq!(
             queue.resume(&id("b"), &destination(), UNIX_EPOCH),
             Err(QueueError::WrongState(id("b"), JobState::Running))
@@ -577,7 +723,7 @@ mod tests {
         queue.cancel(&id("b"), UNIX_EPOCH).expect("cancelled");
         assert_eq!(queue.queued(), [id("a")]);
         assert_eq!(state(&queue, "b"), JobState::Cancelled);
-        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
         queue.cancel(&id("a"), UNIX_EPOCH).expect("cancelled");
         assert_eq!(queue.active(), 0);
         assert!(matches!(
@@ -604,8 +750,10 @@ mod tests {
     #[test]
     fn success_comes_only_from_recorded_outcomes() {
         let mut queue = queue(1, &["a"]);
-        queue.start_next(UNIX_EPOCH).expect("started");
-        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.start_next(&devices(), UNIX_EPOCH).expect("started");
+        queue
+            .run(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("running");
         let editor = ItemId::new("app:editor").expect("id");
         queue
             .record(&id("a"), &editor, CompletionState::Completed)

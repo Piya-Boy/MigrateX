@@ -165,3 +165,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 14 Reporting: HTML review fix | In Progress | transfer method labels are the TransferCfg mockup's card titles.
 2026-12-08 | 12 Job management: destination revalidation on resume | In Progress | resume takes the destination as it is now; checkpoint row split, integrity moved to the persistence row.
 2026-12-08 | 12 Job management: checkpoint contents and recovery validation | In Progress | MigrationJob::checkpoint and recovery::checkpoint::validate.
+2026-12-08 | 12 Job management: destination recheck on start and run | In Progress | start, run and resume share one check; start_next holds at a blocked head.
