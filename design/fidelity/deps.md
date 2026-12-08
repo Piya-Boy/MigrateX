@@ -4,7 +4,7 @@ Compared 2026-12-09.
 
 **Edge reference.** The `Main.dc.html` board on the Dependencies step, rendered by Edge (`board_probe.py --replace "page: 'dashboard', step: 'start'" "page: 'migration', step: 'deps'"`). The fourteen items Select recommended picks are seeded, with Windows Subsystem for Linux 2 skipped and the Build Tools approved (`--replace "sel: {}, methods: {}, depDec: {}" "sel: { … }, methods: { … }, depDec: { wsl2: 'skip', vsbuild: 'approve' }"`), in two states:
 - every item on its recommended method: screenshots, Light and Dark;
-- Visual Studio Code and PostgreSQL without a method: probe boxes at 1464 and 984.
+- no method chosen (`methods: {}`): probe boxes at 1464 and 984. Nothing is set to Skip, so the same six dependencies are needed.
 
 **App capture.** The app at 1440×900 and 96 DPI, driven by `capture.ps1` through the earlier steps as for `methods.md`, then Apply recommended, Continue, Skip on Windows Subsystem for Linux 2, and Install on destination on the Build Tools.
 
@@ -32,6 +32,7 @@ Compared 2026-12-09.
 ### Deviations
 
 - PLACEHOLDER: steps 7 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- The mockup names each decision group (`role="group" aria-label="Decision for {{d.name}}"`); `form::seg` sets no group name, so a screen reader hears the same "Install on destination" and "Skip" on every card without the dependency's name.
 
 ### Approximations
 
@@ -42,6 +43,7 @@ Compared 2026-12-09.
 
 - The PostGIS card below the 760px crop by screenshot: its boxes are pinned by `deps_match_edge_at_1152` and `deps_match_edge_at_672`.
 - Hover and focus rings.
+- The stepper's completed steps: the Edge seed starts at `maxStep: 0`, so Diagnostics to Methods render dimmed there, while the app reached the step through them. The stepper is compared in `new-migration.md`.
 
 ### Hand-offs
 
