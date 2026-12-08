@@ -556,6 +556,30 @@ impl<'a> Item<'a> {
 
 /// `.seg button{height:26px}`.
 const SEG_BUTTON_HEIGHT: f32 = 26.0;
+/// `.seg button{padding:0 10px}`; a leading icon is 14 wide, 6 from the label.
+const SEG_PAD_X: f32 = 10.0;
+const SEG_ICON: f32 = 14.0;
+const SEG_ICON_GAP: f32 = 6.0;
+/// `.seg{padding:2px;gap:2px}`.
+const SEG_INSET: f32 = 2.0;
+
+/// The width [`seg`] takes for `items`, to place it before drawing it.
+pub fn seg_width(ui: &Ui, items: &[Item<'_>]) -> f32 {
+    let text = typography::control(12.0, 500.0);
+    let buttons: f32 = items
+        .iter()
+        .map(|item| {
+            let label = text
+                .galley(ui, item.label, Color32::PLACEHOLDER, None)
+                .size()
+                .x;
+            let icon = item.icon.map_or(0.0, |_| SEG_ICON + SEG_ICON_GAP);
+            2.0 * SEG_PAD_X + icon + label
+        })
+        .sum();
+    let gaps = SEG_INSET * items.len().saturating_sub(1) as f32;
+    buttons + gaps + 2.0 * (SEG_INSET + BORDER)
+}
 
 /// `.seg`: a `surface2` group (2px padding and gap, a `border` border, radius 8) of
 /// 26px buttons in 12px 500 `text2`; the selected one is `surface` (`border2` in Dark)
@@ -569,9 +593,9 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
         .fill(p.surface2)
         .stroke(Stroke::new(BORDER, p.border))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(2))
+        .inner_margin(Margin::same(SEG_INSET as i8))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+            ui.spacing_mut().item_spacing = vec2(SEG_INSET, 0.0);
             // The row is as tall as its buttons, not `interact_size`.
             ui.spacing_mut().interact_size.y = SEG_BUTTON_HEIGHT;
             ui.horizontal(|ui| {
@@ -580,13 +604,13 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
                     let shadow = ui.painter().add(Shape::Noop);
                     let r = super::Inline {
                         height: SEG_BUTTON_HEIGHT,
-                        pad_x: 10.0,
+                        pad_x: SEG_PAD_X,
                         min_width: 0.0,
                         radius: 6,
                         text,
-                        gap: 6.0,
+                        gap: SEG_ICON_GAP,
                         border: super::Border::None,
-                        lead: item.icon.map(|icon| super::Lead::Icon(icon, 14.0)),
+                        lead: item.icon.map(|icon| super::Lead::Icon(icon, SEG_ICON)),
                         label: item.label,
                         note: None,
                         trail: None,
@@ -1004,6 +1028,22 @@ mod tests {
         let mut out = ctx.run_ui(RawInput::default(), |ui| {
             let w = select_width(ui, &["All", "Supported", "Partial", "Unsupported"]);
             assert!((w - 123.0).abs() <= 0.1, "{w}");
+        });
+        out.textures_delta.clear();
+    }
+    /// Edge sizes the Dependencies decision 191.38 wide; an icon adds 20 to a button.
+    #[test]
+    fn seg_width_matches_edge() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            let items = [Item::new("Install on destination"), Item::new("Skip")];
+            let w = seg_width(ui, &items);
+            assert!((w - 191.38).abs() <= 0.01, "{w}");
+            let one = seg_width(ui, &items[1..]);
+            assert!((one - 50.91).abs() <= 0.01, "{one}");
+            let iconed = seg_width(ui, &[Item::new("Skip").icon(Icon::Check)]);
+            assert!((iconed - one - 20.0).abs() <= 0.01, "{iconed}");
         });
         out.textures_delta.clear();
     }

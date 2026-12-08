@@ -445,6 +445,88 @@ impl CatalogItem {
     }
 }
 
+/// Whether the destination already has a dependency (`dest` in the mockup).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepState {
+    Present,
+    Missing,
+    Outdated,
+}
+
+impl DepState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Present => "Present",
+            Self::Missing => "Missing",
+            Self::Outdated => "Outdated",
+        }
+    }
+}
+
+/// The user's decision on a dependency the destination lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Install it on the destination.
+    Install,
+    Skip,
+}
+
+/// A runtime or Windows feature that items need on the destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dependency {
+    pub id: String,
+    pub name: String,
+    /// Ids of the items that need it.
+    pub needs: Vec<String>,
+    pub dest: DepState,
+    pub info: String,
+    /// Only one the destination lacks takes a decision; nothing is installed without one.
+    pub decision: Option<Decision>,
+}
+
+impl Dependency {
+    /// Missing or outdated on the destination.
+    pub fn needs_decision(&self) -> bool {
+        self.dest != DepState::Present
+    }
+
+    /// Needs a decision and has none yet.
+    pub fn pending(&self) -> bool {
+        self.needs_decision() && self.decision.is_none()
+    }
+}
+
+/// The dependencies the items to migrate need (selected, and not set to Skip), in
+/// order, each with the names of those items in the order it lists them.
+pub fn needed_dependencies(state: &WorkspaceState) -> Vec<(&Dependency, Vec<&str>)> {
+    let active: Vec<&CatalogItem> = state
+        .items
+        .iter()
+        .filter(|i| i.selected && i.method != Some(Method::Skip))
+        .collect();
+    state
+        .dependencies
+        .iter()
+        .filter_map(|d| {
+            let names: Vec<&str> = d
+                .needs
+                .iter()
+                .filter_map(|id| active.iter().find(|i| &i.id == id))
+                .map(|i| i.name.as_str())
+                .collect();
+            (!names.is_empty()).then_some((d, names))
+        })
+        .collect()
+}
+
+/// Needed dependencies still waiting for a decision.
+pub fn pending_dependencies(state: &WorkspaceState) -> usize {
+    needed_dependencies(state)
+        .iter()
+        .filter(|(d, _)| d.pending())
+        .count()
+}
+
 /// Selected items without a method yet.
 pub fn unset_methods(items: &[CatalogItem]) -> usize {
     items
@@ -492,6 +574,8 @@ pub struct WorkspaceState {
     pub scan: Scan,
     /// What the scan found, and what is selected to migrate.
     pub items: Vec<CatalogItem>,
+    /// What the items need on the destination, with the user's decisions.
+    pub dependencies: Vec<Dependency>,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -579,6 +663,15 @@ pub trait Workspace {
 
     /// Deselects every item (also when a new migration starts).
     fn clear_selection(&mut self);
+
+    /// Decides on a dependency the destination lacks; one it has is refused.
+    fn set_dependency(&mut self, id: &str, decision: Decision);
+
+    /// Approves installing each of `ids` the destination lacks.
+    fn approve_dependencies(&mut self, ids: &[String]);
+
+    /// Forgets every dependency decision (a new migration).
+    fn reset_dependencies(&mut self);
 
     /// Sets or clears a selected item's method. A method the item does not offer, or an
     /// item not selected, is refused. Deselecting an item clears its method.
@@ -748,6 +841,7 @@ mod tests {
                 taken: String::new(),
             },
             items: vec![],
+            dependencies: vec![],
             tick: 0,
         };
         assert_eq!(

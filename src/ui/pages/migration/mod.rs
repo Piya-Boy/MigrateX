@@ -3,6 +3,7 @@
 //! (`NewMigration.dc.html`); the other steps are PLACEHOLDER cards whose Continue stays
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
+mod deps;
 mod diagnostics;
 mod items;
 mod methods;
@@ -14,7 +15,7 @@ use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2,
 use std::borrow::Cow;
 
 use crate::application::services::workspace::{
-    DeviceRole, RunStatus, WorkspaceState, unset_methods,
+    DeviceRole, RunStatus, WorkspaceState, pending_dependencies, unset_methods,
 };
 use crate::application::use_cases::choose_devices::{DeviceChoice, SetupBlocker};
 use crate::ui::components::badge::Tone;
@@ -183,6 +184,7 @@ pub fn show(
         "scan" => scanner::show(ui, page, ws),
         "items" => items::show(ui, page, ws),
         "methods" => methods::show(ui, ws),
+        "deps" => deps::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -265,6 +267,18 @@ fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<Cow<'
             Cow::Owned(format!(
                 "{unset} selected item{plural} still need a migration method."
             ))
+        });
+    }
+    if key == "deps" {
+        // `stepGate`: "1 dependency needs" / "2 dependencies need".
+        let pending = pending_dependencies(ws);
+        return (pending > 0).then(|| {
+            let (noun, verb) = if pending == 1 {
+                ("dependency", "needs")
+            } else {
+                ("dependencies", "need")
+            };
+            Cow::Owned(format!("{pending} {noun} {verb} your decision."))
         });
     }
     fixed_blocker(key, page, ws).map(Cow::Borrowed)
@@ -446,7 +460,7 @@ mod tests {
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
-    use crate::application::services::workspace::{Method, Workspace};
+    use crate::application::services::workspace::{Decision, Method, Workspace};
     use crate::ui::pages::test_support::{assert_near, rects, text, texts};
 
     /// The 1152px page at the 1440 window (Edge: `board_probe.py Main.dc.html … 1464`).
@@ -805,19 +819,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 5;
-        let (s, _, _) = foot(&ctx, route("deps"), &mut page, vec![]);
+        page.max_step = 6;
+        let (s, _, _) = foot(&ctx, route("package"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Package");
+        text(&s, "Continue to Backup");
         assert_eq!(
-            click_foot(&ctx, route("deps"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("package"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("deps"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("methods")))
+            click_foot(&ctx, route("package"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("deps")))
         );
-        assert_eq!(page.max_step, 5);
+        assert_eq!(page.max_step, 6);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1462,6 +1476,268 @@ mod tests {
         run_on(&ctx, route("methods"), &mut page, width, vec![], ws);
         let (out, _) = run_on(&ctx, route("methods"), &mut page, width, vec![], ws);
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// The recommended items, Windows Subsystem for Linux 2 skipped and the Build
+    /// Tools approved: the state the Dependencies probe seeds.
+    fn deps_ws() -> SimulatedWorkspace {
+        let mut ws = methods_ws();
+        ws.set_method("vscode", None);
+        ws.set_method("pg", None);
+        ws.set_dependency("wsl2", Decision::Skip);
+        ws.set_dependency("vsbuild", Decision::Install);
+        ws
+    }
+
+    /// Two frames of Dependencies over `ws`, the destination chosen.
+    fn deps_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let mut page = approved();
+        run_on(&ctx, route("deps"), &mut page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("deps"), &mut page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Clicks each point in turn on Dependencies at 1152; the intents they raise.
+    fn click_deps(ws: &WorkspaceState, clicks: &[Pos2]) -> Vec<Intent> {
+        let ctx = ctx();
+        let mut page = approved();
+        let route = route("deps");
+        run_on(&ctx, route, &mut page, PAGE, vec![], ws);
+        let mut intents = Vec::new();
+        for &at in clicks {
+            let [a, b, c] = press(at);
+            for events in [a, b, c, vec![]] {
+                intents.extend(run_on(&ctx, route, &mut page, PAGE, events, ws).1);
+            }
+        }
+        intents
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Dependencies with the recommended
+    /// items selected, WSL 2 skipped and the Build Tools approved.
+    #[test]
+    fn deps_match_edge_at_1152() {
+        let ws = deps_ws();
+        let s = deps_shapes(ws.state(), PAGE);
+        assert_rect(&s, [980.59, 86.0, 171.41, 32.0]);
+        for x in [0.0, 292.0, 584.0, 876.0] {
+            assert_rect(&s, [x, 160.0, 276.0, 74.0]);
+        }
+        for (label, value, x) in [
+            ("Detected", "6", 13.0),
+            ("Already present", "2", 305.0),
+            ("Need a decision", "2", 597.0),
+            ("Approved to install", "1", 889.0),
+        ] {
+            assert_eq!(text(&s, label).min, pos2(x, 173.0), "{label}");
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == value && t.1.min == pos2(x, 191.0));
+            assert!(found, "{label} value {value}");
+        }
+        for (y, h) in [
+            (254.0, 110.0),
+            (376.0, 92.0),
+            (480.0, 92.0),
+            (584.0, 92.0),
+            (688.0, 92.0),
+            (792.0, 92.0),
+        ] {
+            assert_rect(&s, [0.0, y, 1152.0, h]);
+        }
+        // The decision: `.seg` 191.38 wide at the right, its buttons 3px down.
+        for y in [271.0, 497.0, 601.0, 809.0] {
+            assert_rect_within(&s, [943.63, y, 191.38, 32.0], 0.01);
+            assert_rect_within(&s, [1087.09, y + 3.0, 44.91, 26.0], 0.01);
+        }
+        for y in [393.0, 705.0] {
+            let none = texts(&s)
+                .into_iter()
+                .find(|t| t.0 == "No action needed" && t.1.min.y == y)
+                .expect("No action needed");
+            assert_near(&[none.1.min.x], &[1017.52 + 17.0], 0.02);
+        }
+        assert_rect(&s, [17.0, 271.0, 32.0, 32.0]);
+        // Each state's tile and badge: Missing in `err`, Outdated in `warn`.
+        let light = crate::ui::theme::colors::LIGHT;
+        for (y, fill) in [
+            (271.0, light.err_bg),
+            (393.0, light.ok_bg),
+            (601.0, light.warn_bg),
+        ] {
+            let tile = rects(&s)
+                .into_iter()
+                .find(|r| r.rect.min == pos2(17.0, y) && r.rect.width() == 32.0)
+                .expect("tile");
+            assert_eq!(tile.fill, fill, "tile at {y}");
+        }
+        for (label, count) in [("Missing", 3), ("Present", 2), ("Outdated", 1)] {
+            assert_eq!(
+                texts(&s).iter().filter(|t| t.0 == label).count(),
+                count,
+                "{label}"
+            );
+        }
+        let name = text(&s, "Windows Subsystem for Linux 2");
+        assert_near(
+            &[name.min.x, name.min.y, name.width()],
+            &[63.0, 271.0, 217.44],
+            0.01,
+        );
+        assert_rect_within(&s, [288.44, 271.0, 60.58, 20.0], 0.05);
+        assert_eq!(
+            text(&s, "Windows feature plus 240 MB kernel. Restart required.").min,
+            pos2(63.0, 293.0)
+        );
+        assert_eq!(text(&s, "Needed by: Docker Desktop").min, pos2(63.0, 313.0));
+        let warning = text(
+            &s,
+            "If skipped, these items may fail or run with limits: Docker Desktop.",
+        );
+        assert_eq!(warning.min, pos2(63.0, 331.0));
+        // Only the skipped one warns; the approved Build Tools does not.
+        assert_eq!(
+            texts(&s)
+                .iter()
+                .filter(|t| t.0.starts_with("If skipped"))
+                .count(),
+            1
+        );
+        text(
+            &s,
+            "Needed by: Rust toolchain (rustup), Python 3.12 + virtualenvs",
+        );
+        text(&s, "Needed by: PostgreSQL 16");
+    }
+
+    /// Edge at 984: the subtitle wraps, the button drops under it, the stats stay four
+    /// across, and winget's long "Needed by" wraps to a second line.
+    #[test]
+    fn deps_match_edge_at_672() {
+        let ws = deps_ws();
+        let s = deps_shapes(ws.state(), NARROW);
+        assert_rect(&s, [0.0, 174.0, 171.41, 32.0]);
+        for x in [0.0, 172.0, 344.0, 516.0] {
+            assert_rect(&s, [x, 226.0, 156.0, 74.0]);
+        }
+        for (y, h) in [
+            (320.0, 110.0),
+            (442.0, 92.0),
+            (546.0, 92.0),
+            (650.0, 92.0),
+            (754.0, 108.0),
+            (874.0, 92.0),
+        ] {
+            assert_rect(&s, [0.0, y, 672.0, h]);
+        }
+        for y in [337.0, 563.0, 667.0, 891.0] {
+            assert_rect_within(&s, [463.63, y, 191.38, 32.0], 0.01);
+            assert_rect_within(&s, [466.63, y + 3.0, 138.47, 26.0], 0.01);
+        }
+        let needs = texts(&s)
+            .into_iter()
+            .find(|t| t.0.starts_with("Needed by: Visual Studio Code"))
+            .expect("winget's needs");
+        // Its own order, Docker before Python, as Edge lists them.
+        assert_eq!(
+            needs.0,
+            "Needed by: Visual Studio Code, Git for Windows, Node.js (nvm-windows), \
+             Rust toolchain (rustup), Docker Desktop, Python 3.12 + virtualenvs"
+        );
+        assert_near(&[needs.1.min.y, needs.1.height()], &[813.0, 32.0], 0.01);
+        assert!(needs.1.width() <= 460.52);
+    }
+
+    /// The decisions raise their intents once; Approve all asks for the pending ones
+    /// and is off with none left.
+    #[test]
+    fn deps_controls_ask_once() {
+        let ws = deps_ws();
+        let approve = pos2(1066.0, 102.0);
+        assert_eq!(
+            click_deps(ws.state(), &[approve]),
+            [Intent::ApproveDependencies(vec![
+                "vcredist".into(),
+                "pgext".into()
+            ])]
+        );
+        // WSL 2's Install, the Build Tools' Skip, the redistributable's Install; picking
+        // the decision already made asks nothing.
+        let intents = click_deps(
+            ws.state(),
+            &[
+                pos2(1015.0, 287.0),
+                pos2(1109.0, 513.0),
+                pos2(1015.0, 617.0),
+                pos2(1109.0, 287.0),
+                pos2(1015.0, 513.0),
+            ],
+        );
+        assert_eq!(
+            intents,
+            [
+                Intent::SetDependency("wsl2".into(), Decision::Install),
+                Intent::SetDependency("vsbuild".into(), Decision::Skip),
+                Intent::SetDependency("vcredist".into(), Decision::Install),
+            ]
+        );
+        let mut all = deps_ws();
+        all.approve_dependencies(&["vcredist".into(), "pgext".into()]);
+        assert!(click_deps(all.state(), &[approve]).is_empty());
+    }
+
+    /// "No action needed" with its check is 117.48 wide, as in Edge.
+    #[test]
+    fn deps_no_action_width_matches_edge() {
+        let ctx = ctx();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let w = deps::no_action_width(ui);
+            assert!((w - 117.48).abs() <= 0.02, "{w}");
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Nothing that needs a dependency: the empty state; the gate counts the pending.
+    #[test]
+    fn deps_without_needs_and_the_gate() {
+        let mut ws = methods_ws();
+        ws.set_method("pg", None);
+        let s = deps_shapes(SimulatedWorkspace::new(1).state(), PAGE);
+        text(&s, deps::NONE_TITLE);
+        text(
+            &s,
+            "The selected items do not need extra runtimes. You can continue.",
+        );
+        assert_eq!(
+            texts(&s).iter().filter(|t| t.0 == "0").count(),
+            4,
+            "the four stats"
+        );
+        assert!(texts(&s).iter().all(|t| t.0 != deps::INSTALL));
+        let page = approved();
+        assert_eq!(
+            blocked("deps", &page, SimulatedWorkspace::new(1).state()),
+            None
+        );
+        assert_eq!(
+            blocked("deps", &page, ws.state()).as_deref(),
+            Some("4 dependencies need your decision.")
+        );
+        ws.approve_dependencies(&["wsl2".into(), "vsbuild".into(), "vcredist".into()]);
+        let s = deps_shapes(ws.state(), PAGE);
+        let approved = texts(&s)
+            .into_iter()
+            .find(|t| t.1.min == pos2(889.0, 191.0))
+            .expect("Approved to install");
+        assert_eq!(approved.0, "3");
+        assert_eq!(
+            blocked("deps", &page, ws.state()).as_deref(),
+            Some("1 dependency needs your decision.")
+        );
+        // Skipping PostgreSQL drops PostGIS: nothing is left to decide.
+        ws.set_method("pg", Some(Method::Skip));
+        assert_eq!(blocked("deps", &page, ws.state()), None);
     }
 
     /// Clicks each point in turn on Migration Methods (one idle frame after each, so a

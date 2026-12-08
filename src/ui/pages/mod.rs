@@ -7,7 +7,7 @@ pub mod test_support;
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::application::services::workspace::{DeviceKind, Method, WorkspaceState};
+use crate::application::services::workspace::{Decision, DeviceKind, Method, WorkspaceState};
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
 use crate::ui::navigation::{Page, Route};
@@ -52,6 +52,10 @@ pub enum Intent {
     SetMethod(String, Option<Method>),
     /// Give unset rows their recommended method (`applyRec`).
     ApplyRecommendedMethods,
+    /// Install or skip a dependency on the destination (`setDep`).
+    SetDependency(String, Decision),
+    /// Approve installing these dependencies (`approveDeps`).
+    ApproveDependencies(Vec<String>),
     /// Grant administrator rights for the session (`elevate`).
     GrantElevation,
 }
