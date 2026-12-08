@@ -3,7 +3,7 @@
 
 use eframe::egui::{Align, Layout, Sense, Ui, vec2};
 
-use super::MigrationPage;
+use super::{MigrationPage, NAME_LINE, NAME_TEXT, RowPad, check_row, wrapped};
 use crate::application::services::workspace::{DeviceRole, DeviceSummary, WorkspaceState};
 use crate::application::use_cases::choose_devices::{self, CheckStatus};
 use crate::ui::components::badge::{self, Tone};
@@ -15,7 +15,7 @@ use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::{Confirmation, Intent, device_icon, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
-use crate::ui::theme::spacing::{PAGE_GAP, SPACE_0_5, SPACE_1_5, SPACE_2, SPACE_3, SPACE_4};
+use crate::ui::theme::spacing::{PAGE_GAP, SPACE_0_5, SPACE_1_5, SPACE_2, SPACE_4};
 use crate::ui::theme::typography::{self, TextSpec};
 
 const SUBTITLE: &str = "Choose the PC to read from and the PC to restore to. Scanning is read-only: nothing on the source is changed.";
@@ -29,30 +29,40 @@ const BUTTON_ICON: f32 = 14.0;
 const BADGE_ICON: f32 = 12.0;
 const OPT_ICO: f32 = 32.0;
 const OPT_ICON: f32 = 16.0;
-const CHECK_ICO: f32 = 28.0;
-const CHECK_ICON: f32 = 15.0;
-/// `<b style="font-size:13px">` on the 20px line; the status `font-size:12px`.
-const NAME_LINE: f32 = 20.0;
-const NAME_TEXT: TextSpec = TextSpec::new(13.0, NAME_LINE, 700.0);
+/// The status `font-size:12px`.
 const STATUS_TEXT: TextSpec = TextSpec::new(12.0, 20.0, 400.0);
-/// A route row: `padding:10px 0;border-bottom:1px`, children 12 apart; the agent row
-/// `padding-top:14px`.
-const CHECK_PAD: f32 = 10.0;
-const AGENT_PAD: f32 = 14.0;
+/// A route row: `padding:10px 0;border-bottom:1px`; the agent row `padding-top:14px`.
+const ROUTE_ROW: RowPad = RowPad {
+    top: 10.0,
+    bottom: 10.0,
+    gap: 0.0,
+};
+const AGENT_ROW: RowPad = RowPad {
+    top: 14.0,
+    bottom: 0.0,
+    gap: 0.0,
+};
 const RULE: f32 = 1.0;
 
 pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
-    page_header(ui, "New Migration", SUBTITLE, |ui| {
-        let r = Button::new("Discover devices")
-            .icon(Icon::Radio, BUTTON_ICON)
-            .show(ui);
-        if r.clicked() {
-            intent = Some(Intent::Go(Route::new(Page::Devices, "discovery")));
-        }
-    });
-    devices(ui, page, ws);
+    page_header(
+        ui,
+        "New Migration",
+        &[typography::Run::plain(SUBTITLE)],
+        |ui| {
+            let r = Button::new("Discover devices")
+                .icon(Icon::Radio, BUTTON_ICON)
+                .show(ui);
+            if r.clicked() {
+                intent = Some(Intent::Go(Route::new(Page::Devices, "discovery")));
+            }
+        },
+    );
+    if let Some(reset) = devices(ui, page, ws) {
+        intent = Some(reset);
+    }
     if route_check(ui, page, ws) {
         intent = Some(Intent::Confirm(Confirmation::ApproveAgent));
     }
@@ -67,7 +77,8 @@ fn find<'a>(ws: &'a WorkspaceState, id: Option<&String>) -> Option<&'a DeviceSum
 }
 
 /// `.g2` of the Source and Destination cards, side by side when both fit 380 wide.
-fn devices(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) {
+/// Returns `ResetDiagnostics` when the source changed.
+fn devices(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
     let width = ui.available_width();
     let columns = if 2.0 * DEVICE_COLUMN_MIN + GRID_GAP <= width {
         2
@@ -137,9 +148,14 @@ fn devices(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) {
     }
     match picked {
         Some((DeviceRole::Destination, id)) => page.choice.destination = Some(id),
-        Some((_, id)) => page.choice.source = Some(id),
-        None => {}
+        // A new source starts its diagnostics over (`setSrc`).
+        Some((_, id)) if page.choice.source.as_ref() != Some(&id) => {
+            page.choice.source = Some(id);
+            return Some(Intent::ResetDiagnostics);
+        }
+        _ => {}
     }
+    None
 }
 
 /// Draws the rest of a row at its end (`.sp` then the item).
@@ -181,13 +197,6 @@ fn option(ui: &mut Ui, d: &DeviceSummary, on: bool, role: DeviceRole) {
             );
         }
     });
-}
-
-/// Text that wraps at the width it is given.
-fn wrapped(ui: &mut Ui, spec: TextSpec, color: eframe::egui::Color32, s: &str) {
-    let g = spec.galley(ui, s, color, Some(ui.available_width()));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
-    ui.painter().galley(rect.min, g, color);
 }
 
 /// The Route check card; returns whether "Review and approve" was clicked.
@@ -263,7 +272,7 @@ fn route_check(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> bool {
                     CheckStatus::Review => (Tone::Warn, Icon::Alert, "Review"),
                     CheckStatus::Blocked => (Tone::Err, Icon::Xc, "Blocked"),
                 };
-                check_row(ui, CHECK_PAD, CHECK_PAD, tone, icon, title, body, |ui| {
+                check_row(ui, ROUTE_ROW, tone, icon, title, body, |ui| {
                     badge::badge(ui, tone, None, label);
                 });
                 let (rule, _) =
@@ -288,8 +297,7 @@ fn route_check(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> bool {
             };
             check_row(
                 ui,
-                AGENT_PAD,
-                0.0,
+                AGENT_ROW,
                 tone,
                 Icon::Shield,
                 "MigrateX Agent on the destination",
@@ -305,34 +313,4 @@ fn route_check(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> bool {
         });
     });
     clicked
-}
-
-/// A route row: the 28px tile, the title over its text, and `end` at the row's end,
-/// all top-aligned, `top` and `bottom` padding around them.
-#[allow(clippy::too_many_arguments)]
-fn check_row(
-    ui: &mut Ui,
-    top: f32,
-    bottom: f32,
-    tone: Tone,
-    icon: Icon,
-    title: &str,
-    body: &str,
-    end: impl FnOnce(&mut Ui),
-) {
-    let p = theme::palette(ui);
-    ui.add_space(top);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing = vec2(SPACE_3, 0.0);
-        surface::ico(ui, tone, icon, CHECK_ICO, CHECK_ICON);
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            end(ui);
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                text::text(ui, NAME_TEXT, p.text, title);
-                wrapped(ui, typography::T_SUB, p.text2, body);
-            });
-        });
-    });
-    ui.add_space(bottom);
 }

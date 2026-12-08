@@ -91,7 +91,9 @@ fn drop_dragged(ui: &Ui, page: &mut DashboardPage, change: &mut Option<Change>) 
 
 /// `.ph`: the title and subtitle, then the actions (`.ph-a`).
 fn header(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
-    super::page_header(ui, "Dashboard", SUBTITLE, |ui| actions(ui, page, intent));
+    super::page_header(ui, "Dashboard", &[typography::Run::plain(SUBTITLE)], |ui| {
+        actions(ui, page, intent)
+    });
 }
 
 /// `.ph-a`: Add widget (when a widget is removed), Customize, New Migration; 8 apart.

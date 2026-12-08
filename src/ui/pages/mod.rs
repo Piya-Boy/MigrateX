@@ -9,12 +9,12 @@ use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::application::services::workspace::{DeviceKind, WorkspaceState};
 use crate::ui::components::badge::Tone;
-use crate::ui::components::{button, measure_width, surface, text};
+use crate::ui::components::{measure_size, surface, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
-use crate::ui::theme::spacing::{SPACE_1, SPACE_4};
-use crate::ui::theme::typography;
+use crate::ui::theme::spacing::{SPACE_1, SPACE_2, SPACE_4};
+use crate::ui::theme::typography::{self, Run};
 
 /// What a page asks the shell to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +30,12 @@ pub enum Intent {
     Inform(&'static str),
     /// Ask before acting (`confirm`); the shell words the dialog from the state.
     Confirm(Confirmation),
+    /// Run the read-only diagnostics of this device (`run('diag')`).
+    StartDiagnostics(String),
+    /// Forget the diagnostics run (`resetSim('diag')`): the source changed.
+    ResetDiagnostics,
+    /// Grant administrator rights for the session (`elevate`).
+    GrantElevation,
 }
 
 /// What a confirmation dialog asks about.
@@ -74,19 +80,29 @@ fn placeholder(ui: &mut Ui, route: Route) {
 }
 
 /// `.ph`: the title block (`.ph-t`: `h1.t-page`, then `p.t-sub` 4 below), then the
-/// actions (`.ph-a`) at the end of the row, 16 apart. When both do not fit, the actions
-/// wrap to a line of their own, 16 below, and the title block takes the whole width,
-/// wrapping the subtitle (`flex-wrap:wrap`). `actions` runs once hidden to measure.
-pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str, mut actions: impl FnMut(&mut Ui)) {
+/// actions (`.ph-a`, 8 apart, centered on their tallest) at the end of the row, 16 apart,
+/// both at the top (`align-items:flex-start`). When both do not fit, the actions wrap to
+/// a line of their own, 16 below, and the title block takes the whole width, wrapping the
+/// subtitle (`flex-wrap:wrap`). `actions` runs once hidden to measure.
+pub fn page_header(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &[Run<'_>],
+    mut actions: impl FnMut(&mut Ui),
+) {
     let p = theme::palette(ui);
     let width = ui.available_width();
     let natural = typography::T_SUB
-        .galley(ui, subtitle, p.text2, None)
+        .rich(ui, subtitle, p.text2, None)
         .size()
         .x
         .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
-    let actions_width = measure_width(ui, ("ph-measure", title), &mut actions);
-    let one_line = natural + SPACE_4 + actions_width <= width;
+    let mut actions = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing = vec2(SPACE_2, 0.0);
+        actions(ui);
+    };
+    let actions_size = measure_size(ui, ("ph-measure", title), &mut actions);
+    let one_line = natural + SPACE_4 + actions_size.x <= width;
     let block_width = natural.min(width);
     let top = ui.cursor().top();
     let left = ui.cursor().left();
@@ -96,18 +112,15 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str, mut actions: impl F
             ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
             text::text(ui, typography::T_PAGE, p.text, title);
             let wrap = (block_width < natural).then_some(block_width);
-            let sub = typography::T_SUB.galley(ui, subtitle, p.text2, wrap);
+            let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
             let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
             ui.painter().galley(rect.min, sub, p.text2);
         });
     let actions_rect = if one_line {
-        Rect::from_min_size(
-            pos2(left + width - actions_width, top),
-            vec2(actions_width, button::HEIGHT),
-        )
+        Rect::from_min_size(pos2(left + width - actions_size.x, top), actions_size)
     } else {
         let y = block.response.rect.bottom() + SPACE_4;
-        Rect::from_min_size(pos2(left, y), vec2(actions_width, button::HEIGHT))
+        Rect::from_min_size(pos2(left, y), actions_size)
     };
     let mut row = ui.new_child(
         UiBuilder::new()

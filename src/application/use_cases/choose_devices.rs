@@ -122,6 +122,7 @@ mod tests {
             connection: "LAN".into(),
             online,
             os: os.into(),
+            build: String::new(),
             agent: String::new(),
             snapshot: String::new(),
             free_gb,
