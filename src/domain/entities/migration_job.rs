@@ -2,6 +2,7 @@
 //! (`SPEC.md` §13, §18; `ARCHITECTURE.md` §11).
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use super::migration_item::ItemId;
 use super::migration_plan::MigrationPlan;
@@ -33,6 +34,10 @@ pub struct MigrationJob {
     plan: MigrationPlan,
     state: JobState,
     outcomes: HashMap<ItemId, CompletionState>,
+    /// When the job first started running. A resume does not change it.
+    started_at: Option<SystemTime>,
+    /// When the job reached a final state.
+    ended_at: Option<SystemTime>,
 }
 
 impl MigrationJob {
@@ -48,17 +53,32 @@ impl MigrationJob {
             plan,
             state: JobState::Pending,
             outcomes: HashMap::new(),
+            started_at: None,
+            ended_at: None,
         })
     }
 
     /// Moves the job to `next`. The success states are set only by [`MigrationJob::finish`],
     /// so a job cannot claim success without its item outcomes.
-    pub fn advance(&mut self, next: JobState) -> Result<(), JobError> {
+    pub fn advance(&mut self, next: JobState, at: SystemTime) -> Result<(), JobError> {
         if matches!(next, JobState::Completed | JobState::CompletedWithWarnings) {
             return Err(JobError::SuccessOnlyByFinish);
         }
         self.state = self.state.transition(next)?;
+        self.stamp(at);
         Ok(())
+    }
+
+    /// Records `at`, the time of the transition just made: the first start, or the
+    /// end. The time is the caller's clock, stored as given; a clock that moved back
+    /// never stops a transition.
+    fn stamp(&mut self, at: SystemTime) {
+        if self.state == JobState::Running && self.started_at.is_none() {
+            self.started_at = Some(at);
+        }
+        if self.state.is_terminal() {
+            self.ended_at = Some(at);
+        }
     }
 
     /// Records how one item ended. Only while running, once per item, and only an
@@ -86,7 +106,7 @@ impl MigrationJob {
 
     /// Ends a running job once every item has an outcome, with the overall state
     /// from [`summarize`].
-    pub fn finish(&mut self) -> Result<JobState, JobError> {
+    pub fn finish(&mut self, at: SystemTime) -> Result<JobState, JobError> {
         if self.state != JobState::Running {
             return Err(JobError::NotRunning(self.state));
         }
@@ -95,6 +115,7 @@ impl MigrationJob {
             return Err(JobError::OutcomesMissing(missing));
         }
         self.state = summarize(self.outcomes.values().copied());
+        self.stamp(at);
         Ok(self.state)
     }
 
@@ -112,6 +133,14 @@ impl MigrationJob {
 
     pub fn outcome(&self, item: &ItemId) -> Option<CompletionState> {
         self.outcomes.get(item).copied()
+    }
+
+    pub fn started_at(&self) -> Option<SystemTime> {
+        self.started_at
+    }
+
+    pub fn ended_at(&self) -> Option<SystemTime> {
+        self.ended_at
     }
 }
 
@@ -157,6 +186,7 @@ mod tests {
         MethodChoice, MigrationItem, MigrationMethod, SupportLevel,
     };
     use CompletionState::*;
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn device(id: &str, role: DeviceRole) -> Device {
         Device {
@@ -214,8 +244,9 @@ mod tests {
             &snapshot(),
         )
         .expect("ready");
-        job.advance(JobState::Preparing).expect("allowed");
-        job.advance(JobState::Running).expect("allowed");
+        job.advance(JobState::Preparing, UNIX_EPOCH)
+            .expect("allowed");
+        job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");
         job
     }
 
@@ -243,12 +274,15 @@ mod tests {
     fn success_is_set_only_by_finish_after_all_outcomes() {
         let mut job = running_job(&["a", "b"]);
         for success in [JobState::Completed, JobState::CompletedWithWarnings] {
-            assert_eq!(job.advance(success), Err(JobError::SuccessOnlyByFinish));
+            assert_eq!(
+                job.advance(success, UNIX_EPOCH),
+                Err(JobError::SuccessOnlyByFinish)
+            );
         }
         job.record(&item_id("a"), Completed).expect("running");
-        assert_eq!(job.finish(), Err(JobError::OutcomesMissing(1)));
+        assert_eq!(job.finish(UNIX_EPOCH), Err(JobError::OutcomesMissing(1)));
         job.record(&item_id("b"), Completed).expect("running");
-        assert_eq!(job.finish(), Ok(JobState::Completed));
+        assert_eq!(job.finish(UNIX_EPOCH), Ok(JobState::Completed));
         assert_eq!(job.state(), JobState::Completed);
         assert_eq!(job.outcome(&item_id("b")), Some(Completed));
     }
@@ -284,15 +318,89 @@ mod tests {
         );
     }
 
+    fn at(secs: u64) -> std::time::SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn the_first_start_and_the_end_are_recorded() {
+        let mut job = MigrationJob::new(
+            JobId::new("MX-1").expect("valid id"),
+            plan(&["a"]),
+            &snapshot(),
+        )
+        .expect("ready");
+        job.advance(JobState::Preparing, at(5)).expect("allowed");
+        assert_eq!((job.started_at(), job.ended_at()), (None, None));
+        job.advance(JobState::Running, at(10)).expect("allowed");
+        job.advance(JobState::Paused, at(20)).expect("allowed");
+        job.advance(JobState::Running, at(30)).expect("allowed");
+        assert_eq!(
+            job.started_at(),
+            Some(at(10)),
+            "a resume keeps the first start"
+        );
+        assert_eq!(job.ended_at(), None, "a pause is not an end");
+        job.record(
+            &ItemId::new("app:a").expect("valid id"),
+            CompletionState::Completed,
+        )
+        .expect("running");
+        job.finish(at(40)).expect("all recorded");
+        assert_eq!(
+            (job.started_at(), job.ended_at()),
+            (Some(at(10)), Some(at(40)))
+        );
+    }
+
+    #[test]
+    fn a_cancel_or_failure_is_an_end() {
+        let mut cancelled = running_job(&["a"]);
+        cancelled
+            .advance(JobState::Cancelled, at(7))
+            .expect("allowed");
+        assert_eq!(cancelled.ended_at(), Some(at(7)));
+        let mut failed = running_job(&["a"]);
+        failed.advance(JobState::Failed, at(8)).expect("allowed");
+        assert_eq!(failed.ended_at(), Some(at(8)));
+
+        // A job cancelled before it ran has an end but no start.
+        let mut queued = MigrationJob::new(
+            JobId::new("MX-2").expect("valid id"),
+            plan(&["a"]),
+            &snapshot(),
+        )
+        .expect("ready");
+        queued.advance(JobState::Cancelled, at(3)).expect("allowed");
+        assert_eq!(
+            (queued.started_at(), queued.ended_at()),
+            (None, Some(at(3)))
+        );
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_never_blocks_a_transition() {
+        let mut job = running_job(&["a"]);
+        job.advance(JobState::Paused, at(100)).expect("allowed");
+        job.advance(JobState::Running, at(50)).expect("allowed");
+        job.advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("allowed");
+        assert_eq!(job.ended_at(), Some(UNIX_EPOCH));
+    }
+
     #[test]
     fn illegal_transitions_are_rejected() {
         let mut job = running_job(&["a"]);
-        job.advance(JobState::Cancelled).expect("allowed");
+        job.advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("allowed");
         assert!(matches!(
-            job.advance(JobState::Running),
+            job.advance(JobState::Running, UNIX_EPOCH),
             Err(JobError::Transition(_))
         ));
-        assert_eq!(job.finish(), Err(JobError::NotRunning(JobState::Cancelled)));
+        assert_eq!(
+            job.finish(UNIX_EPOCH),
+            Err(JobError::NotRunning(JobState::Cancelled))
+        );
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! The report of a migration job (`SPEC.md` §15), assembled from the job and its checks.
 //!
 //! The report holds no secrets by construction: it is built only from domain data that
-//! carries none (`SECURITY.md` §6.3, §7.2). Timestamps and transfer results are added once
-//! the domain has types for them (roadmap items 11 and 14).
+//! carries none (`SECURITY.md` §6.3, §7.2). Transfer results are added once the domain
+//! has a type for them (roadmap item 14).
 
 use super::dependency::{Dependency, DependencyDecision, DependencyStatus};
 use super::device::Device;
 use super::migration_item::{ItemId, MethodChoice, MigrationItem, SupportLevel};
+use std::time::{Duration, SystemTime};
+
 use super::migration_job::{JobId, MigrationJob, summarize};
 use crate::domain::errors::ReportError;
 use crate::domain::value_objects::check_results::{
@@ -50,6 +52,10 @@ pub struct ItemCounts {
 pub struct MigrationReport {
     pub job: JobId,
     pub state: JobState,
+    /// When the job first started running; `None` if it never ran.
+    pub started_at: Option<SystemTime>,
+    /// When the job reached a final state; `None` while it can still change.
+    pub ended_at: Option<SystemTime>,
     pub source: Device,
     pub destination: Device,
     pub items: Vec<ReportItem>,
@@ -79,6 +85,8 @@ impl MigrationReport {
         Ok(Self {
             job: job.id().clone(),
             state: job.state(),
+            started_at: job.started_at(),
+            ended_at: job.ended_at(),
             source: plan.source.clone(),
             destination: plan.destination.clone(),
             items: plan
@@ -104,6 +112,12 @@ impl MigrationReport {
             validation,
             verification,
         })
+    }
+
+    /// From the first start to the end, paused time included. `None` while the job has
+    /// not started or not ended, or when the clock moved back in between.
+    pub fn duration(&self) -> Option<Duration> {
+        self.ended_at?.duration_since(self.started_at?).ok()
     }
 
     /// The state shown as the report's headline: the reported outcomes of the items
@@ -191,6 +205,7 @@ mod tests {
     use crate::domain::entities::migration_candidate::snapshot_of_apps;
     use crate::domain::entities::migration_item::MigrationMethod;
     use crate::domain::entities::migration_plan::MigrationPlan;
+    use std::time::UNIX_EPOCH;
 
     fn device(id: &str, role: DeviceRole) -> Device {
         Device {
@@ -263,8 +278,9 @@ mod tests {
             &snapshot_of_apps("old", &["a", "b"]),
         )
         .expect("ready");
-        job.advance(JobState::Preparing).expect("allowed");
-        job.advance(JobState::Running).expect("allowed");
+        job.advance(JobState::Preparing, UNIX_EPOCH)
+            .expect("allowed");
+        job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");
         job
     }
 
@@ -277,7 +293,7 @@ mod tests {
             .expect("running");
         job.record(&item_id("c"), CompletionState::Skipped)
             .expect("running");
-        job.finish().expect("all recorded");
+        job.finish(UNIX_EPOCH).expect("all recorded");
 
         let report = MigrationReport::new(&job, &[driver()], None, None).expect("valid");
         assert_eq!(report.state, JobState::CompletedWithWarnings);
@@ -315,7 +331,8 @@ mod tests {
         let mut job = running_job();
         job.record(&item_id("a"), CompletionState::Completed)
             .expect("running");
-        job.advance(JobState::Cancelled).expect("allowed");
+        job.advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("allowed");
 
         let report = MigrationReport::new(&job, &[], None, None).expect("valid");
         assert_eq!(report.state, JobState::Cancelled);
@@ -330,7 +347,7 @@ mod tests {
         job.record(&item_id("b"), b).expect("running");
         job.record(&item_id("c"), CompletionState::Skipped)
             .expect("running");
-        job.finish().expect("all recorded");
+        job.finish(UNIX_EPOCH).expect("all recorded");
         job
     }
 
@@ -418,7 +435,8 @@ mod tests {
     #[test]
     fn an_unfinished_job_keeps_its_state() {
         let mut job = running_job();
-        job.advance(JobState::Cancelled).expect("allowed");
+        job.advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("allowed");
         let report = MigrationReport::new(&job, &[], None, None).expect("valid");
         assert_eq!(report.summary(), JobState::Cancelled);
         let failed = finished(CompletionState::Failed, CompletionState::Failed);
@@ -430,6 +448,37 @@ mod tests {
         )
         .expect("valid");
         assert_eq!(report.summary(), JobState::Failed);
+    }
+
+    #[test]
+    fn the_report_carries_the_job_times() {
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        let mut job = MigrationJob::new(
+            JobId::new("MX-1").expect("valid id"),
+            running_job().plan().clone(),
+            &snapshot_of_apps("old", &["a", "b"]),
+        )
+        .expect("ready");
+        job.advance(JobState::Preparing, at(1)).expect("allowed");
+        job.advance(JobState::Running, at(100)).expect("allowed");
+        let report = MigrationReport::new(&job, &[], None, None).expect("valid");
+        assert_eq!((report.started_at, report.ended_at), (Some(at(100)), None));
+        assert_eq!(report.duration(), None, "not ended");
+
+        job.advance(JobState::Cancelled, at(160)).expect("allowed");
+        let report = MigrationReport::new(&job, &[], None, None).expect("valid");
+        assert_eq!(report.ended_at, Some(at(160)));
+        assert_eq!(report.duration(), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_clock_that_moved_back_gives_no_duration() {
+        let mut job = running_job();
+        job.advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("allowed");
+        let mut report = MigrationReport::new(&job, &[], None, None).expect("valid");
+        report.started_at = Some(UNIX_EPOCH + Duration::from_secs(5));
+        assert_eq!(report.duration(), None);
     }
 
     #[test]

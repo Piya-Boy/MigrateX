@@ -7,6 +7,7 @@
 //! or raise the limit"). Nothing here runs a job or persists anything.
 
 use std::fmt;
+use std::time::SystemTime;
 
 use crate::domain::entities::device::Device;
 use crate::domain::entities::migration_item::ItemId;
@@ -173,22 +174,22 @@ impl JobQueue {
     }
 
     /// Start a queued job now, ahead of its place, if a slot is free.
-    pub fn start(&mut self, id: &JobId) -> Result<(), QueueError> {
-        let at = self.queue_position(id)?;
+    pub fn start(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+        let position = self.queue_position(id)?;
         self.ensure_slot()?;
-        self.advance(id, JobState::Preparing)?;
-        self.queued.remove(at);
+        self.advance(id, JobState::Preparing, at)?;
+        self.queued.remove(position);
         Ok(())
     }
 
     /// Start queued jobs in queue order until every slot is taken. Returns those started.
-    pub fn start_next(&mut self) -> Result<Vec<JobId>, QueueError> {
+    pub fn start_next(&mut self, at: SystemTime) -> Result<Vec<JobId>, QueueError> {
         let mut started = Vec::new();
         while self.active() < self.limit.get() {
             let Some(id) = self.queued.first().cloned() else {
                 break;
             };
-            self.start(&id)?;
+            self.start(&id, at)?;
             started.push(id);
         }
         Ok(started)
@@ -196,33 +197,33 @@ impl JobQueue {
 
     /// A prepared job begins running. A paused job is resumed with [`Self::resume`],
     /// which checks for a free slot.
-    pub fn run(&mut self, id: &JobId) -> Result<(), QueueError> {
+    pub fn run(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
         self.require(id, JobState::Preparing)?;
-        self.advance(id, JobState::Running)
+        self.advance(id, JobState::Running, at)
     }
 
     /// A paused job frees its slot.
-    pub fn pause(&mut self, id: &JobId) -> Result<(), QueueError> {
-        self.advance(id, JobState::Paused)
+    pub fn pause(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+        self.advance(id, JobState::Paused, at)
     }
 
     /// A paused job needs a free slot to run again.
-    pub fn resume(&mut self, id: &JobId) -> Result<(), QueueError> {
+    pub fn resume(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
         self.require(id, JobState::Paused)?;
         self.ensure_slot()?;
-        self.advance(id, JobState::Running)
+        self.advance(id, JobState::Running, at)
     }
 
     /// Cancel a job. A queued job leaves the queue; nothing has run for it.
-    pub fn cancel(&mut self, id: &JobId) -> Result<(), QueueError> {
-        self.advance(id, JobState::Cancelled)?;
+    pub fn cancel(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+        self.advance(id, JobState::Cancelled, at)?;
         self.queued.retain(|q| q != id);
         Ok(())
     }
 
     /// A preparing or running job that cannot go on.
-    pub fn fail(&mut self, id: &JobId) -> Result<(), QueueError> {
-        self.advance(id, JobState::Failed)
+    pub fn fail(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
+        self.advance(id, JobState::Failed, at)
     }
 
     pub fn record(
@@ -236,9 +237,9 @@ impl JobQueue {
             .map_err(|e| QueueError::Job(id.clone(), e))
     }
 
-    pub fn finish(&mut self, id: &JobId) -> Result<JobState, QueueError> {
+    pub fn finish(&mut self, id: &JobId, at: SystemTime) -> Result<JobState, QueueError> {
         let job = self.job_mut(id)?;
-        job.finish().map_err(|e| QueueError::Job(id.clone(), e))
+        job.finish(at).map_err(|e| QueueError::Job(id.clone(), e))
     }
 
     /// Queue a separate job, `new_id`, for a failed job's plan, checked again against
@@ -311,9 +312,9 @@ impl JobQueue {
         Ok(())
     }
 
-    fn advance(&mut self, id: &JobId, next: JobState) -> Result<(), QueueError> {
+    fn advance(&mut self, id: &JobId, next: JobState, at: SystemTime) -> Result<(), QueueError> {
         let job = self.job_mut(id)?;
-        job.advance(next)
+        job.advance(next, at)
             .map_err(|e| QueueError::Job(id.clone(), e))
     }
 }
@@ -329,6 +330,7 @@ mod tests {
         MethodChoice, MigrationItem, MigrationMethod, SupportLevel,
     };
     use crate::domain::entities::migration_plan::{MigrationPlan, PlanBlocker};
+    use std::time::UNIX_EPOCH;
 
     fn device(id: &str, role: DeviceRole) -> Device {
         Device {
@@ -396,8 +398,8 @@ mod tests {
 
     /// Run `s` to a failed state.
     fn failed(queue: &mut JobQueue, s: &str) {
-        queue.start(&id(s)).expect("started");
-        queue.fail(&id(s)).expect("failed");
+        queue.start(&id(s), UNIX_EPOCH).expect("started");
+        queue.fail(&id(s), UNIX_EPOCH).expect("failed");
     }
 
     #[test]
@@ -411,12 +413,15 @@ mod tests {
     #[test]
     fn queued_jobs_start_in_order_up_to_the_limit() {
         let mut queue = queue(2, &["a", "b", "c"]);
-        assert_eq!(queue.start_next().expect("started"), [id("a"), id("b")]);
+        assert_eq!(
+            queue.start_next(UNIX_EPOCH).expect("started"),
+            [id("a"), id("b")]
+        );
         assert_eq!(queue.queued(), [id("c")]);
         assert_eq!(state(&queue, "a"), JobState::Preparing);
-        assert_eq!(queue.start_next().expect("started"), []);
+        assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), []);
         assert_eq!(
-            queue.start(&id("c")),
+            queue.start(&id("c"), UNIX_EPOCH),
             Err(QueueError::LimitReached(
                 ParallelLimit::new(2).expect("limit")
             ))
@@ -427,10 +432,16 @@ mod tests {
     #[test]
     fn a_job_can_start_ahead_of_its_place() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.start(&id("b")).expect("started");
+        queue.start(&id("b"), UNIX_EPOCH).expect("started");
         assert_eq!(queue.queued(), [id("a")]);
-        assert_eq!(queue.start(&id("b")), Err(QueueError::NotQueued(id("b"))));
-        assert_eq!(queue.start(&id("x")), Err(QueueError::UnknownJob(id("x"))));
+        assert_eq!(
+            queue.start(&id("b"), UNIX_EPOCH),
+            Err(QueueError::NotQueued(id("b")))
+        );
+        assert_eq!(
+            queue.start(&id("x"), UNIX_EPOCH),
+            Err(QueueError::UnknownJob(id("x")))
+        );
     }
 
     #[test]
@@ -445,25 +456,27 @@ mod tests {
             .expect("at the front");
         queue.reorder(&id("b"), Move::Later).expect("at the back");
         assert_eq!(queue.queued(), [id("c"), id("a"), id("b")]);
-        assert_eq!(queue.start_next().expect("started"), [id("c")]);
+        assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), [id("c")]);
     }
 
     #[test]
     fn a_paused_job_frees_its_slot_and_needs_one_to_resume() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.start_next().expect("started");
-        queue.run(&id("a")).expect("running");
-        queue.pause(&id("a")).expect("paused");
+        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
         assert_eq!(queue.active(), 0);
-        assert_eq!(queue.start_next().expect("started"), [id("b")]);
+        assert_eq!(queue.start_next(UNIX_EPOCH).expect("started"), [id("b")]);
         assert_eq!(
-            queue.resume(&id("a")),
+            queue.resume(&id("a"), UNIX_EPOCH),
             Err(QueueError::LimitReached(
                 ParallelLimit::new(1).expect("limit")
             ))
         );
         queue.set_limit(ParallelLimit::new(2).expect("limit"));
-        queue.resume(&id("a")).expect("resumed");
+        queue.resume(&id("a"), UNIX_EPOCH).expect("resumed");
+        let job = queue.job(&id("a")).expect("queued");
+        assert_eq!(job.started_at(), Some(UNIX_EPOCH));
         assert_eq!(state(&queue, "a"), JobState::Running);
         assert_eq!(queue.active(), 2);
     }
@@ -471,19 +484,19 @@ mod tests {
     #[test]
     fn running_a_paused_job_is_refused_so_the_limit_holds() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.start_next().expect("started");
-        queue.run(&id("a")).expect("running");
-        queue.pause(&id("a")).expect("paused");
-        queue.start_next().expect("started");
+        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.run(&id("a"), UNIX_EPOCH).expect("running");
+        queue.pause(&id("a"), UNIX_EPOCH).expect("paused");
+        queue.start_next(UNIX_EPOCH).expect("started");
         assert_eq!(
-            queue.run(&id("a")),
+            queue.run(&id("a"), UNIX_EPOCH),
             Err(QueueError::WrongState(id("a"), JobState::Paused))
         );
         assert_eq!(state(&queue, "a"), JobState::Paused);
         assert_eq!(queue.active(), 1);
-        queue.run(&id("b")).expect("prepared");
+        queue.run(&id("b"), UNIX_EPOCH).expect("prepared");
         assert_eq!(
-            queue.resume(&id("b")),
+            queue.resume(&id("b"), UNIX_EPOCH),
             Err(QueueError::WrongState(id("b"), JobState::Running))
         );
     }
@@ -491,13 +504,16 @@ mod tests {
     #[test]
     fn cancelling_a_queued_job_removes_it_from_the_queue() {
         let mut queue = queue(1, &["a", "b"]);
-        queue.cancel(&id("b")).expect("cancelled");
+        queue.cancel(&id("b"), UNIX_EPOCH).expect("cancelled");
         assert_eq!(queue.queued(), [id("a")]);
         assert_eq!(state(&queue, "b"), JobState::Cancelled);
-        queue.start_next().expect("started");
-        queue.cancel(&id("a")).expect("cancelled");
+        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.cancel(&id("a"), UNIX_EPOCH).expect("cancelled");
         assert_eq!(queue.active(), 0);
-        assert!(matches!(queue.cancel(&id("a")), Err(QueueError::Job(..))));
+        assert!(matches!(
+            queue.cancel(&id("a"), UNIX_EPOCH),
+            Err(QueueError::Job(..))
+        ));
     }
 
     #[test]
@@ -508,7 +524,9 @@ mod tests {
             Err(QueueError::DuplicateJob(id("a")))
         );
         let mut started = job("b");
-        started.advance(JobState::Preparing).expect("allowed");
+        started
+            .advance(JobState::Preparing, UNIX_EPOCH)
+            .expect("allowed");
         assert_eq!(queue.enqueue(started), Err(QueueError::NotNew(id("b"))));
         assert_eq!(queue.queued(), [id("a")]);
     }
@@ -516,13 +534,13 @@ mod tests {
     #[test]
     fn success_comes_only_from_recorded_outcomes() {
         let mut queue = queue(1, &["a"]);
-        queue.start_next().expect("started");
-        queue.run(&id("a")).expect("running");
+        queue.start_next(UNIX_EPOCH).expect("started");
+        queue.run(&id("a"), UNIX_EPOCH).expect("running");
         let editor = ItemId::new("app:editor").expect("id");
         queue
             .record(&id("a"), &editor, CompletionState::Completed)
             .expect("recorded");
-        assert_eq!(queue.finish(&id("a")), Ok(JobState::Completed));
+        assert_eq!(queue.finish(&id("a"), UNIX_EPOCH), Ok(JobState::Completed));
         assert_eq!(queue.active(), 0);
     }
 

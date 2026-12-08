@@ -503,6 +503,7 @@ pub(crate) mod tests {
     use crate::domain::entities::scan_snapshot::{AreaScan, Findings, ScanResults, ScanSnapshot};
     use crate::domain::value_objects::check_results::ValidationVerdict;
     use ComponentValue::{Expandable, Text};
+    use std::time::UNIX_EPOCH;
 
     /// An in-memory destination. Names match without regard to case, as on Windows.
     #[derive(Default)]
@@ -662,8 +663,9 @@ pub(crate) mod tests {
     pub(crate) fn running(plan: MigrationPlan) -> MigrationJob {
         let mut job = MigrationJob::new(JobId::new("j1").expect("id"), plan, &snapshot())
             .expect("ready plan");
-        job.advance(JobState::Preparing).expect("allowed");
-        job.advance(JobState::Running).expect("allowed");
+        job.advance(JobState::Preparing, UNIX_EPOCH)
+            .expect("allowed");
+        job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");
         job
     }
 
@@ -1020,10 +1022,10 @@ pub(crate) mod tests {
             (ItemResult::Waiting(MigrationMethod::Manual), None)
         );
         assert_eq!(job.outcome(&id("app:notes")), None);
-        assert_eq!(job.finish(), Err(JobError::OutcomesMissing(1)));
+        assert_eq!(job.finish(UNIX_EPOCH), Err(JobError::OutcomesMissing(1)));
         job.record(&id("app:notes"), CompletionState::Failed)
             .expect("recorded");
-        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+        assert_eq!(job.finish(UNIX_EPOCH), Ok(JobState::CompletedWithWarnings));
     }
 
     #[test]
@@ -1185,7 +1187,7 @@ pub(crate) mod tests {
         record_manual_step(&mut job, &id("app:notes"), ManualStep::Done).expect("manual");
         restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
         assert_eq!(store.get("EDITOR"), Some(&Text("code".to_owned())));
-        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+        assert_eq!(job.finish(UNIX_EPOCH), Ok(JobState::CompletedWithWarnings));
     }
 
     #[test]
@@ -1217,7 +1219,7 @@ pub(crate) mod tests {
             record_manual_step(&mut job, &id("app:notes"), ManualStep::Done),
             Ok(CompletionState::CompletedWithWarnings)
         );
-        assert_eq!(job.finish(), Ok(JobState::CompletedWithWarnings));
+        assert_eq!(job.finish(UNIX_EPOCH), Ok(JobState::CompletedWithWarnings));
 
         let mut job = running(plan());
         restore(
@@ -1255,7 +1257,7 @@ pub(crate) mod tests {
             result(&report, "app:notes"),
             (ItemResult::SkippedByUser, Some(CompletionState::Skipped))
         );
-        assert_eq!(job.finish(), Ok(JobState::Completed));
+        assert_eq!(job.finish(UNIX_EPOCH), Ok(JobState::Completed));
     }
 
     #[test]
