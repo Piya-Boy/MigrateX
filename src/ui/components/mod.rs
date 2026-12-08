@@ -30,6 +30,12 @@ const BORDER: f32 = 1.0;
 /// Dash and gap length of a `dashed` border.
 const DASH: f32 = 3.0;
 
+/// A click target's screen-reader name, as a `<button>`'s text or `aria-label` gives it.
+pub fn button_name(response: &eframe::egui::Response, label: &str) {
+    use eframe::egui::{Role, WidgetInfo};
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+}
+
 /// Draws the `:focus-visible` outline around `rect`.
 pub fn focus_ring(painter: &eframe::egui::Painter, rect: Rect, radius: u8) {
     let grow = FOCUS_OFFSET + FOCUS_WIDTH;

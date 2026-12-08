@@ -1,4 +1,7 @@
-param([string]$Exe, [string]$Out, [int]$WaitMs = 4000)
+# Screenshot the app's client area (design/fidelity/README.md). -Clicks "x,y;x,y" clicks
+# those client points first, 300ms apart, for example to pick Dark in the theme menu; the
+# app is stopped before its 30s autosave, so the stored preferences stay as they were.
+param([string]$Exe, [string]$Out, [int]$WaitMs = 4000, [string]$Clicks = "")
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
@@ -8,6 +11,9 @@ public class W {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
   public struct RECT { public int L, T, R, B; }
   public struct POINT { public int X, Y; }
 }
@@ -18,6 +24,19 @@ Start-Sleep -Milliseconds $WaitMs
 $p.Refresh(); $h = $p.MainWindowHandle
 $r = New-Object W+RECT; [W]::GetClientRect($h, [ref]$r) | Out-Null
 $pt = New-Object W+POINT; [W]::ClientToScreen($h, [ref]$pt) | Out-Null
+if ($Clicks) {
+  [W]::SetForegroundWindow($h) | Out-Null
+  foreach ($c in ($Clicks -split ';' | Where-Object { $_ })) {
+    $xy = $c -split ','
+    [W]::SetCursorPos($pt.X + [int]$xy[0], $pt.Y + [int]$xy[1]) | Out-Null
+    Start-Sleep -Milliseconds 300
+    [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60
+    [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 600
+  }
+  # Park the pointer in the corner so no hover state shows.
+  [W]::SetCursorPos($pt.X + $r.R - 10, $pt.Y + $r.B - 10) | Out-Null
+  Start-Sleep -Milliseconds 800
+}
 $w = $r.R - $r.L; $hh = $r.B - $r.T
 $bmp = New-Object System.Drawing.Bitmap $w, $hh
 $g = [System.Drawing.Graphics]::FromImage($bmp)

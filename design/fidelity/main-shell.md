@@ -17,7 +17,7 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 
 - `:is(.mx,.page) button{color:inherit}` outranks `.nav{color:var(--text2)}`: nav labels and icons render in `text`, on or off (the same rule as Q-007).
 - On the Dashboard the breadcrumb `<nav>` is empty but stays a flex item, so the 12px gaps around it remain: the search starts at 328, not 316.
-- `.ct-hide{display:none}` hides the connection pill in every state.
+- Corrected 2026-12-08 (Dashboard slice): the connection pill shows. The shell fragment compared earlier left it out; the whole `Main.dc.html` board (`board_probe.py`) has it after the Simulated badge, 205.77 wide, `LAN · WORKSTATION-NEW` (the wizard's destination). `.ct-hide` is `@container (max-width:980px){display:none}`, but no ancestor is a size container, so the browser never hides it, and at the 960px window the bar runs past the edge. The app follows the evident intent and hides the pill while the top bar is 980 or narrower.
 - `.crumbs{min-width:0;overflow:hidden}` is the only top bar item that shrinks: at the 960px minimum window a long breadcrumb (`Transfer Configuration`) is cut to its box with `…` and the search keeps its 120px minimum.
 - `nav()` returns the sidebar's Migration to the step last shown, takes the Devices crumb back to Device Manager, and scrolls the content to the top.
 
@@ -33,4 +33,4 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 
 ### Not Compared
 
-The job pill, the sidebar and bell counts, the stepper, the device tabs, and the wizard footer are driven by job, notification, and wizard data. They land with the Migration, Jobs, and Notifications pages.
+The stepper, the device tabs, and the wizard footer are driven by wizard data. They land with the Migration pages. The job pill and the sidebar and bell counts come from the workspace since the Dashboard slice (`dashboard.md`).

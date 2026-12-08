@@ -374,14 +374,29 @@ fn fill_color(p: &Palette, tone: Tone) -> Color32 {
 
 /// `.stack`: a 10px rounded track of colored segments `(percent, color)`, 2px apart,
 /// clipped to the track's rounded ends.
+///
+/// Segments are flex items with `flex-shrink:1`: when they and their gaps overflow the
+/// track, each gives up a share of the overflow in proportion to its width.
 pub fn stack(ui: &mut Ui, segments: &[(f32, Color32)]) -> Response {
+    const GAP: f32 = 2.0;
     let p = theme::palette(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(5), p.surface2);
+    let bases: f32 = segments
+        .iter()
+        .map(|(pct, _)| rect.width() * pct / 100.0)
+        .sum();
+    let gaps = GAP * segments.len().saturating_sub(1) as f32;
+    let overflow = (bases + gaps - rect.width()).max(0.0);
+    let shrink = if bases > 0.0 {
+        1.0 - overflow / bases
+    } else {
+        1.0
+    };
     let mut x = rect.left();
     for (i, (pct, color)) in segments.iter().enumerate() {
-        let w = rect.width() * pct / 100.0;
+        let w = rect.width() * pct / 100.0 * shrink;
         let right = (x + w).min(rect.right());
         let left_round = if i == 0 { 5 } else { 0 };
         let right_round = if right >= rect.right() - 0.5 { 5 } else { 0 };
@@ -392,7 +407,7 @@ pub fn stack(ui: &mut Ui, segments: &[(f32, Color32)]) -> Response {
             se: right_round,
         };
         painter.rect_filled(Rect::from_x_y_ranges(x..=right, rect.y_range()), r, *color);
-        x = right + 2.0;
+        x = right + GAP;
     }
     response
 }

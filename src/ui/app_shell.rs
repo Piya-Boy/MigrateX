@@ -3,20 +3,22 @@
 //! and the shell's dialogs.
 
 use eframe::egui::{
-    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, Role,
-    ScrollArea, Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2,
-    vec2,
+    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, ScrollArea,
+    Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 
+use crate::application::services::workspace::{
+    EventKind, JobStatus, Notice, Workspace, WorkspaceState,
+};
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
 use crate::ui::components::form::Input;
 use crate::ui::components::overlay::{self, TipSide};
-use crate::ui::components::{Lead, text};
+use crate::ui::components::{Lead, button_name, text};
 use crate::ui::navigation::{self, NARROW_WIDTH, Page, Route};
-use crate::ui::pages;
+use crate::ui::pages::{self, Intent, Pages};
 use crate::ui::theme::icons::{self, Icon};
-use crate::ui::theme::{self, typography};
+use crate::ui::theme::{self, colors, typography};
 
 /// `.top`: 56 high with its bottom border, padding 0 16, children 12 apart.
 pub const TOP_HEIGHT: f32 = 56.0;
@@ -47,7 +49,22 @@ pub struct Shell {
     query: String,
     search_open: bool,
     dialog: Option<Dialog>,
+    pages: Pages,
+    toasts: Vec<Toast>,
 }
+
+/// A `.toast` and the seconds it has left (`ttl`).
+struct Toast {
+    notice: Notice,
+    ttl: u64,
+}
+
+/// `.ct-hide` applies at a container width of 980 or less.
+const CONNECTION_MIN_BAR: f32 = 980.0;
+
+/// Seconds a toast stays: 5 for one the data raised, 4 for one an action raised.
+const TOAST_TICKS: u64 = 5;
+const ACTION_TOAST_TICKS: u64 = 4;
 
 impl Default for Shell {
     fn default() -> Self {
@@ -59,6 +76,8 @@ impl Default for Shell {
             query: String::new(),
             search_open: false,
             dialog: None,
+            pages: Pages::default(),
+            toasts: Vec::new(),
         }
     }
 }
@@ -84,12 +103,57 @@ impl Shell {
         self.search_open = false;
     }
 
+    /// The Dashboard's widget layout, to save and restore.
+    pub fn dashboard_layout(&self) -> &pages::dashboard::layout::Layout {
+        &self.pages.dashboard.layout
+    }
+
+    pub fn set_dashboard_layout(&mut self, layout: pages::dashboard::layout::Layout) {
+        self.pages.dashboard.layout = layout;
+    }
+
+    /// `seconds` of data went by: toasts age, and `notices` arrive as new ones.
+    pub fn tick(&mut self, seconds: u64, notices: Vec<Notice>) {
+        self.toasts.retain_mut(|t| {
+            t.ttl = t.ttl.saturating_sub(seconds);
+            t.ttl > 0
+        });
+        self.toasts.extend(notices.into_iter().map(|notice| Toast {
+            notice,
+            ttl: TOAST_TICKS,
+        }));
+    }
+
+    /// What a page asked for.
+    fn apply(&mut self, intent: Intent, ws: &mut dyn Workspace) {
+        match intent {
+            Intent::Go(route) => self.go(route),
+            // The wizard starts over at its first step (`newMigration`).
+            Intent::NewMigration => self.go(Route::new(Page::Migration, "start")),
+            Intent::NotBuilt(what) => self.toasts.push(Toast {
+                notice: Notice {
+                    text: format!("{what}."),
+                    kind: EventKind::Info,
+                },
+                ttl: ACTION_TOAST_TICKS,
+            }),
+            Intent::SetPaused { job, paused } => {
+                if let Some(notice) = ws.set_paused(&job, paused) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+        }
+    }
+
     /// The sidebar shows labels unless collapsed or the window is narrow (`exp`).
     pub fn expanded(&self, window_width: f32) -> bool {
         !self.collapsed && window_width >= NARROW_WIDTH
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show(&mut self, ui: &mut Ui, ws: &mut dyn Workspace) {
         let p = theme::palette(ui);
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, p.bg);
@@ -99,7 +163,7 @@ impl Shell {
             &mut side,
             self.route.page,
             expanded,
-            &|_| 0,
+            &|page| nav_count(ws.state(), page),
             &version_caption(),
         ) {
             let route = match page {
@@ -113,13 +177,16 @@ impl Shell {
             pos2(left, full.top()),
             pos2(full.right(), full.top() + TOP_HEIGHT),
         );
-        self.top_bar(ui, top, expanded);
+        self.top_bar(ui, top, expanded, ws.state());
         let content = Rect::from_min_max(pos2(left, top.bottom()), full.max);
-        self.content(ui, content);
+        if let Some(intent) = self.content(ui, content, ws.state()) {
+            self.apply(intent, ws);
+        }
         self.dialog(ui);
+        self.show_toasts(ui);
     }
 
-    fn top_bar(&mut self, ui: &mut Ui, rect: Rect, expanded: bool) {
+    fn top_bar(&mut self, ui: &mut Ui, rect: Rect, expanded: bool, state: &WorkspaceState) {
         let p = theme::palette(ui);
         ui.painter().rect_filled(rect, 0, p.surface);
         ui.painter().rect_filled(
@@ -143,7 +210,7 @@ impl Shell {
                 .invisible(),
         );
         measure.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.top_actions(&mut measure);
+        self.top_actions(&mut measure, state, rect.width());
         let actions_width = measure.min_rect().width();
 
         let mut bar = ui.new_child(
@@ -154,7 +221,7 @@ impl Shell {
         );
         bar.spacing_mut().item_spacing = vec2(12.0, 0.0);
         let toggle = button::icon_button(&mut bar, Icon::Panel, 18.0);
-        name(&toggle, "Toggle sidebar");
+        button_name(&toggle, "Toggle sidebar");
         let tip = if expanded {
             "Collapse sidebar"
         } else {
@@ -174,7 +241,10 @@ impl Shell {
         let free = row.right() - bar.cursor().min.x - 12.0 - actions_width;
         let width = free.clamp(SEARCH_MIN, SEARCH_MAX);
         self.search(&mut bar, width);
-        let start = row.right() - actions_width;
+        // `margin-left:auto`, but `.top` does not clip: when the row is too narrow the
+        // group follows the search and runs past the end.
+        // The cursor already stands one 12px item gap past the search.
+        let start = (row.right() - actions_width).max(bar.cursor().min.x);
         let mut actions = bar.new_child(
             UiBuilder::new()
                 .id_salt("top-actions")
@@ -182,7 +252,7 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         actions.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.top_actions(&mut actions);
+        self.top_actions(&mut actions, state, rect.width());
     }
 
     /// `.crumbs`: 13px `text3`, parts 6 apart with 12px chevrons; links are `.lnk.faint`
@@ -305,9 +375,10 @@ impl Shell {
         }
     }
 
-    /// The right-hand group, in document order: the Simulated badge, notifications,
-    /// theme, and the application menu.
-    fn top_actions(&mut self, ui: &mut Ui) {
+    /// The right-hand group, in document order: the Simulated badge, the connection and
+    /// active job pills, notifications, theme, and the application menu. `bar_width` is
+    /// the top bar's.
+    fn top_actions(&mut self, ui: &mut Ui, state: &WorkspaceState, bar_width: f32) {
         let sim = badge::sim_badge(ui, Some(Lead::Icon(Icon::Shield, 12.0)), "Simulated");
         overlay::tip(
             ui,
@@ -316,16 +387,58 @@ impl Shell {
             TipSide::Below,
         );
 
-        let bell = button::icon_button(ui, Icon::Bell, 18.0);
-        name(&bell, "Notifications, 0 unread");
         let mut go = None;
+        // `.ct-hide`: `@container (max-width:980px){display:none}`. The mockup gives it no
+        // container, so the browser never hides it and the bar overflows a narrow window;
+        // the app hides it when the bar itself is that narrow (design/fidelity/main-shell.md).
+        if bar_width > CONNECTION_MIN_BAR
+            && let Some(device) = state.destination_device()
+        {
+            let (dot, label) = if device.online {
+                (
+                    colors::SUCCESS,
+                    format!("{} · {}", device.connection, device.name),
+                )
+            } else {
+                (colors::ERROR, format!("Offline · {}", device.name))
+            };
+            let pill = badge::pill(ui, &label, Some(Lead::Dot(dot)));
+            button_name(&pill, &format!("Connection status: {label}"));
+            if pill.clicked() {
+                go = Some(Route::new(Page::Devices, "manager"));
+            }
+        }
+        if let Some(job) = state.active_job() {
+            let paused = job.status == JobStatus::Paused;
+            let label = format!(
+                "{} · {}%{}",
+                job.id,
+                job.pct.round(),
+                if paused { " paused" } else { "" }
+            );
+            let icon = if paused { Icon::Pause } else { Icon::Loader };
+            let pill = badge::pill(ui, &label, Some(Lead::Icon(icon, 13.0)));
+            button_name(&pill, &format!("Active job {label}"));
+            if pill.clicked() {
+                // PLACEHOLDER: the progress screen follows this job once it is built.
+                go = Some(Route::new(Page::Migration, "progress"));
+            }
+        }
+
+        let unread = state.unread_notifications;
+        let bell = button::icon_button(ui, Icon::Bell, 18.0);
+        button_name(&bell, &format!("Notifications, {unread} unread"));
+        if unread > 0 {
+            badge::corner_count(ui, bell.rect, &unread.to_string());
+        }
         overlay::menu_gap(&bell, 340.0, RectAlign::BOTTOM_END, MENU_GAP, |ui| {
             overlay::menu_heading(ui, "Recent notifications");
             overlay::menu_sep(ui);
             if overlay::menu_item(ui, None, "View all notifications", false).clicked() {
                 go = Some(Route::page(Page::Notifications));
             }
-            // Nothing is unread until notifications are recorded (roadmap item 15).
+            // PLACEHOLDER: the notification list and Mark all as read come with the
+            // Notifications page.
             overlay::menu_item(ui, None, "Mark all as read", false);
         });
 
@@ -336,7 +449,7 @@ impl Shell {
             ThemePreference::System => Icon::Devices,
         };
         let theme_button = button::icon_button(ui, theme_icon, 18.0);
-        name(
+        button_name(
             &theme_button,
             &format!("Theme: {}", theme::preference_key(preference)),
         );
@@ -359,7 +472,7 @@ impl Shell {
         });
 
         let user = avatar_button(ui);
-        name(&user, "Application menu");
+        button_name(&user, "Application menu");
         let mut dialog = None;
         overlay::menu_gap(&user, 230.0, RectAlign::BOTTOM_END, MENU_GAP, |ui| {
             overlay::menu_heading(ui, "Local workspace");
@@ -387,7 +500,7 @@ impl Shell {
 
     /// `.content`: `bg`, scrolling, padding 24; the `.page` inside is at most 1440 wide
     /// and centered.
-    fn content(&mut self, ui: &mut Ui, rect: Rect) {
+    fn content(&mut self, ui: &mut Ui, rect: Rect, state: &WorkspaceState) -> Option<Intent> {
         let mut area = ui.new_child(
             UiBuilder::new()
                 .id_salt("content")
@@ -403,24 +516,53 @@ impl Shell {
             scroll = scroll.vertical_scroll_offset(0.0);
             self.scrolled_for = Some(route);
         }
-        scroll.show(&mut area, |ui| {
-            let inner = rect.width() - 2.0 * CONTENT_PADDING;
-            let width = inner.min(PAGE_MAX_WIDTH);
-            let left = (inner - width) / 2.0;
-            let page = Rect::from_min_size(
-                ui.cursor().min + vec2(CONTENT_PADDING + left, CONTENT_PADDING),
-                vec2(width, 0.0),
-            );
-            let mut col = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(page)
-                    .layout(Layout::top_down(Align::Min)),
-            );
-            col.set_width(width);
-            pages::show(&mut col, route);
-            let used = col.min_rect().height();
-            ui.allocate_space(vec2(rect.width(), used + 2.0 * CONTENT_PADDING));
+        let pages = &mut self.pages;
+        scroll
+            .show(&mut area, |ui| {
+                let inner = rect.width() - 2.0 * CONTENT_PADDING;
+                let width = inner.min(PAGE_MAX_WIDTH);
+                let left = (inner - width) / 2.0;
+                let page = Rect::from_min_size(
+                    ui.cursor().min + vec2(CONTENT_PADDING + left, CONTENT_PADDING),
+                    vec2(width, 0.0),
+                );
+                let mut col = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(page)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                col.set_width(width);
+                let intent = pages::show(&mut col, route, pages, state);
+                let used = col.min_rect().height();
+                ui.allocate_space(vec2(rect.width(), used + 2.0 * CONTENT_PADDING));
+                intent
+            })
+            .inner
+    }
+
+    /// `.toasts`: the newest at the bottom; each closes on its own or when dismissed.
+    fn show_toasts(&mut self, ui: &mut Ui) {
+        if self.toasts.is_empty() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut dismissed = None;
+        overlay::toasts(&ctx, |ui| {
+            for (i, t) in self.toasts.iter().enumerate() {
+                let (tone, icon) = match t.notice.kind {
+                    EventKind::Ok => (Tone::Ok, Icon::Checkc),
+                    EventKind::Warn => (Tone::Warn, Icon::Alert),
+                    EventKind::Err => (Tone::Err, Icon::Xc),
+                    EventKind::Info => (Tone::Info, Icon::Info),
+                };
+                if overlay::toast(ui, tone, icon, &t.notice.text) {
+                    dismissed = Some(i);
+                }
+            }
         });
+        if let Some(i) = dismissed {
+            self.toasts.remove(i);
+        }
     }
 
     /// The shell's `.modal` (`dlg`): About, or the Quit confirmation.
@@ -492,9 +634,13 @@ fn avatar_button(ui: &mut Ui) -> Response {
     response
 }
 
-/// An icon-only control's `aria-label`.
-fn name(response: &Response, label: &str) {
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+/// A sidebar `.count`: running jobs on the Job Center, unread notifications.
+fn nav_count(state: &WorkspaceState, page: Page) -> usize {
+    match page {
+        Page::Jobs => state.job_counts().running,
+        Page::Notifications => state.unread_notifications,
+        _ => 0,
+    }
 }
 
 /// A theme option's trailing 14px check in the item's `text` color.
@@ -541,6 +687,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::ui::theme::colors::LIGHT;
 
     fn ctx() -> Context {
@@ -556,7 +703,9 @@ mod tests {
             events,
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| shell.show(ui));
+        // The fixture at tick 0: test frames do not advance the data.
+        let mut ws = SimulatedWorkspace::new(1);
+        let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
         output.textures_delta.clear();
         output
     }
@@ -684,15 +833,50 @@ mod tests {
         );
         assert!(near(crumb("Device Manager").left(), 453.91));
         assert!(near(crumb("Device Manager").center().y, 27.5));
+        // The search fills what the pills leave: Edge's board (`board_probe.py`, Devices)
+        // has it at 584.17, 12 before the Simulated badge, then the 205.77px connection
+        // pill 8 after the badge.
         let search = shapes
             .iter()
             .find_map(|s| match s {
-                Shape::Rect(r) if r.rect.size() == vec2(400.0, 32.0) => Some(r.rect),
+                Shape::Rect(r)
+                    if r.rect.height() == 32.0
+                        && r.rect.top() == 11.5
+                        && r.rect.width() > 100.0 =>
+                {
+                    Some(r.rect)
+                }
                 _ => None,
             })
             .expect("search box");
         assert!(near(search.left(), 584.17), "{search:?}");
-        assert_eq!(search.top(), 11.5);
+        // The Simulated badge: 20 high, centered on the bar, past the search.
+        let badge_left = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r)
+                    if r.rect.height() == 20.0 && r.rect.top() == 17.5 && r.rect.left() > 800.0 =>
+                {
+                    Some(r.rect.left())
+                }
+                _ => None,
+            })
+            .expect("Simulated badge");
+        assert!(near(search.right() + 12.0, badge_left), "{search:?}");
+        let connection = text_rect(&shapes, "LAN · WORKSTATION-NEW");
+        let pill = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r)
+                    if r.rect.height() == 28.0 && r.rect.contains(connection.center()) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("connection pill");
+        assert!((pill.width() - 205.77).abs() < 0.1, "{pill:?}");
+        assert!(near(pill.left(), badge_left + 90.94 + 8.0), "{pill:?}");
         let avatar = shapes
             .iter()
             .find_map(|s| match s {
@@ -907,10 +1091,22 @@ mod tests {
             })
             .expect("search box");
         assert_eq!(search.width(), SEARCH_MIN);
-        let badge = text_rect(&shapes, "Simulated");
-        // The badge's text starts 8 + 12 + 4 into the badge.
+        // The Simulated badge (20 high on the bar) follows the search, 12 apart.
+        let badge = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r)
+                    if r.rect.height() == 20.0
+                        && r.rect.top() == 17.5
+                        && r.rect.left() > search.left() =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("Simulated badge");
         assert!(
-            search.right() + 12.0 <= badge.left() - 24.0,
+            (search.right() + 12.0 - badge.left()).abs() < 0.01,
             "{search:?} {badge:?}"
         );
         let last = shapes
@@ -952,6 +1148,8 @@ mod tests {
     fn a_new_route_scrolls_to_the_top() {
         let ctx = ctx();
         let mut shell = Shell::default();
+        // Two placeholder pages: their centered titles are easy to find.
+        shell.go(Route::page(Page::Reports));
         let size = vec2(1416.0, 200.0);
         let title_y = |shapes: &[Shape], label: &str| {
             texts(shapes)
@@ -969,7 +1167,7 @@ mod tests {
                 .collect()
         };
         run(&mut shell, vec![]);
-        let top = title_y(&run(&mut shell, vec![]), "Dashboard");
+        let top = title_y(&run(&mut shell, vec![]), "Reports");
         let wheel = Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: vec2(0.0, -200.0),
@@ -984,11 +1182,141 @@ mod tests {
         for _ in 0..30 {
             run(&mut shell, vec![]);
         }
-        let scrolled = title_y(&run(&mut shell, vec![]), "Dashboard");
+        let scrolled = title_y(&run(&mut shell, vec![]), "Reports");
         assert!(scrolled < top, "the page scrolled: {scrolled} < {top}");
-        shell.go(Route::page(Page::Reports));
+        shell.go(Route::page(Page::Settings));
         run(&mut shell, vec![]);
-        assert_eq!(title_y(&run(&mut shell, vec![]), "Reports"), top);
+        assert_eq!(title_y(&run(&mut shell, vec![]), "Settings"), top);
+    }
+
+    /// A toast closes on its own: 5 ticks for one the data raised, 4 for one an action
+    /// raised (`ttl`), counted down before new ones arrive.
+    #[test]
+    fn toasts_close_on_their_own() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let done = Notice {
+            text: "MX-2041 completed with warnings.".to_owned(),
+            kind: EventKind::Warn,
+        };
+        shell.tick(1, vec![done]);
+        shell.apply(
+            Intent::SetPaused {
+                job: "MX-2041".to_owned(),
+                paused: true,
+            },
+            &mut ws,
+        );
+        let ttls = |shell: &Shell| shell.toasts.iter().map(|t| t.ttl).collect::<Vec<_>>();
+        assert_eq!(ttls(&shell), vec![5, 4]);
+        shell.tick(3, vec![]);
+        assert_eq!(ttls(&shell), vec![2, 1]);
+        shell.tick(1, vec![]);
+        assert_eq!(ttls(&shell), vec![1]);
+        shell.tick(1, vec![]);
+        assert!(shell.toasts.is_empty());
+    }
+
+    /// A toast shows its message until dismissed.
+    #[test]
+    fn a_toast_shows_until_dismissed() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let text = "MX-2041 completed with warnings.";
+        shell.tick(
+            1,
+            vec![Notice {
+                text: text.to_owned(),
+                kind: EventKind::Warn,
+            }],
+        );
+        let shapes = settle(&ctx, &mut shell);
+        let message = text_rect(&shapes, text);
+        // Dismiss: 24px square at the end of the row the message starts 3px into, inside
+        // the 12px padding of a toast 16 from the window's right edge.
+        let close = pos2(PROBE.x - 16.0 - 12.0 - 12.0, message.top() - 3.0 + 12.0);
+        click(&ctx, &mut shell, close);
+        assert!(shell.toasts.is_empty());
+    }
+
+    /// Page intents: the wizard starts over; pausing a job pauses it and says so.
+    #[test]
+    fn intents_change_the_route_and_the_data() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert_eq!(shell.route, Route::new(Page::Migration, "start"));
+        shell.apply(Intent::Go(Route::page(Page::Packages)), &mut ws);
+        assert_eq!(shell.route, Route::page(Page::Packages));
+        shell.apply(
+            Intent::SetPaused {
+                job: "MX-2041".to_owned(),
+                paused: true,
+            },
+            &mut ws,
+        );
+        let job = ws.state().active_job().expect("job");
+        assert_eq!(job.status, JobStatus::Paused);
+        assert_eq!(shell.toasts.len(), 1);
+        shell.apply(Intent::NotBuilt("Customize mode is not built yet"), &mut ws);
+        assert_eq!(
+            shell.toasts[1].notice.text,
+            "Customize mode is not built yet."
+        );
+    }
+
+    /// The sidebar counts: running jobs on the Job Center, unread notifications.
+    #[test]
+    fn sidebar_counts_follow_the_workspace() {
+        let ws = SimulatedWorkspace::new(1);
+        assert_eq!(nav_count(ws.state(), Page::Jobs), 1);
+        assert_eq!(nav_count(ws.state(), Page::Notifications), 4);
+        assert_eq!(nav_count(ws.state(), Page::Devices), 0);
+    }
+
+    /// The connection pill (`.ct-hide`) shows the destination's link while the top bar
+    /// is wider than 980, and hides at the minimum window; it opens Device Manager.
+    #[test]
+    fn the_connection_pill_hides_on_a_narrow_bar() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let label = "LAN · WORKSTATION-NEW";
+        let wide = settle(&ctx, &mut shell);
+        let pill = text_rect(&wide, label);
+        click(&ctx, &mut shell, pill.center());
+        assert_eq!(shell.route, Route::new(Page::Devices, "manager"));
+        let size = vec2(960.0, 640.0);
+        frame(&ctx, &mut shell, size, vec![]);
+        let narrow = frame(&ctx, &mut shell, size, vec![]);
+        let shapes: Vec<Shape> = narrow.shapes.into_iter().map(|c| c.shape).collect();
+        assert!(!texts(&shapes).iter().any(|t| t.0 == label));
+    }
+
+    /// At the minimum window the Dashboard's device count runs past its card into the
+    /// page padding; `.content` clips at its padding box, so it stays visible.
+    #[test]
+    fn the_content_clips_at_its_padding_box() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let size = vec2(960.0, 2400.0);
+        frame(&ctx, &mut shell, size, vec![]);
+        let out = frame(&ctx, &mut shell, size, vec![]);
+        let count = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text() == "5 online · 1 offline" => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
+                }
+                _ => None,
+            })
+            .expect("device count");
+        let (text, clip) = count;
+        assert!(
+            text.right() > 240.0 + 24.0 + 672.0,
+            "overflows the page: {text:?}"
+        );
+        assert!(clip.right() >= text.right(), "{clip:?} cuts {text:?}");
     }
 
     /// Icon-only controls carry the mockup's `aria-label`s.
@@ -1007,7 +1335,10 @@ mod tests {
             .collect();
         for name in [
             "Toggle sidebar",
-            "Notifications, 0 unread",
+            // The fixture's four unread notifications and its running job.
+            "Notifications, 4 unread",
+            "Active job MX-2041 · 43%",
+            "Connection status: LAN · WORKSTATION-NEW",
             "Theme: light",
             "Application menu",
             "Job Center",

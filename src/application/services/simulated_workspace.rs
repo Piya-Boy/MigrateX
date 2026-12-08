@@ -1,0 +1,711 @@
+//! The workspace the UI prototype shows until the engine feeds it (ADR 0001): the
+//! Dashboard mockup's data (`design/mockups/Dashboard.dc.html`, `this.props.s`), moved on
+//! once a second as the shell mockup's `tick()` does (`Main.dc.html`). Everything here is
+//! simulated, and the UI says so.
+
+use super::workspace::{
+    ActivityEvent, AgentSummary, DeviceKind, DeviceRole, DeviceSummary, EventKind, JobStatus,
+    JobSummary, Metric, Metrics, Notice, PackageSummary, PluginUpdate, Validation, Workspace,
+    WorkspaceState,
+};
+
+/// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
+const FOCUS_JOB: &str = "MX-2041";
+const FOCUS_RATE: f32 = 2.2;
+const RATE: f32 = 0.8;
+/// The activity list keeps the newest 12 events.
+const ACTIVITY_LIMIT: usize = 12;
+/// The simulated clock at tick 0, in seconds after midnight: 14:32, one minute after the
+/// newest fixture event. New events are stamped from it, so the timeline stays in order
+/// (the mockup uses the real clock).
+/// The mockup's PC: 32 GB of RAM, agent 0.9.2.
+const RAM_TOTAL_GB: u32 = 32;
+const AGENT_VERSION: &str = "0.9.2";
+/// The wizard's destination (`w.dst`, device d3).
+const DESTINATION: &str = "WORKSTATION-NEW";
+const CLOCK_START: u64 = 14 * 3600 + 32 * 60;
+
+struct DeviceFixture {
+    name: &'static str,
+    kind: DeviceKind,
+    role: DeviceRole,
+    address: &'static str,
+    connection: &'static str,
+    online: bool,
+}
+
+struct PackageFixture {
+    name: &'static str,
+    size_mb: u64,
+    created: &'static str,
+    validation: Validation,
+}
+
+struct EventFixture {
+    time: &'static str,
+    text: &'static str,
+    kind: EventKind,
+    reference: &'static str,
+}
+
+/// `outcome`: how a running job ends. The mockup derives it from each item's result
+/// (`jobFinalStatus`); MX-2041's items include two that end with warnings (Docker and
+/// PostgreSQL), so it ends Completed with warnings.
+struct JobFixture {
+    id: &'static str,
+    title: &'static str,
+    status: JobStatus,
+    pct: f32,
+    checkpoint: u32,
+    outcome: Option<JobStatus>,
+}
+
+const DEVICES: [DeviceFixture; 6] = [
+    DeviceFixture {
+        name: "WORKSTATION-OLD",
+        kind: DeviceKind::Desktop,
+        role: DeviceRole::Source,
+        address: "192.168.1.24",
+        connection: "LAN",
+        online: true,
+    },
+    DeviceFixture {
+        name: "DEV-LAPTOP-2022",
+        kind: DeviceKind::Laptop,
+        role: DeviceRole::Source,
+        address: "192.168.1.37",
+        connection: "Wi-Fi",
+        online: false,
+    },
+    DeviceFixture {
+        name: "WORKSTATION-NEW",
+        kind: DeviceKind::Desktop,
+        role: DeviceRole::Destination,
+        address: "192.168.1.41",
+        connection: "LAN",
+        online: true,
+    },
+    DeviceFixture {
+        name: "STUDIO-PC",
+        kind: DeviceKind::Desktop,
+        role: DeviceRole::Destination,
+        address: "169.254.18.5",
+        connection: "Direct",
+        online: true,
+    },
+    DeviceFixture {
+        name: "NAS-DS920",
+        kind: DeviceKind::Server,
+        role: DeviceRole::Storage,
+        address: "192.168.1.5",
+        connection: "Network Drive",
+        online: true,
+    },
+    DeviceFixture {
+        name: "SAMSUNG-T7 (E:)",
+        kind: DeviceKind::Drive,
+        role: DeviceRole::Storage,
+        address: "USB 3.2",
+        connection: "External SSD",
+        online: true,
+    },
+];
+const PACKAGES: [PackageFixture; 5] = [
+    PackageFixture {
+        name: "dev-workstation-2026-11",
+        size_mb: 41200,
+        created: "29 Nov 2026 22:14",
+        validation: Validation::Valid,
+    },
+    PackageFixture {
+        name: "documents-only",
+        size_mb: 38900,
+        created: "21 Nov 2026 10:02",
+        validation: Validation::Valid,
+    },
+    PackageFixture {
+        name: "laptop-baseline-2026-10",
+        size_mb: 12400,
+        created: "18 Oct 2026 19:40",
+        validation: Validation::Unverified,
+    },
+    PackageFixture {
+        name: "studio-pc-config",
+        size_mb: 1100,
+        created: "2 Dec 2026 16:30",
+        validation: Validation::Failed,
+    },
+    PackageFixture {
+        name: "office-onboarding-2026-09",
+        size_mb: 6800,
+        created: "9 Sep 2026 08:55",
+        validation: Validation::Valid,
+    },
+];
+const ACTIVITY: [EventFixture; 7] = [
+    EventFixture {
+        time: "14:31",
+        text: "MX-2038 interrupted at 61%. Checkpoint cp-12 saved.",
+        kind: EventKind::Err,
+        reference: "MX-2038",
+    },
+    EventFixture {
+        time: "14:20",
+        text: "MX-2042 and MX-2043 added to the queue.",
+        kind: EventKind::Info,
+        reference: "Queue",
+    },
+    EventFixture {
+        time: "14:02",
+        text: "MX-2041 started: Dev workstation to STUDIO-PC.",
+        kind: EventKind::Info,
+        reference: "MX-2041",
+    },
+    EventFixture {
+        time: "13:52",
+        text: "Package laptop-baseline-2026-10 flagged as Unverified.",
+        kind: EventKind::Warn,
+        reference: "Packages",
+    },
+    EventFixture {
+        time: "10:02",
+        text: "MX-2040 completed. 12,480 files verified.",
+        kind: EventKind::Ok,
+        reference: "MX-2040",
+    },
+    EventFixture {
+        time: "09:10",
+        text: "MX-2040 started: Documents to NAS-DS920.",
+        kind: EventKind::Info,
+        reference: "MX-2040",
+    },
+    EventFixture {
+        time: "Yesterday",
+        text: "MX-2039 completed with 2 warnings.",
+        kind: EventKind::Warn,
+        reference: "MX-2039",
+    },
+];
+const JOBS: [JobFixture; 9] = [
+    JobFixture {
+        id: "MX-2041",
+        title: "Dev workstation to STUDIO-PC",
+        status: JobStatus::Running,
+        pct: 43.0,
+        checkpoint: 40,
+        outcome: Some(JobStatus::CompletedWithWarnings),
+    },
+    JobFixture {
+        id: "MX-2042",
+        title: "Browser profiles to WORKSTATION-NEW",
+        status: JobStatus::Queued,
+        pct: 0.0,
+        checkpoint: 0,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2043",
+        title: "Documents archive to NAS",
+        status: JobStatus::Queued,
+        pct: 0.0,
+        checkpoint: 0,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2040",
+        title: "Documents to NAS-DS920",
+        status: JobStatus::Completed,
+        pct: 100.0,
+        checkpoint: 100,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2039",
+        title: "Laptop baseline to WORKSTATION-NEW",
+        status: JobStatus::CompletedWithWarnings,
+        pct: 100.0,
+        checkpoint: 100,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2038",
+        title: "Studio PC config restore",
+        status: JobStatus::Interrupted,
+        pct: 61.0,
+        checkpoint: 60,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2037",
+        title: "Office onboarding",
+        status: JobStatus::Completed,
+        pct: 100.0,
+        checkpoint: 100,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2036",
+        title: "Rust toolchain retry",
+        status: JobStatus::Failed,
+        pct: 22.0,
+        checkpoint: 20,
+        outcome: None,
+    },
+    JobFixture {
+        id: "MX-2035",
+        title: "Settings only",
+        status: JobStatus::Cancelled,
+        pct: 12.0,
+        checkpoint: 10,
+        outcome: None,
+    },
+];
+const PLUGIN_UPDATES: [(&str, &str); 1] = [("docker-image-exporter", "0.3.1-beta")];
+const CPU: [f32; 30] = [
+    28.214, 39.286, 37.143, 46.071, 47.5, 42.143, 40.714, 40.357, 35.357, 39.286, 34.286, 26.429,
+    26.429, 23.214, 28.214, 31.786, 29.286, 22.5, 33.214, 37.857, 43.571, 44.286, 46.071, 46.429,
+    44.286, 41.786, 37.143, 32.143, 38.571, 31.071,
+];
+const RAM: [f32; 30] = [
+    61.429, 63.571, 64.286, 65.357, 65.714, 62.5, 62.857, 60.714, 63.214, 61.429, 61.786, 59.286,
+    58.571, 59.286, 59.286, 58.571, 58.571, 60.357, 58.571, 63.571, 64.286, 62.143, 64.643, 65.0,
+    63.214, 62.857, 63.214, 61.071, 62.857, 60.357,
+];
+const DISK: [f32; 30] = [
+    21.786, 22.143, 19.643, 26.429, 28.571, 30.714, 18.929, 30.714, 23.929, 24.643, 13.571, 19.286,
+    6.429, 3.571, 14.286, 8.929, 12.5, 16.429, 9.286, 18.214, 16.429, 23.571, 26.071, 29.643,
+    31.786, 28.571, 18.214, 22.143, 16.071, 9.286,
+];
+const NETWORK: [f32; 30] = [
+    80.0, 102.857, 91.429, 132.857, 117.143, 115.714, 121.429, 95.714, 110.0, 82.857, 75.714,
+    81.429, 52.857, 47.143, 47.143, 70.0, 51.429, 80.0, 92.857, 105.714, 82.857, 114.286, 91.429,
+    115.714, 122.857, 131.429, 95.714, 80.0, 77.143, 105.4,
+];
+
+/// Unread notifications in the fixture (`unread`).
+const UNREAD: usize = 4;
+/// Package store: 1 TB, with backups and other files beside the packages (`storage`).
+const CAPACITY_MB: u64 = 1_048_576;
+const BACKUPS_MB: u64 = 78_400;
+const OTHER_MB: u64 = 214_000;
+
+/// The simulated workspace.
+pub struct SimulatedWorkspace {
+    state: WorkspaceState,
+    /// How each running fixture job ends.
+    outcomes: Vec<(String, JobStatus)>,
+    rng: SplitMix64,
+}
+
+impl SimulatedWorkspace {
+    /// The fixture as the Dashboard mockup shows it; `seed` drives the metric jitter.
+    pub fn new(seed: u64) -> Self {
+        let metric = |samples: &[f32], max: f32| Metric {
+            samples: samples.to_vec(),
+            max,
+        };
+        let state = WorkspaceState {
+            jobs: JOBS
+                .iter()
+                .map(|j| JobSummary {
+                    id: j.id.to_owned(),
+                    title: j.title.to_owned(),
+                    status: j.status,
+                    pct: j.pct,
+                    checkpoint: j.checkpoint,
+                })
+                .collect(),
+            devices: DEVICES
+                .iter()
+                .map(|d| DeviceSummary {
+                    name: d.name.to_owned(),
+                    kind: d.kind,
+                    role: d.role,
+                    address: d.address.to_owned(),
+                    connection: d.connection.to_owned(),
+                    online: d.online,
+                })
+                .collect(),
+            packages: PACKAGES
+                .iter()
+                .map(|p| PackageSummary {
+                    name: p.name.to_owned(),
+                    size_mb: p.size_mb,
+                    created: p.created.to_owned(),
+                    validation: p.validation,
+                })
+                .collect(),
+            storage_capacity_mb: CAPACITY_MB,
+            backups_mb: BACKUPS_MB,
+            other_mb: OTHER_MB,
+            activity: ACTIVITY
+                .iter()
+                .map(|e| ActivityEvent {
+                    time: e.time.to_owned(),
+                    text: e.text.to_owned(),
+                    kind: e.kind,
+                    reference: e.reference.to_owned(),
+                })
+                .collect(),
+            plugin_updates: PLUGIN_UPDATES
+                .iter()
+                .map(|(name, version)| PluginUpdate {
+                    name: (*name).to_owned(),
+                    version: (*version).to_owned(),
+                })
+                .collect(),
+            unread_notifications: UNREAD,
+            metrics: Metrics {
+                cpu: metric(&CPU, 100.0),
+                ram: metric(&RAM, 100.0),
+                disk: metric(&DISK, 100.0),
+                network: metric(&NETWORK, 400.0),
+                ram_total_gb: RAM_TOTAL_GB,
+                gpu_temperature_c: None,
+            },
+            agent: AgentSummary {
+                running: true,
+                version: AGENT_VERSION.to_owned(),
+                started: "on demand".to_owned(),
+            },
+            background_tasks: vec![],
+            destination: DESTINATION.to_owned(),
+            tick: 0,
+        };
+        let outcomes = JOBS
+            .iter()
+            .filter_map(|j| j.outcome.map(|o| (j.id.to_owned(), o)))
+            .collect();
+        let mut ws = Self {
+            state,
+            outcomes,
+            rng: SplitMix64(seed),
+        };
+        ws.refresh_tasks();
+        ws
+    }
+
+    /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
+    /// indexer work only while a job runs.
+    fn refresh_tasks(&mut self) {
+        let tasks: &[&str] = if self.state.job_counts().running > 0 {
+            &["Checkpoint writer", "hash indexer", "snapshot cache"]
+        } else {
+            &["Snapshot cache (idle)"]
+        };
+        self.state.background_tasks = tasks.iter().map(|t| (*t).to_owned()).collect();
+    }
+
+    /// The simulated wall clock, `HH:MM`.
+    fn clock(&self) -> String {
+        let s = (CLOCK_START + self.state.tick) % 86_400;
+        format!("{:02}:{:02}", s / 3600, s / 60 % 60)
+    }
+
+    fn log(&mut self, text: String, kind: EventKind, reference: &str) {
+        let event = ActivityEvent {
+            time: self.clock(),
+            text,
+            kind,
+            reference: reference.to_owned(),
+        };
+        self.state.activity.insert(0, event);
+        self.state.activity.truncate(ACTIVITY_LIMIT);
+    }
+
+    /// One second of the mockup's `tick()`.
+    fn step(&mut self, notices: &mut Vec<Notice>) {
+        self.state.tick += 1;
+        let running = self
+            .state
+            .jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Running)
+            .count() as f32;
+        let m = &mut self.state.metrics;
+        let rng = &mut self.rng;
+        walk(&mut m.cpu, 18.0 + running * 22.0, 16.0, 4.0, 96.0, rng);
+        walk(&mut m.ram, 58.0 + running * 5.0, 3.0, 40.0, 92.0, rng);
+        walk(
+            &mut m.network,
+            12.0 + running * 160.0,
+            60.0,
+            1.0,
+            400.0,
+            rng,
+        );
+        walk(&mut m.disk, 8.0 + running * 30.0, 18.0, 1.0, 98.0, rng);
+
+        for i in 0..self.state.jobs.len() {
+            let job = &self.state.jobs[i];
+            if job.status != JobStatus::Running {
+                continue;
+            }
+            let rate = if job.id == FOCUS_JOB {
+                FOCUS_RATE
+            } else {
+                RATE
+            };
+            let pct = job.pct + rate;
+            let id = job.id.clone();
+            if pct >= 100.0 {
+                let status = self
+                    .outcomes
+                    .iter()
+                    .find(|(j, _)| *j == id)
+                    .map_or(JobStatus::Completed, |(_, o)| *o);
+                let job = &mut self.state.jobs[i];
+                job.pct = 100.0;
+                job.checkpoint = 100;
+                job.status = status;
+                let (label, kind) = match status {
+                    JobStatus::Completed => ("completed", EventKind::Ok),
+                    JobStatus::CompletedWithWarnings => {
+                        ("completed with warnings", EventKind::Warn)
+                    }
+                    _ => ("failed", EventKind::Err),
+                };
+                let text = format!("{id} {label}.");
+                self.log(text.clone(), kind, &id);
+                self.state.unread_notifications += 1;
+                notices.push(Notice { text, kind });
+            } else {
+                let checkpoint = (pct / 5.0).floor() as u32 * 5;
+                if checkpoint > job.checkpoint && checkpoint.is_multiple_of(20) {
+                    let text = format!(
+                        "{id} checkpoint cp-{} written at {checkpoint}%.",
+                        checkpoint / 5
+                    );
+                    self.log(text, EventKind::Info, &id);
+                }
+                let job = &mut self.state.jobs[i];
+                job.pct = pct;
+                job.checkpoint = checkpoint;
+            }
+        }
+        self.refresh_tasks();
+    }
+}
+
+/// `rw`: one random-walk step towards `target`, kept within `min..=max`; the oldest
+/// sample drops out.
+fn walk(metric: &mut Metric, target: f32, spread: f32, min: f32, max: f32, rng: &mut SplitMix64) {
+    let last = metric.current();
+    let next = (last + (target - last) * 0.25 + (rng.unit() - 0.5) * spread).clamp(min, max);
+    metric.samples.remove(0);
+    metric.samples.push(next);
+}
+
+impl Workspace for SimulatedWorkspace {
+    fn state(&self) -> &WorkspaceState {
+        &self.state
+    }
+
+    fn advance(&mut self, seconds: u64) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        for _ in 0..seconds {
+            self.step(&mut notices);
+        }
+        notices
+    }
+
+    fn set_paused(&mut self, job_id: &str, paused: bool) -> Option<Notice> {
+        let (from, to, label) = if paused {
+            (JobStatus::Running, JobStatus::Paused, "paused")
+        } else {
+            (JobStatus::Paused, JobStatus::Running, "resumed")
+        };
+        let job = self
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job_id && j.status == from)?;
+        job.status = to;
+        let id = job.id.clone();
+        self.log(format!("{id} {label}."), EventKind::Info, &id);
+        Some(Notice {
+            text: format!("{id} {label} (simulated)."),
+            kind: EventKind::Info,
+        })
+    }
+}
+
+/// SplitMix64 (Steele, Lea, Flood 2014): a small, fast generator for the simulated
+/// metric jitter. Not for anything secret.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in [0, 1).
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::services::workspace::JobCounts;
+
+    /// The mockup's `spark`: points on a 120×32 box, 2px inset.
+    fn spark(metric: &Metric) -> String {
+        let n = metric.samples.len() as f32 - 1.0;
+        metric
+            .samples
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let x = i as f32 * (120.0 / n);
+                let y = 32.0 - 2.0 - v.min(metric.max) / metric.max * 28.0;
+                format!("{x:.1},{y:.1}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn tick_zero_is_the_dashboard_mockup() {
+        let ws = SimulatedWorkspace::new(1);
+        let s = ws.state();
+        assert_eq!(
+            s.background_tasks,
+            ["Checkpoint writer", "hash indexer", "snapshot cache"]
+        );
+        assert_eq!(
+            s.job_counts(),
+            JobCounts {
+                total: 9,
+                running: 1,
+                done: 3,
+                warnings: 1,
+                failed: 1,
+                interrupted: 1,
+                queued: 2,
+            }
+        );
+        let storage = s.storage();
+        assert_eq!(storage.packages_mb, 100_400);
+        assert_eq!(storage.free_mb, 655_776);
+        let m = &s.metrics;
+        let shown = [
+            m.cpu.current(),
+            m.ram.current(),
+            m.network.current(),
+            m.disk.current(),
+        ]
+        .map(f32::round);
+        assert_eq!(shown, [31.0, 60.0, 105.0, 9.0]);
+        // The sparklines redraw the mockup's points.
+        assert!(spark(&m.cpu).starts_with("0.0,22.1 4.1,19.0 8.3,19.6"));
+        assert!(spark(&m.cpu).ends_with("115.9,19.2 120.0,21.3"));
+        assert!(spark(&m.network).ends_with("115.9,24.6 120.0,22.6"));
+        assert_eq!(s.unread_notifications, 4);
+        assert_eq!(s.plugin_updates.len(), 1);
+        assert_eq!(s.activity[0].time, "14:31");
+    }
+
+    #[test]
+    fn the_focus_job_writes_checkpoints_then_completes_with_warnings() {
+        let mut ws = SimulatedWorkspace::new(7);
+        // 43 + 2.2 * 8 = 60.6: cp-12 at 60%.
+        assert!(ws.advance(7).is_empty());
+        assert_eq!(ws.state().activity[0].reference, "MX-2038");
+        ws.advance(1);
+        let job = &ws.state().jobs[0];
+        assert_eq!((job.checkpoint, job.status), (60, JobStatus::Running));
+        assert_eq!(
+            ws.state().activity[0].text,
+            "MX-2041 checkpoint cp-12 written at 60%."
+        );
+        assert_eq!(ws.state().activity[0].time, "14:32");
+        // 43 + 2.2 * 26 = 100.2: done after 26 seconds.
+        assert!(ws.advance(17).is_empty());
+        let notices = ws.advance(1);
+        assert_eq!(
+            notices,
+            vec![Notice {
+                text: "MX-2041 completed with warnings.".into(),
+                kind: EventKind::Warn,
+            }]
+        );
+        let s = ws.state();
+        assert_eq!(s.jobs[0].status, JobStatus::CompletedWithWarnings);
+        // Nothing runs now: the agent is down to its idle cache.
+        assert_eq!(s.background_tasks, ["Snapshot cache (idle)"]);
+        assert_eq!((s.jobs[0].pct, s.jobs[0].checkpoint), (100.0, 100));
+        assert_eq!(s.activity[0].text, "MX-2041 completed with warnings.");
+        assert_eq!(
+            s.activity[1].text,
+            "MX-2041 checkpoint cp-16 written at 80%."
+        );
+        assert_eq!(s.unread_notifications, 5);
+        assert_eq!(s.job_counts().running, 0);
+        assert!(s.active_job().is_none());
+    }
+
+    #[test]
+    fn metrics_walk_within_bounds_and_keep_thirty_samples() {
+        let mut ws = SimulatedWorkspace::new(3);
+        let before = ws.state().metrics.clone();
+        ws.advance(200);
+        let m = &ws.state().metrics;
+        for (metric, min, max) in [
+            (&m.cpu, 4.0, 96.0),
+            (&m.ram, 40.0, 92.0),
+            (&m.network, 1.0, 400.0),
+            (&m.disk, 1.0, 98.0),
+        ] {
+            assert_eq!(metric.samples.len(), 30);
+            assert!(metric.samples.iter().all(|v| (min..=max).contains(v)));
+        }
+        assert_ne!(m.cpu.samples, before.cpu.samples);
+        // With no job running the CPU settles near its idle target of 18%.
+        let mean = m.cpu.samples.iter().sum::<f32>() / 30.0;
+        assert!((10.0..26.0).contains(&mean), "{mean}");
+    }
+
+    #[test]
+    fn a_paused_job_stays_put_until_resumed() {
+        let mut ws = SimulatedWorkspace::new(5);
+        let notice = ws.set_paused("MX-2041", true).expect("paused");
+        assert_eq!(notice.text, "MX-2041 paused (simulated).");
+        assert_eq!(ws.state().activity[0].text, "MX-2041 paused.");
+        ws.advance(5);
+        assert_eq!(ws.state().jobs[0].pct, 43.0);
+        assert_eq!(ws.state().job_counts().running, 1);
+        assert!(ws.set_paused("MX-2041", true).is_none(), "already paused");
+        assert!(
+            ws.set_paused("MX-2042", false).is_none(),
+            "queued, not paused"
+        );
+        ws.set_paused("MX-2041", false).expect("resumed");
+        ws.advance(1);
+        assert!((ws.state().jobs[0].pct - 45.2).abs() < 1e-4);
+    }
+
+    /// `bgText` follows `jobsC.running`, which counts paused jobs too (Main.dc.html):
+    /// pausing never changes it, so `set_paused` leaves the tasks as they are.
+    #[test]
+    fn a_paused_job_keeps_the_agent_busy() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.set_paused(FOCUS_JOB, true).expect("paused");
+        assert_eq!(ws.state().job_counts().running, 1);
+        assert_eq!(ws.state().background_tasks.len(), 3);
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_data() {
+        let mut a = SimulatedWorkspace::new(11);
+        let mut b = SimulatedWorkspace::new(11);
+        a.advance(30);
+        b.advance(30);
+        assert_eq!(a.state(), b.state());
+    }
+}

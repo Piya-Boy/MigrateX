@@ -8,6 +8,12 @@ pub const SPACE_4: f32 = 16.0;
 pub const SPACE_6: f32 = 24.0;
 pub const SPACE_8: f32 = 32.0;
 pub const SPACE_12: f32 = 48.0;
+/// Half steps the mockups write inline (`gap:2px`, `gap:6px`, `gap:10px`,
+/// `margin-top:14px`).
+pub const SPACE_0_5: f32 = 2.0;
+pub const SPACE_1_5: f32 = 6.0;
+pub const SPACE_2_5: f32 = 10.0;
+pub const SPACE_3_5: f32 = 14.0;
 
 pub const CONTENT_PADDING: f32 = SPACE_6;
 /// Lower bound of the 16–20px card padding range.
