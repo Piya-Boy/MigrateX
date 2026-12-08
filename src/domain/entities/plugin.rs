@@ -265,11 +265,12 @@ impl Plugin {
         &mut self,
         version: impl Into<String>,
         permissions: Vec<PluginPermission>,
+        origin: PluginOrigin,
     ) -> Result<(), PluginError> {
         if self.pinned {
             return Err(PluginError::Pinned);
         }
-        self.change_version(version.into(), permissions)
+        self.change_version(version.into(), permissions, origin)
     }
 
     /// Returns to `version`, installed earlier, and pins it so it does not update on
@@ -278,11 +279,12 @@ impl Plugin {
         &mut self,
         version: &str,
         permissions: Vec<PluginPermission>,
+        origin: PluginOrigin,
     ) -> Result<(), PluginError> {
         if !self.history.iter().any(|v| v == version) {
             return Err(PluginError::NotInHistory(version.to_owned()));
         }
-        self.change_version(version.to_owned(), permissions)?;
+        self.change_version(version.to_owned(), permissions, origin)?;
         self.pinned = true;
         Ok(())
     }
@@ -309,10 +311,13 @@ impl Plugin {
     /// carry over only for permissions declared unchanged; anything new or changed
     /// starts ungranted, and if any permission is ungranted the plugin is disabled
     /// until the user reviews it (`SECURITY.md` §9.2).
+    /// Each version brings its own permissions and its own origin: trust is checked
+    /// again for every version, as permissions are reviewed again.
     fn change_version(
         &mut self,
         version: String,
         permissions: Vec<PluginPermission>,
+        origin: PluginOrigin,
     ) -> Result<(), PluginError> {
         if version.trim().is_empty() {
             return Err(PluginError::BlankVersion);
@@ -331,6 +336,7 @@ impl Plugin {
         let previous = std::mem::replace(&mut self.version, version);
         self.history.push(previous);
         self.permissions = next;
+        self.origin = origin;
         if self.ungranted().next().is_some() {
             self.enabled = false;
         }
@@ -479,6 +485,24 @@ mod tests {
     }
 
     #[test]
+    fn each_version_brings_its_own_origin() {
+        let unsigned = PluginOrigin {
+            source: PluginSource::OfficialMarketplace,
+            signature_valid: false,
+        };
+        let mut p = plugin();
+        p.update("2.2.0", vec![], official()).expect("updated");
+        assert_eq!(p.trust(), PluginTrust::Verified);
+        p.update("2.3.0", vec![], unsigned).expect("updated");
+        assert_eq!(p.trust(), PluginTrust::Unverified, "an unchecked version");
+        p.roll_back("2.2.0", vec![], official())
+            .expect("rolled back");
+        assert_eq!(p.trust(), PluginTrust::Verified);
+        p.roll_back("2.3.0", vec![], unsigned).expect("rolled back");
+        assert_eq!(p.origin(), unsigned);
+    }
+
+    #[test]
     fn only_a_signed_official_plugin_is_verified() {
         use PluginSource::*;
         assert_eq!(official().trust(), PluginTrust::Verified);
@@ -518,10 +542,11 @@ mod tests {
         assert_eq!(p.limits(), ResourceLimits::new(25, 512).expect("in range"));
         let wider = ResourceLimits::new(100, 2048).expect("the maximum");
         p.set_limits(wider);
-        p.update("2.2.0", vec![]).expect("updated");
+        p.update("2.2.0", vec![], community()).expect("updated");
         assert_eq!(p.limits(), wider);
         assert_eq!(p.channel(), &ReleaseChannel::Stable);
-        p.roll_back("2.1.0", vec![]).expect("rolled back");
+        p.roll_back("2.1.0", vec![], community())
+            .expect("rolled back");
         assert_eq!(p.limits(), wider);
         assert_eq!(p.channel(), &ReleaseChannel::Stable);
         assert_eq!(ChannelName::new(" "), None);
@@ -594,7 +619,7 @@ mod tests {
         p.enable().expect("all granted");
 
         // Unchanged permissions keep their grants.
-        p.update("2.1.1", vec![start_tool(), connect()])
+        p.update("2.1.1", vec![start_tool(), connect()], community())
             .expect("valid");
         assert!(p.is_enabled());
         assert_eq!(p.version(), "2.1.1");
@@ -605,14 +630,14 @@ mod tests {
             "Connect to any host",
             PermissionRisk::High,
         );
-        p.update("3.0.0", vec![start_tool(), wider.clone()])
+        p.update("3.0.0", vec![start_tool(), wider.clone()], community())
             .expect("valid");
         assert!(!p.is_enabled());
         assert_eq!(p.ungranted().collect::<Vec<_>>(), [&wider]);
         assert!(p.is_granted(&start_tool()));
 
         // A grant dropped by an earlier change is not restored by a rollback.
-        p.roll_back("2.1.0", vec![start_tool(), connect()])
+        p.roll_back("2.1.0", vec![start_tool(), connect()], community())
             .expect("installed before");
         assert!(!p.is_granted(&connect()));
     }
@@ -620,7 +645,7 @@ mod tests {
     #[test]
     fn version_change_never_grants() {
         let mut p = plugin();
-        p.update("2.2.0", vec![start_tool(), connect()])
+        p.update("2.2.0", vec![start_tool(), connect()], community())
             .expect("valid");
         assert_eq!(p.ungranted().count(), 2);
         assert_eq!(
@@ -653,8 +678,14 @@ mod tests {
             Err(PluginError::DuplicatePermission(connect()))
         );
         let mut p = plugin();
-        assert_eq!(p.update(" ", vec![]), Err(PluginError::BlankVersion));
-        assert_eq!(p.update("2.1.0", vec![]), Err(PluginError::SameVersion));
+        assert_eq!(
+            p.update(" ", vec![], community()),
+            Err(PluginError::BlankVersion)
+        );
+        assert_eq!(
+            p.update("2.1.0", vec![], community()),
+            Err(PluginError::SameVersion)
+        );
         assert_eq!(p.version(), "2.1.0");
         assert!(p.history().is_empty());
     }
@@ -693,12 +724,12 @@ mod tests {
         let mut p = plugin();
         p.pin();
         assert_eq!(
-            p.update("2.2.0", vec![start_tool(), connect()]),
+            p.update("2.2.0", vec![start_tool(), connect()], community()),
             Err(PluginError::Pinned)
         );
         assert_eq!(p.version(), "2.1.0");
         p.unpin();
-        p.update("2.2.0", vec![start_tool(), connect()])
+        p.update("2.2.0", vec![start_tool(), connect()], community())
             .expect("unpinned");
         assert_eq!(p.version(), "2.2.0");
     }
@@ -706,23 +737,23 @@ mod tests {
     #[test]
     fn rollback_returns_to_an_installed_version_and_pins_it() {
         let mut p = plugin();
-        p.update("2.2.0", vec![start_tool(), connect()])
+        p.update("2.2.0", vec![start_tool(), connect()], community())
             .expect("valid");
-        p.update("2.3.0", vec![start_tool(), connect()])
+        p.update("2.3.0", vec![start_tool(), connect()], community())
             .expect("valid");
         assert_eq!(p.history(), ["2.1.0", "2.2.0"]);
         assert_eq!(
-            p.roll_back("1.0.0", vec![]),
+            p.roll_back("1.0.0", vec![], community()),
             Err(PluginError::NotInHistory("1.0.0".to_owned()))
         );
         assert!(!p.is_pinned());
-        p.roll_back("2.1.0", vec![start_tool(), connect()])
+        p.roll_back("2.1.0", vec![start_tool(), connect()], community())
             .expect("installed before");
         assert_eq!(p.version(), "2.1.0");
         assert!(p.is_pinned());
         assert_eq!(p.history(), ["2.2.0", "2.3.0"]);
         assert_eq!(
-            p.update("2.3.0", vec![start_tool(), connect()]),
+            p.update("2.3.0", vec![start_tool(), connect()], community()),
             Err(PluginError::Pinned)
         );
     }
