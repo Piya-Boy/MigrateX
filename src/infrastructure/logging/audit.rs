@@ -39,6 +39,8 @@ pub enum SecurityEvent {
     EntryOpenFailed { path: EntryPath },
     /// An entry's size or SHA-256 did not match the manifest.
     IntegrityFailed { path: EntryPath },
+    /// A restore was rolled back (`SECURITY.md` §14). `job` is MigrateX's own job id.
+    RestoreRolledBack { job: String, complete: bool },
     /// A plugin was installed, updated, rolled back or removed (`SECURITY.md` §9.4).
     Plugin {
         action: PluginAction,
@@ -81,6 +83,11 @@ impl SecurityEvent {
             ),
             Self::EntryOpenFailed { path } => ("entry-open-failed", path.as_str().to_owned(), "-"),
             Self::IntegrityFailed { path } => ("integrity-failed", path.as_str().to_owned(), "-"),
+            Self::RestoreRolledBack { job, complete } => (
+                "restore-rolled-back",
+                job.clone(),
+                if *complete { "complete" } else { "partial" },
+            ),
             Self::Plugin {
                 action,
                 id,
@@ -342,6 +349,24 @@ mod tests {
         assert!(lines[1].starts_with("1\t1001\tentry-open-failed\tsecurity/0.bin\t-\t"));
         assert!(lines[2].starts_with("2\t1002\tintegrity-failed\tenvironments/1.json\t-\t"));
         assert_eq!(verify(log.as_bytes()).expect("valid").entries, 3);
+    }
+
+    #[test]
+    fn a_restore_rollback_says_whether_it_was_complete() {
+        let log = log_of(&[
+            SecurityEvent::RestoreRolledBack {
+                job: "MX-1".to_owned(),
+                complete: true,
+            },
+            SecurityEvent::RestoreRolledBack {
+                job: "MX-1".to_owned(),
+                complete: false,
+            },
+        ]);
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines[0].starts_with("0\t1000\trestore-rolled-back\tMX-1\tcomplete\t"));
+        assert!(lines[1].starts_with("1\t1001\trestore-rolled-back\tMX-1\tpartial\t"));
+        assert_eq!(verify(log.as_bytes()).expect("valid").entries, 2);
     }
 
     /// The longest id and version, every version byte encoded as `%XX`, still fit a line.

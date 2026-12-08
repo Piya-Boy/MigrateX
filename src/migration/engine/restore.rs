@@ -368,6 +368,21 @@ pub struct RollbackReport {
     pub announcement: Announcement,
 }
 
+impl RollbackReport {
+    /// Whether every written item holds what it held before the restore. A value
+    /// changed since, or a failed read or write, leaves the rollback partial.
+    pub fn is_complete(&self) -> bool {
+        self.items.iter().all(|(_, r)| {
+            matches!(
+                r,
+                RollbackResult::Restored
+                    | RollbackResult::Removed
+                    | RollbackResult::AlreadyAsBefore
+            )
+        })
+    }
+}
+
 /// Rolls back every variable `report` says was written, newest first. Each value is
 /// read first and put back only while it still holds what the restore wrote. The job's
 /// outcomes are not changed: the report of the rollback says what was undone.
@@ -1419,5 +1434,23 @@ pub(crate) mod tests {
             result(&report, "var:path").1,
             Some(CompletionState::Completed)
         );
+    }
+
+    #[test]
+    fn a_rollback_is_complete_only_when_every_item_is_as_before() {
+        let id = |s: &str| ItemId::new(s).expect("id");
+        let report = |result| RollbackReport {
+            items: vec![
+                (id("var:a"), RollbackResult::Restored),
+                (id("var:b"), result),
+            ],
+            announcement: Announcement::Sent,
+        };
+        assert!(report(RollbackResult::Removed).is_complete());
+        assert!(report(RollbackResult::AlreadyAsBefore).is_complete());
+        assert!(!report(RollbackResult::ChangedSinceRestore).is_complete());
+        let refused = || StoreError("refused".to_owned());
+        assert!(!report(RollbackResult::ReadFailed(refused())).is_complete());
+        assert!(!report(RollbackResult::WriteFailed(refused())).is_complete());
     }
 }
