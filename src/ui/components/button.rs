@@ -91,6 +91,7 @@ pub struct Button<'a> {
     kind: Kind,
     small: bool,
     enabled: bool,
+    color: Option<Color32>,
 }
 
 impl<'a> Button<'a> {
@@ -101,7 +102,15 @@ impl<'a> Button<'a> {
             kind: Kind::Default,
             small: false,
             enabled: true,
+            color: None,
         }
+    }
+
+    /// Label and icon color when the parent sets one: `color:inherit` makes a button take
+    /// its parent's color (`text2` inside `.empty`, for instance). Default `text`.
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
+        self
     }
 
     /// A square `.btn-i` with only an icon.
@@ -145,6 +154,7 @@ impl<'a> Button<'a> {
         let p = theme::palette(ui);
         let enabled = self.enabled;
         let kind = self.kind;
+        let color = self.color;
         let response = Inline {
             height,
             pad_x,
@@ -164,7 +174,13 @@ impl<'a> Button<'a> {
         }
         .show(
             ui,
-            |hovered| kind.colors(p, enabled && hovered),
+            |hovered| {
+                let mut c = kind.colors(p, enabled && hovered);
+                if let Some(color) = color {
+                    c.content = color;
+                }
+                c
+            },
             if enabled { 1.0 } else { DISABLED_OPACITY },
         );
         if enabled {
@@ -327,6 +343,29 @@ mod tests {
             Color32::TRANSPARENT
         );
         assert_eq!(Kind::Ghost.colors(&LIGHT, true).fill, LIGHT.surface2);
+    }
+
+    /// `color:inherit`: inside `.empty` a button label takes the parent's `text2`.
+    #[test]
+    fn an_inherited_color_replaces_the_label_color() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            Button::new("Add widget")
+                .primary()
+                .color(LIGHT.text2)
+                .show(ui);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<Color32> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                eframe::egui::Shape::Text(t) => Some(t.fallback_color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, [LIGHT.text2]);
     }
 
     #[test]

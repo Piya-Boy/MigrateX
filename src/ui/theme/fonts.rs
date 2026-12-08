@@ -10,6 +10,9 @@ use eframe::egui::{FontData, FontDefinitions, FontFamily};
 const INTER: &str = "Inter";
 const NOTO_SANS_THAI: &str = "Noto Sans Thai";
 const JETBRAINS_MONO: &str = "JetBrains Mono";
+const INTER_TABULAR: &str = "Inter Tabular Figures";
+/// Family for `font-variant-numeric:tabular-nums` text: Inter with tabular figures.
+pub const TABULAR: &str = "tabular";
 
 /// egui's default fonts plus the vendored fonts, placed first in each family.
 ///
@@ -17,7 +20,7 @@ const JETBRAINS_MONO: &str = "JetBrains Mono";
 /// fonts stay last as fallbacks for symbols and emoji.
 pub fn definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    let fonts: [(&str, &'static [u8]); 3] = [
+    let fonts: [(&str, &'static [u8]); 4] = [
         (
             INTER,
             include_bytes!("../../../assets/fonts/InterVariable.ttf"),
@@ -29,6 +32,10 @@ pub fn definitions() -> FontDefinitions {
         (
             JETBRAINS_MONO,
             include_bytes!("../../../assets/fonts/JetBrainsMono-Variable.ttf"),
+        ),
+        (
+            INTER_TABULAR,
+            include_bytes!("../../../assets/fonts/InterTabularFigures.ttf"),
         ),
     ];
     for (name, bytes) in fonts {
@@ -45,6 +52,11 @@ pub fn definitions() -> FontDefinitions {
         FontFamily::Monospace,
         &[JETBRAINS_MONO, NOTO_SANS_THAI],
     );
+    // Tabular figures first, then everything the proportional family has.
+    let mut tabular = defs.families[&FontFamily::Proportional].clone();
+    tabular.insert(0, INTER_TABULAR.to_owned());
+    defs.families
+        .insert(FontFamily::Name(TABULAR.into()), tabular);
     defs
 }
 
@@ -77,6 +89,36 @@ mod tests {
             defs.families[&FontFamily::Monospace][..2],
             [JETBRAINS_MONO, NOTO_SANS_THAI]
         );
+        assert_eq!(
+            defs.families[&FontFamily::Name(TABULAR.into())][..3],
+            [INTER_TABULAR, INTER, NOTO_SANS_THAI]
+        );
+    }
+
+    /// `assets/fonts/InterTabularFigures.ttf` holds Inter's `.tf` figures: every digit has
+    /// the 1328/2048 em tabular advance the browser uses, and the face covers only
+    /// digits and `, . :` so letters still come from Inter.
+    #[test]
+    fn tabular_family_has_inter_tabular_figures() {
+        let mut fonts = fonts();
+        let mut view = fonts.with_pixels_per_point(1.0);
+        let id = FontId::new(100.0, FontFamily::Name(TABULAR.into()));
+        let width = |view: &mut eframe::egui::epaint::text::FontsView<'_>, s: &str| {
+            view.layout_no_wrap(s.to_owned(), id.clone(), Color32::BLACK)
+                .size()
+                .x
+        };
+        let tf = 100.0 * 1328.0 / 2048.0;
+        for digit in '0'..='9' {
+            let w = width(&mut view, &digit.to_string());
+            assert!((w - tf).abs() < 0.01, "{digit}: {w}");
+        }
+        let proportional = FontId::new(100.0, FontFamily::Proportional);
+        let letters = view
+            .layout_no_wrap("Ab".to_owned(), proportional, Color32::BLACK)
+            .size()
+            .x;
+        assert_eq!(width(&mut view, "Ab"), letters);
     }
 
     /// The mockups use CSS font weights 400, 500, and 600.
