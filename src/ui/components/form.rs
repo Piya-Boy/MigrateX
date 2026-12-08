@@ -263,10 +263,24 @@ fn select_arrow(painter: &eframe::egui::Painter, rect: Rect, color: Color32) {
 
 /// `.field`: a 12px 500 `text2` label on a 20px line, 6px above the control `add` draws.
 pub fn field<R>(ui: &mut Ui, label: &[Run<'_>], add: impl FnOnce(&mut Ui) -> R) -> R {
+    field_on(ui, 20.0, label, add)
+}
+
+/// A `.field` whose label inherits a `line_height` other than 20 (19 in `.modal-b`).
+pub fn field_on<R>(
+    ui: &mut Ui,
+    line_height: f32,
+    label: &[Run<'_>],
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
         let p = theme::palette(ui);
-        super::text::rich(ui, typography::T_LABEL, p.text2, label);
+        let spec = TextSpec {
+            line_height: Some(line_height),
+            ..typography::T_LABEL
+        };
+        super::text::rich(ui, spec, p.text2, label);
         add(ui)
     })
     .inner

@@ -136,6 +136,30 @@ Compared: a fragment with the Dashboard's packages table (link, `.num`, `.muted`
 - `title` tooltips on steps are not shown.
 - The stepper scrolls with egui's scroll bar.
 
+## Modal, Drawer, Scrim (2026-12-08)
+
+Compared: the Devices page's "Add device manually" modal (`.modal-h` with an `.ico` tile and `.t-sec` title, a `.field` and an info `.callout` in `.modal-b`, two buttons in `.modal-f`) and the Items page's detail drawer (`.drawer-h` with a tile, a bold name over a caption and an `.icon-btn`; a badge, callout, `.kv` and caption in `.drawer-b`; `.drawer-f`), each over `.scrim`, in a 1440×900 window, Light and Dark, at 96 DPI. Crops of the dialog regions were compared with `diff.ps1 -Threshold 16 -Mask`: only text antialiasing and the primary button's subpixel edge differ; callout text rows match Edge row for row. Unit tests in `src/ui/components/overlay.rs` pin the measured boxes on the probe's 1416×808 viewport.
+
+| Class | Size (Edge) | Color | Result |
+|---|---|---|---|
+| `.scrim` | Match: covers the window | Match: `--scrim` | Match |
+| `.modal`, `.modal-h`, `.modal-b`, `.modal-f` | Match: 480×266 centered; header 48, body 159, footer 57; buttons at 753.86 and 831.03 (within 0.05px) | Match | Match |
+| `.modal.lg`, `max-height:90vh` | Match: 640 wide; 727.19 high at most on 808 | Match | Match |
+| `.drawer`, `.drawer-h`, `.drawer-b`, `.drawer-f` | Match: 460 wide, full height; header 65 with its line; body 16 padding and gaps; footer 57 | Match | Match |
+
+### Findings
+
+- `.modal-b` sets `line-height:19px`, and a `.field` label inside inherits it: the field is 57 high, not 58. `form::field_on` takes the inherited line height.
+- `.callout` sets its own 13/18 type, so callouts are the same in a modal and a drawer.
+- `.modal-f` and `.drawer-f` are `justify-content:flex-end` with the buttons in document order, so Tab reaches Cancel before the primary button. An egui right-to-left row would reverse that; the footers measure the buttons in a hidden pass and lay them out left to right instead.
+- The drawer's `<dl class="kv">` keeps its 13px margins inside the flex body, as on cards: the caption after it sits 13 + 16 below.
+
+### Approximations
+
+- Modals and drawers are egui modals: Escape and a click on the scrim close them. The mockups close on the scrim and the buttons only; Escape is added for keyboard use.
+- egui places a centered area on whole pixels: a modal whose free space is odd sits up to 0.5px higher than in CSS (40 for Edge's 40.4).
+- Pages put a drawer header's text column in a top-down child `w` wide; egui cannot grow a flex item, so the width is the row's remainder minus the close button.
+
 ### Not Yet Ported
 
-Insets (no mockup uses `.inset`), the drop zone (`.dz`), modals, drawers, and the scrim. Each lands with its own section here.
+Insets (no mockup uses `.inset`) and the drop zone (`.dz`, with the Packages page). Each lands with its own section here.

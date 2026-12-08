@@ -164,6 +164,10 @@ pub const T_BODY: TextSpec = TextSpec::new(14.0, 20.0, 400.0);
 pub const T_BODY13: TextSpec = TextSpec::new(13.0, 20.0, 400.0);
 /// `.t-sub`, and 13/18 blocks (`.callout`, `.chk`).
 pub const T_SUB: TextSpec = TextSpec::new(13.0, 18.0, 400.0);
+/// `.t-sec`: section and dialog titles, 18/26 600.
+pub const T_SEC: TextSpec = TextSpec::new(18.0, 26.0, 600.0);
+/// `.modal-b`: 13px on a 19px line.
+pub const T_MODAL: TextSpec = TextSpec::new(13.0, 19.0, 400.0);
 /// `.field>label`: 12px 500 on the inherited 20px line.
 pub const T_LABEL: TextSpec = TextSpec::new(12.0, 20.0, 500.0);
 /// `.t-cap`

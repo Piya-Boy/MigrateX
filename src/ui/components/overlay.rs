@@ -3,12 +3,13 @@
 
 use eframe::egui::{
     Align, Align2, Area, Context, CornerRadius, CursorIcon, Frame, Id, InnerResponse, LayerId,
-    Layout, Margin, Order, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign, Response,
-    Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Layout, Margin, Modal, ModalResponse, Order, Painter, Popup, PopupCloseBehavior, Pos2, Rect,
+    RectAlign, Response, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
+    vec2,
 };
 
 use super::badge::Tone;
-use super::surface::ico;
+use super::surface::{self, ico};
 use super::text::text;
 use super::{BORDER, button};
 use crate::ui::theme::colors::{self, Palette};
@@ -203,6 +204,222 @@ pub fn paint_tip(ui: &Ui, painter: &Painter, min: Pos2, label: &str) -> Rect {
     painter.rect_filled(rect, CornerRadius::same(6), p.text);
     painter.galley(rect.min + vec2(8.0, 4.0), g, p.bg);
     rect
+}
+
+/// `.modal-f` and `.drawer-f`: a `border` line, then 12px above and below a 32px row of
+/// buttons, right-aligned and 8px apart.
+pub const FOOTER_HEIGHT: f32 = BORDER + 12.0 + 32.0 + 12.0;
+
+/// The backdrop of `.scrim`: `--scrim`, closing the dialog when clicked (and, as egui's
+/// modals do, on Escape).
+fn dialog(ctx: &Context, area: Area, frame: Frame) -> Modal {
+    let p = colors::palette(ctx.theme());
+    // `.scrim` and its dialog appear at once: no fade.
+    Modal::new(area.layer().id)
+        .area(area.fade_in(false))
+        .backdrop_color(p.scrim)
+        .frame(frame)
+}
+
+/// `.scrim` with a `.modal`: centered, `min(480px, 100% - 32px)` wide (`.modal.lg`: 640),
+/// at most 90% of the window high, scrolling beyond. `elev`, a `border2` border, radius 12,
+/// the `pop` shadow. `add` draws [`modal_header`], [`modal_body`], and [`modal_footer`].
+/// Close it when the response's `should_close()` is true.
+pub fn modal<R>(
+    ctx: &Context,
+    id: Id,
+    large: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ModalResponse<R> {
+    let p = colors::palette(ctx.theme());
+    let screen = ctx.content_rect();
+    let width = (if large { 640.0 } else { 480.0_f32 }).min(screen.width() - 32.0);
+    let frame = Frame::new()
+        .fill(p.elev)
+        .stroke(Stroke::new(BORDER, p.border2))
+        .corner_radius(CornerRadius::same(12))
+        .shadow(p.pop);
+    dialog(ctx, Modal::default_area(id), frame).show(ctx, |ui| {
+        let inner = width - 2.0 * BORDER;
+        ui.set_width(inner);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        // The area's own height starts small: scrolling begins only at `max-height`.
+        let max_height = screen.height() * 0.9 - 2.0 * BORDER;
+        ScrollArea::vertical()
+            .max_height(max_height)
+            .min_scrolled_height(max_height)
+            .show(ui, |ui| {
+                ui.set_width(inner);
+                add(ui)
+            })
+            .inner
+    })
+}
+
+/// `.modal-h`: padding 16px 20px 0; a 32px `.ico` tile and the `.t-sec` title, 10px apart.
+pub fn modal_header(ui: &mut Ui, tone: Tone, icon: Icon, title: &str) {
+    let p = theme::palette(ui);
+    Frame::new()
+        .inner_margin(Margin {
+            left: 20,
+            right: 20,
+            top: 16,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                ico(ui, tone, icon, 32.0, 16.0);
+                text(ui, typography::T_SEC, p.text, title);
+            });
+        });
+}
+
+/// `.modal-b`: padding 12px 20px 16px, children 12px apart, 13px text on a 19px line
+/// ([`typography::T_MODAL`]; fields use [`super::form::field_on`] with 19).
+pub fn modal_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .inner_margin(Margin {
+            left: 20,
+            right: 20,
+            top: 12,
+            bottom: 16,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+            add(ui)
+        })
+        .inner
+}
+
+/// Plain `.modal-b` text: 13/19 in `text`, wrapping (`white-space:pre-line` keeps line
+/// breaks, as egui does).
+pub fn modal_text(ui: &mut Ui, body: &str) -> Response {
+    let p = theme::palette(ui);
+    text(ui, typography::T_MODAL, p.text, body)
+}
+
+/// `.modal-f`: a `border` line, then the buttons right-aligned with 20px side padding.
+/// `add` draws them in document order, left to right; it runs twice a frame (see
+/// [`drawer_footer`]).
+pub fn modal_footer(ui: &mut Ui, add: impl FnMut(&mut Ui)) {
+    footer(ui, 20.0, add);
+}
+
+/// `justify-content:flex-end` with focus in document order: a hidden pass measures the
+/// buttons, then the row starts that far from the right. (A right-to-left layout would
+/// put the last button first in the Tab order.)
+fn footer(ui: &mut Ui, pad_x: f32, mut add: impl FnMut(&mut Ui)) {
+    let p = theme::palette(ui);
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), FOOTER_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(
+        Rect::from_min_size(rect.min, vec2(rect.width(), BORDER)),
+        0,
+        p.border,
+    );
+    let row = Rect::from_min_max(
+        pos2(rect.left() + pad_x, rect.top() + BORDER + 12.0),
+        pos2(rect.right() - pad_x, rect.bottom() - 12.0),
+    );
+    let row_ui = |ui: &mut Ui, builder: UiBuilder| {
+        let mut child = ui.new_child(
+            builder
+                .max_rect(row)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        child
+    };
+    let mut measure = row_ui(
+        ui,
+        UiBuilder::new()
+            .id_salt("footer-measure")
+            .sizing_pass()
+            .invisible(),
+    );
+    add(&mut measure);
+    let width = measure.min_rect().width();
+    let mut real = row_ui(ui, UiBuilder::new().id_salt("footer"));
+    real.add_space(row.width() - width);
+    add(&mut real);
+}
+
+/// `.scrim.right` with a `.drawer`: full height at the right edge, `min(460px, 100%)` wide,
+/// `elev` with a `border2` left border and the `pop` shadow. `add` draws
+/// [`drawer_header`], [`drawer_body`], and [`drawer_footer`]. Close it when the
+/// response's `should_close()` is true.
+pub fn drawer<R>(ctx: &Context, id: Id, add: impl FnOnce(&mut Ui) -> R) -> ModalResponse<R> {
+    let p = colors::palette(ctx.theme());
+    let screen = ctx.content_rect();
+    let size = vec2(460.0_f32.min(screen.width()), screen.height());
+    let area = Modal::default_area(id).anchor(Align2::RIGHT_TOP, Vec2::ZERO);
+    let frame = Frame::new().fill(p.elev).shadow(p.pop);
+    dialog(ctx, area, frame).show(ctx, |ui| {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.min, vec2(BORDER, rect.height())),
+            0,
+            p.border2,
+        );
+        let inner = Rect::from_min_max(pos2(rect.left() + BORDER, rect.top()), rect.max);
+        let mut content = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        content.spacing_mut().item_spacing = Vec2::ZERO;
+        add(&mut content)
+    })
+}
+
+/// `.drawer-h`: padding 14px 16px, children 8px apart and centered on a row `height` high
+/// (the tallest child: 36 for a name over a caption), a `border` line under.
+pub fn drawer_header(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
+    let p = theme::palette(ui);
+    Frame::new()
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            surface::row(ui, height, 8.0, add);
+        });
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), BORDER), Sense::hover());
+    ui.painter().rect_filled(line, 0, p.border);
+}
+
+/// `.drawer-b`: fills the height left above the footer and scrolls; padding 16, children
+/// 16px apart.
+pub fn drawer_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let height = (ui.available_height() - FOOTER_HEIGHT).max(0.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    ScrollArea::vertical()
+        .id_salt("drawer-b")
+        .max_height(height)
+        .show(&mut body, |ui| {
+            Frame::new()
+                .inner_margin(Margin::same(16))
+                .show(ui, |ui| {
+                    ui.set_width(rect.width() - 32.0);
+                    ui.spacing_mut().item_spacing = vec2(8.0, 16.0);
+                    add(ui)
+                })
+                .inner
+        })
+        .inner
+}
+
+/// `.drawer-f`: a `border` line, then the buttons right-aligned with 16px side padding.
+/// `add` draws them in document order, left to right. It runs twice a frame: once hidden
+/// to measure the row, then for real, so it must draw the same buttons both times and act
+/// only on the responses (the hidden pass reports no clicks).
+pub fn drawer_footer(ui: &mut Ui, add: impl FnMut(&mut Ui)) {
+    footer(ui, 16.0, add);
 }
 
 #[cfg(test)]
@@ -437,5 +654,330 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["Saved.".to_owned()]);
+    }
+
+    /// Frames on the probe's 1416×808 window; `add` gets the context to open a dialog.
+    fn window(ctx: &Context, events: Vec<Event>, add: &mut dyn FnMut(&Context)) -> Vec<Shape> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1416.0, 808.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| add(&ui.ctx().clone()));
+        output.textures_delta.clear();
+        output.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn near(a: Pos2, b: Pos2) -> bool {
+        (a - b).length() < 0.05
+    }
+
+    /// Edge, `frag_modal`: a 480×266 modal centered on the window. Header 48 (ico at
+    /// +21,+17, title 10 to its right), body 159 (field 57, callout 62, gap 12), footer
+    /// 57 with the buttons 12 below its line, 20 from the right, 8 apart.
+    #[test]
+    fn modal_matches_the_probe() {
+        use super::super::{button::Button, form, surface};
+        use crate::ui::theme::typography::Run;
+        let ctx = ctx();
+        let mut r = [Rect::NOTHING; 6];
+        let mut name = String::new();
+        for _ in 0..3 {
+            window(&ctx, vec![], &mut |ctx| {
+                r[0] = modal(ctx, Id::unique("add"), false, |ui| {
+                    modal_header(ui, Tone::Neutral, Icon::Plus, "Add device manually");
+                    r[1] = ui.min_rect();
+                    modal_body(ui, |ui| {
+                        r[2] = ui
+                            .scope(|ui| {
+                                form::field_on(ui, 19.0, &[Run::plain("Device name")], |ui| {
+                                    form::Input::new(&mut name)
+                                        .placeholder("e.g. OFFICE-PC-07")
+                                        .show(ui)
+                                })
+                            })
+                            .response
+                            .rect;
+                        r[3] = surface::callout(ui, Tone::Info, Icon::Info, |ui| {
+                            surface::callout_text(
+                                ui,
+                                &[Run::plain(
+                                    "The device is added as trusted only after a pairing \
+                                     code matches on both PCs. This prototype skips that \
+                                     step.",
+                                )],
+                            )
+                        })
+                        .response
+                        .rect;
+                    });
+                    modal_footer(ui, |ui| {
+                        r[4] = Button::new("Cancel").show(ui).rect;
+                        r[5] = Button::new("Add device").primary().show(ui).rect;
+                    });
+                })
+                .response
+                .rect;
+            });
+        }
+        let [m, head, input, call, cancel, ok] = r;
+        assert_eq!(
+            m,
+            Rect::from_min_size(pos2(468.0, 271.0), vec2(480.0, 266.0))
+        );
+        assert_eq!(
+            head,
+            Rect::from_min_size(pos2(469.0, 272.0), vec2(478.0, 48.0))
+        );
+        assert_eq!(
+            input,
+            Rect::from_min_size(pos2(489.0, 332.0), vec2(438.0, 57.0))
+        );
+        assert_eq!(
+            call,
+            Rect::from_min_size(pos2(489.0, 401.0), vec2(438.0, 62.0))
+        );
+        assert_eq!(ok.max, pos2(927.0, 524.0));
+        assert_eq!(ok.top(), 492.0);
+        assert!(near(cancel.min, pos2(753.86, 492.0)), "{cancel:?}");
+    }
+
+    /// The modal header's title (`.t-sec`, 26px line) sits 3px under the 32px tile's top
+    /// and 10px right of it; `.modal-b` text is 13/19.
+    #[test]
+    fn modal_header_and_body_text() {
+        let ctx = ctx();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = window(&ctx, vec![], &mut |ctx| {
+                modal(ctx, Id::unique("t"), true, |ui| {
+                    modal_header(ui, Tone::Neutral, Icon::Plus, "Title");
+                    modal_body(ui, |ui| modal_text(ui, "Body"));
+                });
+            });
+        }
+        let galleys: Vec<(String, Pos2, f32)> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos, t.galley.size().y)),
+                _ => None,
+            })
+            .collect();
+        // `.modal.lg`: 640 wide, so the modal starts at (1416 - 640) / 2 = 388.
+        let title = galleys.iter().find(|g| g.0 == "Title").expect("title");
+        let body = galleys.iter().find(|g| g.0 == "Body").expect("body");
+        assert_eq!(title.1.x, 388.0 + 1.0 + 20.0 + 32.0 + 10.0);
+        assert_eq!(title.2, 26.0);
+        assert_eq!(body.1.x, 388.0 + 1.0 + 20.0);
+        assert_eq!(body.2, 19.0);
+        assert_eq!(body.1.y - title.1.y, 26.0 + 3.0 + 12.0);
+    }
+
+    /// Edge, `frag_drawer`: 460 wide at the right edge, full height. Header 64 + line;
+    /// body from 65 with 16 padding and 16 gaps; footer 57 at the bottom.
+    #[test]
+    fn drawer_matches_the_probe() {
+        use super::super::{badge, button::Button, surface};
+        use crate::ui::theme::typography::Run;
+        let ctx = ctx();
+        let mut r = [Rect::NOTHING; 8];
+        for _ in 0..3 {
+            window(&ctx, vec![], &mut |ctx| {
+                r[0] = drawer(ctx, Id::unique("item"), |ui| {
+                    drawer_header(ui, 36.0, |ui| {
+                        r[1] = ico(ui, Tone::Neutral, Icon::Package, 32.0, 16.0).rect;
+                        let w = ui.available_width() - 8.0 - 32.0;
+                        ui.allocate_ui_with_layout(
+                            vec2(w, 36.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(w);
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                text(ui, typography::T_BODY13, LIGHT.text, "Google Chrome");
+                                text(ui, typography::T_CAP, LIGHT.text3, "Google LLC · 131.0");
+                            },
+                        );
+                        r[2] = button::icon_button(ui, Icon::X, 16.0).rect;
+                    });
+                    drawer_body(ui, |ui| {
+                        r[3] = badge::badge(ui, Tone::Ok, None, "Supported").rect;
+                        r[4] = surface::callout(ui, Tone::Info, Icon::Info, |ui| {
+                            surface::callout_text(
+                                ui,
+                                &[Run::plain(
+                                    "Installs fresh on the destination, then restores your \
+                                     profile.",
+                                )],
+                            )
+                        })
+                        .response
+                        .rect;
+                    });
+                    drawer_footer(ui, |ui| {
+                        r[5] = Button::new("Close").show(ui).rect;
+                        r[6] = Button::new("Exclude item").primary().show(ui).rect;
+                    });
+                })
+                .response
+                .rect;
+            });
+        }
+        let [d, tile, close, badge, call, cancel, ok, _] = r;
+        assert_eq!(d, Rect::from_min_size(pos2(956.0, 0.0), vec2(460.0, 808.0)));
+        assert_eq!(tile.min, pos2(973.0, 16.0));
+        assert_eq!(close.min, pos2(1368.0, 16.0));
+        assert_eq!(badge.min, pos2(973.0, 81.0));
+        assert_eq!(
+            call,
+            Rect::from_min_size(pos2(973.0, 117.0), vec2(427.0, 44.0))
+        );
+        assert_eq!(ok.max, pos2(1400.0, 796.0));
+        assert!(near(cancel.min, pos2(1225.39, 764.0)), "{cancel:?}");
+    }
+
+    /// `.scrim` is `--scrim` over the whole window; clicking it, or Escape, closes.
+    #[test]
+    fn the_scrim_covers_the_window_and_closes() {
+        let ctx = ctx();
+        let open = |ctx: &Context, events| {
+            let mut close = false;
+            let shapes = window(ctx, events, &mut |ctx| {
+                close = drawer(ctx, Id::unique("d"), |_| {}).should_close();
+            });
+            (shapes, close)
+        };
+        open(&ctx, vec![]);
+        let (shapes, _) = open(&ctx, vec![]);
+        assert!(shapes.iter().any(|s| matches!(s, Shape::Rect(r)
+            if r.rect == Rect::from_min_size(Pos2::ZERO, vec2(1416.0, 808.0))
+                && r.fill == LIGHT.scrim)));
+        let at = pos2(100.0, 100.0);
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        open(&ctx, vec![Event::PointerMoved(at), press(true)]);
+        assert!(
+            open(&ctx, vec![press(false)]).1,
+            "a click on the scrim closes"
+        );
+        let esc = Event::Key {
+            key: eframe::egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert!(open(&ctx, vec![esc]).1, "Escape closes");
+        // A click inside the drawer does not.
+        let inside = pos2(1200.0, 400.0);
+        let press = |pressed| Event::PointerButton {
+            pos: inside,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        open(&ctx, vec![Event::PointerMoved(inside), press(true)]);
+        assert!(!open(&ctx, vec![press(false)]).1);
+    }
+
+    /// `max-height:90vh`: taller content scrolls inside a modal 90% of the window high.
+    #[test]
+    fn a_tall_modal_stops_at_90_percent() {
+        let ctx = ctx();
+        let mut rect = Rect::NOTHING;
+        for _ in 0..3 {
+            window(&ctx, vec![], &mut |ctx| {
+                rect = modal(ctx, Id::unique("tall"), false, |ui| {
+                    ui.allocate_exact_size(vec2(10.0, 2000.0), Sense::hover());
+                })
+                .response
+                .rect;
+            });
+        }
+        // egui snaps sizes to 1/16 px: 727.1875 (Chromium's 1/64 layout unit agrees).
+        assert!((rect.height() - 808.0 * 0.9).abs() < 0.02, "{rect:?}");
+        // Centered: CSS puts the top at 40.4; egui's area snaps to whole pixels.
+        assert!((rect.top() - 40.4).abs() <= 0.5, "{rect:?}");
+    }
+
+    /// Footer buttons are added in document order, so Tab reaches Cancel before the
+    /// primary button, as in the mockup.
+    #[test]
+    fn footer_tab_order_follows_the_document() {
+        use super::super::button::Button;
+        let ctx = ctx();
+        let tab = Event::Key {
+            key: eframe::egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut focus = (false, false);
+        let mut rects = (Rect::NOTHING, Rect::NOTHING);
+        for events in [vec![], vec![], vec![tab]] {
+            window(&ctx, events, &mut |ctx| {
+                modal(ctx, Id::unique("tab"), false, |ui| {
+                    modal_footer(ui, |ui| {
+                        let cancel = Button::new("Cancel").show(ui);
+                        let ok = Button::new("Add device").primary().show(ui);
+                        focus = (cancel.has_focus(), ok.has_focus());
+                        rects = (cancel.rect, ok.rect);
+                    });
+                });
+            });
+        }
+        // One more frame for the focus change to show.
+        window(&ctx, vec![], &mut |ctx| {
+            modal(ctx, Id::unique("tab"), false, |ui| {
+                modal_footer(ui, |ui| {
+                    let cancel = Button::new("Cancel").show(ui);
+                    let ok = Button::new("Add device").primary().show(ui);
+                    focus = (cancel.has_focus(), ok.has_focus());
+                });
+            });
+        });
+        assert_eq!(focus, (true, false));
+        assert_eq!(
+            rects.0.right() + 8.0,
+            rects.1.left(),
+            "Cancel, then the primary"
+        );
+        assert_eq!(rects.1.right(), 1416.0 / 2.0 + 240.0 - 1.0 - 20.0);
+    }
+
+    /// A footer button reports one click, from the visible pass only.
+    #[test]
+    fn a_footer_button_clicks_once() {
+        use super::super::button::Button;
+        let ctx = ctx();
+        let clicks = std::cell::Cell::new(0);
+        let mut add = |ctx: &Context| {
+            drawer(ctx, Id::unique("click"), |ui| {
+                ui.add_space(100.0);
+                drawer_footer(ui, |ui| {
+                    if Button::new("Close").show(ui).clicked() {
+                        clicks.set(clicks.get() + 1);
+                    }
+                });
+            });
+        };
+        // `Close` is the only button: 16px from the right, 12px under the footer line,
+        // which follows the 100px of content.
+        let at = pos2(1416.0 - 16.0 - 10.0, 100.0 + 1.0 + 12.0 + 16.0);
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window(&ctx, vec![], &mut add);
+        window(&ctx, vec![Event::PointerMoved(at)], &mut add);
+        window(&ctx, vec![press(true)], &mut add);
+        window(&ctx, vec![press(false)], &mut add);
+        assert_eq!(clicks.get(), 1);
     }
 }
