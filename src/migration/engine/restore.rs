@@ -455,6 +455,11 @@ pub fn record_manual_step(
     item: &ItemId,
     step: ManualStep,
 ) -> Result<CompletionState, RestoreError> {
+    // The user answers while the job runs; a paused, cancelled or failed job takes
+    // only the outcomes of work already under way, through its worker.
+    if job.state() != JobState::Running {
+        return Err(RestoreError::JobNotRunning(job.state()));
+    }
     let manual = job.plan().items.iter().any(|i| {
         i.id() == item && i.choice() == Some(MethodChoice::Migrate(MigrationMethod::Manual))
     });
@@ -1372,6 +1377,15 @@ pub(crate) mod tests {
             record_manual_step(&mut job, &id("app:notes"), ManualStep::Done),
             Err(RestoreError::Job(JobError::OutcomeAlreadyRecorded(_)))
         ));
+
+        let mut cancelled = running(plan());
+        cancelled
+            .advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("cancelled");
+        assert_eq!(
+            record_manual_step(&mut cancelled, &id("app:notes"), ManualStep::Done),
+            Err(RestoreError::JobNotRunning(JobState::Cancelled))
+        );
     }
 
     #[test]
