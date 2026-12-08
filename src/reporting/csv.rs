@@ -6,10 +6,8 @@
 //! as a formula is prefixed with `'` (OWASP, CSV Injection). Lines end in CRLF. The
 //! report holds no variable values, so neither does the export (`SECURITY.md` §15).
 
-use crate::domain::entities::migration_item::{MethodChoice, MigrationMethod};
-use crate::domain::entities::migration_report::{MigrationReport, RestoreResult};
-use crate::domain::value_objects::check_results::ItemVerification;
-use crate::domain::value_objects::completion_state::CompletionState;
+use super::labels::{choice_label, restore_label, status_label, verification_label};
+use crate::domain::entities::migration_report::MigrationReport;
 
 const HEADER: [&str; 6] = ["Item", "ID", "Method", "Status", "Verification", "Restore"];
 
@@ -84,77 +82,22 @@ fn field(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
 }
 
-/// Mockup labels (`Reports.dc.html`) where the mockup has one, otherwise the method's
-/// name in `SPEC.md` §7.
-fn method_label(method: MigrationMethod) -> &'static str {
-    match method {
-        MigrationMethod::FileBased => "Copy files",
-        MigrationMethod::ConfigurationExportImport => "Export / import configuration",
-        MigrationMethod::ApplicationSpecific => "Dump & restore data",
-        MigrationMethod::PackageBased => "Package-based migration",
-        MigrationMethod::ReinstallWithConfiguration => "Reinstall + restore settings",
-        MigrationMethod::DependencyReconstruction => "Dependency reconstruction",
-        MigrationMethod::PluginProvided => "Plugin-provided migration",
-        MigrationMethod::Manual => "Guided manual install",
-    }
-}
-
-fn choice_label(choice: MethodChoice) -> &'static str {
-    match choice {
-        MethodChoice::Migrate(method) => method_label(method),
-        MethodChoice::Skip => "Skip this item",
-    }
-}
-
-/// The completion states of `SPEC.md` §18; no outcome means the job ended first.
-fn status_label(outcome: Option<CompletionState>) -> &'static str {
-    match outcome {
-        Some(CompletionState::Completed) => "Completed",
-        Some(CompletionState::CompletedWithWarnings) => "Completed with Warnings",
-        Some(CompletionState::Failed) => "Failed",
-        Some(CompletionState::Skipped) => "Skipped",
-        Some(CompletionState::Unsupported) => "Unsupported",
-        Some(CompletionState::Cancelled) => "Cancelled",
-        None => "Not finished",
-    }
-}
-
-fn verification_label(status: ItemVerification) -> &'static str {
-    match status {
-        ItemVerification::Passed => "Passed",
-        ItemVerification::PassedWithWarnings => "Passed with warnings",
-        ItemVerification::Failed => "Failed",
-        ItemVerification::Skipped => "Skipped",
-        ItemVerification::Unverified => "Unverified",
-    }
-}
-
-fn restore_label(result: &RestoreResult) -> String {
-    match result {
-        RestoreResult::SkippedByUser => "Skipped by user".to_owned(),
-        RestoreResult::Written => "Written".to_owned(),
-        RestoreResult::AlreadyPresent => "Already present".to_owned(),
-        RestoreResult::KeptDestination => "Kept the destination's value".to_owned(),
-        RestoreResult::DestinationDiffers => "Destination value differs".to_owned(),
-        RestoreResult::NotText => "Not a text value".to_owned(),
-        RestoreResult::ReadFailed(message) => format!("Read failed: {message}"),
-        RestoreResult::WriteFailed(message) => format!("Write failed: {message}"),
-        RestoreResult::Waiting(method) => format!("Waiting: {}", method_label(*method)),
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::domain::entities::device::{
         ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
     };
     use crate::domain::entities::migration_candidate::snapshot_of_apps;
+    use crate::domain::entities::migration_item::{MethodChoice, MigrationMethod};
     use crate::domain::entities::migration_item::{MigrationItem, SupportLevel};
     use crate::domain::entities::migration_job::{JobId, MigrationJob};
     use crate::domain::entities::migration_plan::MigrationPlan;
+    use crate::domain::entities::migration_report::RestoreResult;
     use crate::domain::entities::migration_report::{ReportAnnouncement, ReportRestore};
+    use crate::domain::value_objects::check_results::ItemVerification;
     use crate::domain::value_objects::check_results::VerificationResult;
+    use crate::domain::value_objects::completion_state::CompletionState;
     use crate::domain::value_objects::job_state::JobState;
     use std::time::UNIX_EPOCH;
 
@@ -182,7 +125,7 @@ mod tests {
         item
     }
 
-    fn report() -> MigrationReport {
+    pub(in crate::reporting) fn report() -> MigrationReport {
         let export = MethodChoice::Migrate(MigrationMethod::ConfigurationExportImport);
         let plan = MigrationPlan {
             source: device("old", DeviceRole::Source),
@@ -286,75 +229,6 @@ mod tests {
         assert_eq!(field("Visual Studio Code"), "\"Visual Studio Code\"");
         assert_eq!(field("a\"b"), "\"a\"\"b\"");
         assert_eq!(field(""), "\"\"");
-    }
-
-    #[test]
-    fn every_label_is_named() {
-        use MigrationMethod::*;
-        let methods = [
-            (FileBased, "Copy files"),
-            (ConfigurationExportImport, "Export / import configuration"),
-            (ApplicationSpecific, "Dump & restore data"),
-            (PackageBased, "Package-based migration"),
-            (ReinstallWithConfiguration, "Reinstall + restore settings"),
-            (DependencyReconstruction, "Dependency reconstruction"),
-            (PluginProvided, "Plugin-provided migration"),
-            (Manual, "Guided manual install"),
-        ];
-        for (method, label) in methods {
-            assert_eq!(method_label(method), label);
-        }
-        let states = [
-            (Some(CompletionState::Completed), "Completed"),
-            (
-                Some(CompletionState::CompletedWithWarnings),
-                "Completed with Warnings",
-            ),
-            (Some(CompletionState::Failed), "Failed"),
-            (Some(CompletionState::Skipped), "Skipped"),
-            (Some(CompletionState::Unsupported), "Unsupported"),
-            (Some(CompletionState::Cancelled), "Cancelled"),
-            (None, "Not finished"),
-        ];
-        for (state, label) in states {
-            assert_eq!(status_label(state), label);
-        }
-        let checks = [
-            (ItemVerification::Passed, "Passed"),
-            (ItemVerification::PassedWithWarnings, "Passed with warnings"),
-            (ItemVerification::Failed, "Failed"),
-            (ItemVerification::Skipped, "Skipped"),
-            (ItemVerification::Unverified, "Unverified"),
-        ];
-        for (check, label) in checks {
-            assert_eq!(verification_label(check), label);
-        }
-        let results = [
-            (RestoreResult::SkippedByUser, "Skipped by user"),
-            (RestoreResult::Written, "Written"),
-            (RestoreResult::AlreadyPresent, "Already present"),
-            (
-                RestoreResult::KeptDestination,
-                "Kept the destination's value",
-            ),
-            (
-                RestoreResult::DestinationDiffers,
-                "Destination value differs",
-            ),
-            (RestoreResult::NotText, "Not a text value"),
-            (RestoreResult::ReadFailed("r".to_owned()), "Read failed: r"),
-            (
-                RestoreResult::WriteFailed("w".to_owned()),
-                "Write failed: w",
-            ),
-            (
-                RestoreResult::Waiting(Manual),
-                "Waiting: Guided manual install",
-            ),
-        ];
-        for (result, label) in results {
-            assert_eq!(restore_label(&result), label);
-        }
     }
 
     #[test]
