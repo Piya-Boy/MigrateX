@@ -70,6 +70,8 @@ pub enum Confirmation {
     ApproveAgent,
     /// Put private keys and saved credentials into the package (`toggleSecrets`).
     IncludeSecrets,
+    /// Stop backing up what the migration overwrites (`toggleOverwrite`).
+    DisableBackups,
 }
 
 /// The pages' view state, kept while the user moves between them.
@@ -129,7 +131,8 @@ pub fn page_header(
         actions(ui);
     };
     let actions_size = measure_size(ui, ("ph-measure", title), &mut actions);
-    let one_line = natural + SPACE_4 + actions_size.x <= width;
+    // Without actions there is nothing to wrap onto a second line.
+    let one_line = actions_size.x <= 0.0 || natural + SPACE_4 + actions_size.x <= width;
     let block_width = natural.min(width);
     let top = ui.cursor().top();
     let left = ui.cursor().left();

@@ -480,13 +480,18 @@ pub fn check_note(ui: &mut Ui, checked: &mut bool, title: &str, note: &str) -> R
 /// `.switch`: a 36×20 pill, `primary` when on, `border2` when off, with a 16px white
 /// knob 2px in and its `0 1px 2px rgba(0,0,0,.3)` shadow. No mockup disables a switch,
 /// and `.switch[disabled]` fades the whole control as one layer, which egui cannot do
-/// (the knob would turn grey), so there is no disabled state.
-pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+/// (the knob would turn grey), so there is no disabled state. `label` is its
+/// `aria-label`; it is announced as a switch, checked when on.
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
+    let checked = *on;
+    response.widget_info(|| {
+        eframe::egui::WidgetInfo::selected(eframe::egui::Role::Switch, true, checked, label)
+    });
     let p = theme::palette(ui);
     let painter = ui.painter();
     let track = if *on { p.primary } else { p.border2 };
@@ -1179,7 +1184,7 @@ mod tests {
         });
         assert_eq!(sel.size(), vec2(WIDTH, 32.0));
         let mut on = true;
-        let sw = rect_of(&ctx, &mut |ui| switch(ui, &mut on));
+        let sw = rect_of(&ctx, &mut |ui| switch(ui, &mut on, "Switch"));
         assert_eq!(sw.size(), vec2(36.0, 20.0));
         let long = rect_of(&ctx, &mut |ui| {
             check(
@@ -1273,11 +1278,11 @@ mod tests {
         assert!(locked, "a disabled checkbox ignores clicks");
         let mut on = false;
         click(&ctx, pos2(10.0, 10.0), &mut |ui| {
-            switch(ui, &mut on);
+            switch(ui, &mut on, "Switch");
         });
         assert!(on);
         let knob = frame(&ctx, vec![], &mut |ui| {
-            switch(ui, &mut on);
+            switch(ui, &mut on, "Switch");
         })
         .into_iter()
         .find_map(|s| match s {

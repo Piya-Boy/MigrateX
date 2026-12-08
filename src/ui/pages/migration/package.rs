@@ -58,7 +58,7 @@ const LOCK_TILE: f32 = 24.0;
 /// How far the summary's Secrets badge sits below its row's top.
 const BADGE_DROP: f32 = 1.0;
 /// `.kv{grid-template-columns:110px minmax(0,1fr)}` in the summary.
-const KV_LABEL: f32 = 110.0;
+pub(super) const KV_LABEL: f32 = 110.0;
 /// Bytes reserved for the passphrase before the buffer grows: growing would leave a copy
 /// that is not cleared. 1024 bytes hold 256 characters in any script (4 bytes at most).
 const DRAFT_CAPACITY: usize = 1024;
@@ -316,14 +316,14 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
 }
 
 /// `.help`: 12/16 `text3`, `err` when it reports a problem.
-fn help(ui: &mut Ui, s: &str, error: bool) {
+pub(super) fn help(ui: &mut Ui, s: &str, error: bool) {
     let p = theme::palette(ui);
     let color = if error { p.err } else { p.text3 };
     text::text(ui, typography::T_CAP, color, s);
 }
 
 /// A titled card: `.card-h` with `title`, then `.card-b` with `body`.
-fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| surface::card_title(ui, title));
         surface::card_body(ui, false, body)
@@ -479,7 +479,7 @@ fn summary_card(ui: &mut Ui, s: &Summary) {
 
 /// `{{estimate}} <span class="t-cap">est.</span>`: the caption after a 13px space, on
 /// the value's baseline.
-fn estimate(ui: &mut Ui, value: &str) {
+pub(super) fn estimate(ui: &mut Ui, value: &str) {
     let p = theme::palette(ui);
     let v = typography::T_BODY13.galley(ui, value, p.text, None);
     let cap = typography::T_CAP.galley(ui, "est.", p.text3, None);

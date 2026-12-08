@@ -3,6 +3,7 @@
 //! (`NewMigration.dc.html`); the other steps are PLACEHOLDER cards whose Continue stays
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
+mod backup;
 mod deps;
 mod diagnostics;
 mod items;
@@ -55,6 +56,7 @@ pub struct MigrationPage {
     pub items: items::ItemsView,
     /// Package Configuration's settings (`w.pkg`), passphrase included.
     pub package: package::PackageForm,
+    pub backup: backup::BackupForm,
     /// Whether `choice` has its first picks (`freshW`): the first source and the first
     /// destination in the workspace.
     seeded: bool,
@@ -266,6 +268,7 @@ pub fn show(
         "methods" => methods::show(ui, ws),
         "deps" => deps::show(ui, page, ws),
         "package" => package::show(ui, page, ws),
+        "backup" => backup::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -536,6 +539,7 @@ mod tests {
         Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, ThemePreference,
     };
 
+    use super::backup;
     use super::diagnostics::{BLOCKED_DETAIL, COPIED};
     use super::items::{CLEAR, ItemsView, NO_MATCH, RECOMMENDED, Sort, SortKey, visible};
     use super::methods::{self, method_note};
@@ -901,19 +905,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 7;
-        let (s, _, _) = foot(&ctx, route("backup"), &mut page, vec![]);
+        page.max_step = 8;
+        let (s, _, _) = foot(&ctx, route("transfer"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Transfer");
+        text(&s, "Continue to Validate");
         assert_eq!(
-            click_foot(&ctx, route("backup"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("transfer"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("backup"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("package")))
+            click_foot(&ctx, route("transfer"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("backup")))
         );
-        assert_eq!(page.max_step, 7);
+        assert_eq!(page.max_step, 8);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1590,6 +1594,248 @@ mod tests {
         run_on(&ctx, route("package"), page, width, vec![], ws.state());
         let (out, _) = run_on(&ctx, route("package"), page, width, vec![], ws.state());
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn backup_shapes(page: &mut MigrationPage, width: f32) -> Vec<Shape> {
+        let mut ws = methods_ws();
+        ws.set_method("pg", Some(Method::Dump));
+        ws.apply_recommended_methods();
+        let ctx = ctx();
+        run_on(&ctx, route("backup"), page, width, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("backup"), page, width, vec![], ws.state());
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Backup Configuration with the
+    /// recommended items on their recommended methods.
+    #[test]
+    fn backup_matches_edge_at_1152() {
+        let mut page = approved();
+        let s = backup_shapes(&mut page, PAGE);
+        for r in [
+            [0.0, 160.0, 1152.0, 44.0],
+            [0.0, 224.0, 816.0, 181.0],
+            [0.0, 421.0, 816.0, 276.0],
+            [0.0, 713.0, 816.0, 164.0],
+            [832.0, 224.0, 320.0, 226.0],
+            [17.0, 331.0, 782.0, 1.0],
+            [17.0, 472.0, 782.0, 64.0],
+            [17.0, 544.0, 782.0, 64.0],
+            [17.0, 616.0, 782.0, 64.0],
+            [32.0, 485.0, 32.0, 32.0],
+            [32.0, 557.0, 32.0, 32.0],
+            [32.0, 629.0, 32.0, 32.0],
+            [763.0, 275.0, 36.0, 20.0],
+            [763.0, 348.0, 36.0, 20.0],
+            [17.0, 790.0, 280.0, 32.0],
+        ] {
+            assert_rect(&s, r);
+        }
+        // `.opt .ico` has no tone: the neutral tile, picked or not.
+        let light = crate::ui::theme::colors::LIGHT;
+        let neutral = Tone::Neutral.colors(&light).1;
+        for y in [485.0, 557.0, 629.0] {
+            let tile = rects(&s)
+                .into_iter()
+                .find(|r| r.rect.min == pos2(32.0, y) && r.rect.width() == 32.0)
+                .expect("tile");
+            assert_eq!(tile.fill, neutral, "tile at {y}");
+        }
+        assert_eq!(text(&s, backup::OVERWRITE_TITLE).min, pos2(17.0, 275.0));
+        assert_eq!(text(&s, backup::RESTORE_TITLE).min, pos2(17.0, 348.0));
+        let note = starting(&s, "Copies every file");
+        assert_near(
+            &[note.min.x, note.min.y, note.height()],
+            &[17.0, 297.0, 18.0],
+            0.01,
+        );
+        assert_eq!(
+            starting(&s, "Needed for a system-level").min,
+            pos2(17.0, 370.0)
+        );
+        let callout = starting(&s, "The source is never modified.");
+        assert_near(
+            &[callout.min.x, callout.min.y, callout.width()],
+            &[41.0, 173.0, 461.17],
+            0.05,
+        );
+        for (label, path, free, y, free_x) in [
+            (
+                "On the destination PC",
+                "D:\\MigrateX\\backups on WORKSTATION-NEW",
+                "914 GB free",
+                485.0,
+                717.61,
+            ),
+            (
+                "External SSD",
+                "SAMSUNG-T7 (E:), USB 3.2",
+                "786 GB free",
+                557.0,
+                716.20,
+            ),
+            (
+                "Network drive",
+                "NAS-DS920 share \\\\NAS-DS920\\migratex",
+                "4900 GB free",
+                629.0,
+                707.36,
+            ),
+        ] {
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == label && t.1.min == pos2(76.0, y));
+            assert!(found, "{label}");
+            assert_eq!(text(&s, path).min, pos2(76.0, y + 20.0), "{path}");
+            let f = text(&s, free);
+            assert_near(&[f.min.x, f.min.y], &[free_x, y], 0.05);
+        }
+        assert_eq!(text(&s, "Keep backups for").min, pos2(17.0, 764.0));
+        let help = starting(&s, "Expired backups are listed");
+        assert_near(
+            &[help.min.x, help.min.y, help.height()],
+            &[17.0, 828.0, 32.0],
+            0.01,
+        );
+        for (label, value, y) in [
+            ("Conflicts", "7 items may overwrite", 288.0),
+            ("Backup size", "6.1 GB", 316.0),
+            ("Location", "On the destination PC", 344.0),
+            ("Restore point", "Will be created", 372.0),
+            ("Retention", "30 days", 400.0),
+        ] {
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == label && t.1.min == pos2(849.0, y));
+            assert!(found, "{label}");
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == value && t.1.min == pos2(975.0, y));
+            assert!(found, "{value}");
+        }
+        let est = text(&s, "est.");
+        assert_near(&[est.min.x, est.min.y], &[1016.06, 319.0], 0.5);
+        assert!(
+            texts(&s).iter().all(|t| t.0 != backup::BACKUPS_OFF),
+            "on by default"
+        );
+    }
+
+    /// Edge at 984: the subtitle wraps with no actions line, the notes wrap, the
+    /// estimate last.
+    #[test]
+    fn backup_matches_edge_at_672() {
+        let mut page = approved();
+        let s = backup_shapes(&mut page, NARROW);
+        for r in [
+            [0.0, 178.0, 672.0, 44.0],
+            [0.0, 242.0, 672.0, 217.0],
+            [0.0, 475.0, 672.0, 276.0],
+            [0.0, 767.0, 672.0, 164.0],
+            [0.0, 947.0, 672.0, 226.0],
+            [17.0, 367.0, 638.0, 1.0],
+            [619.0, 293.0, 36.0, 20.0],
+            [619.0, 384.0, 36.0, 20.0],
+            [17.0, 526.0, 638.0, 64.0],
+            [17.0, 844.0, 280.0, 32.0],
+        ] {
+            assert_rect(&s, r);
+        }
+        for (prefix, y) in [
+            ("Copies every file", 315.0),
+            ("Needed for a system-level", 406.0),
+        ] {
+            let note = starting(&s, prefix);
+            assert_near(&[note.min.y, note.height()], &[y, 36.0], 0.01);
+        }
+        let f = text(&s, "914 GB free");
+        assert_near(&[f.min.x, f.min.y], &[573.61, 539.0], 0.05);
+        let found = texts(&s)
+            .into_iter()
+            .any(|t| t.0 == "7 items may overwrite" && t.1.min == pos2(143.0, 1011.0));
+        assert!(found);
+        let est = text(&s, "est.");
+        assert_near(&[est.min.x, est.min.y], &[184.06, 1042.0], 0.5);
+    }
+
+    /// The switches are announced as switches with their `aria-label`, checked when on.
+    #[test]
+    fn backup_switches_are_announced() {
+        use eframe::egui::accesskit::{Role, Toggled};
+        let mut ws = methods_ws();
+        ws.apply_recommended_methods();
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let mut page = approved();
+        page.backup.restore = false;
+        run_on(&ctx, route("backup"), &mut page, PAGE, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("backup"), &mut page, PAGE, vec![], ws.state());
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let switches: Vec<(String, Option<Toggled>)> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Switch)
+            .map(|(_, n)| (n.label().unwrap_or_default().to_owned(), n.toggled()))
+            .collect();
+        assert_eq!(
+            switches,
+            [
+                ("Back up before overwriting".to_owned(), Some(Toggled::True)),
+                ("Create restore point".to_owned(), Some(Toggled::False)),
+            ]
+        );
+    }
+
+    /// The switches, the places, and the retention feed the estimate; turning backups off
+    /// asks the shell, and on applies at once.
+    #[test]
+    fn backup_controls_feed_the_estimate() {
+        let mut ws = methods_ws();
+        ws.set_method("pg", Some(Method::Dump));
+        ws.apply_recommended_methods();
+        let ctx = ctx();
+        let mut page = approved();
+        let click = |page: &mut MigrationPage, at: Pos2| {
+            let mut asked = Vec::new();
+            for events in press(at) {
+                asked.extend(run_on(&ctx, route("backup"), page, PAGE, events, ws.state()).1);
+            }
+            asked
+        };
+        let overwrite = pos2(781.0, 285.0);
+        assert_eq!(
+            click(&mut page, overwrite),
+            [Intent::Confirm(
+                crate::ui::pages::Confirmation::DisableBackups
+            )]
+        );
+        assert!(page.backup.overwrite, "only the dialog turns it off");
+        page.backup.overwrite = false;
+        let s = backup_shapes(&mut page, PAGE);
+        text(&s, backup::BACKUPS_OFF);
+        text(&s, "None");
+        text(&s, "No backup");
+        assert_eq!(click(&mut page, overwrite), []);
+        assert!(page.backup.overwrite, "on applies at once");
+        assert!(click(&mut page, pos2(781.0, 358.0)).is_empty());
+        assert!(!page.backup.restore);
+        click(&mut page, pos2(400.0, 576.0));
+        assert_eq!(page.backup.location, backup::Location::Ssd);
+        page.backup.keep = 2;
+        let s = backup_shapes(&mut page, PAGE);
+        for value in ["Not created", "External SSD", "90 days"] {
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == value && t.1.min.x == 975.0);
+            assert!(found, "{value}");
+        }
+        assert!(texts(&s).iter().all(|t| t.0 != backup::BACKUPS_OFF));
+        // Skipping an item drops its conflicts and their backup.
+        ws.set_method("chrome", Some(Method::Skip));
+        ws.set_method("docs", Some(Method::Skip));
+        let e = backup::estimate_of(&page.backup, ws.state());
+        assert_eq!(e.conflicts, "5 items may overwrite");
+        assert_eq!(e.size, "1.9 GB");
     }
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Package Configuration with the
