@@ -5,8 +5,10 @@
 //! it on uninstall (Plugins mockup: "its isolated storage is removed").
 //!
 //! Removal uses `std::fs::remove_dir_all`, which removes a symbolic link or junction
-//! itself and never what it points to, and guards against symlink races on Windows
-//! and Unix (std documentation). Choosing the root is the caller's (item 16).
+//! itself and never what it points to. The Rust 1.96.0 documentation says it protects
+//! against symlink races on most platforms and names Miri and Redox OS as the
+//! exceptions. Read-only files are removed too. Choosing the root is the caller's
+//! (item 16).
 
 use std::fs;
 use std::io;
@@ -122,6 +124,20 @@ mod tests {
         fs::write(storage.folder(&plugin("db-dump")), b"x").expect("written");
         assert!(storage.remove(&plugin("db-dump")).is_err());
         assert!(storage.folder(&plugin("db-dump")).is_file());
+    }
+
+    #[test]
+    fn read_only_files_are_removed_too() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let storage = PluginStorage::new(temp.path());
+        let folder = storage.create(&plugin("db-dump")).expect("created");
+        let file = folder.join("pack.idx");
+        fs::write(&file, b"x").expect("written");
+        let mut permissions = fs::metadata(&file).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).expect("read-only");
+        storage.remove(&plugin("db-dump")).expect("removed");
+        assert!(!folder.exists());
     }
 
     #[cfg(windows)]
