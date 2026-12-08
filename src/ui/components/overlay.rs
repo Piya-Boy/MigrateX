@@ -301,12 +301,16 @@ pub fn modal_text(ui: &mut Ui, body: &str) -> Response {
 }
 
 /// `.modal-f`: a `border` line, then the buttons right-aligned with 20px side padding.
-/// The row lays out right to left: add the rightmost button first.
-pub fn modal_footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+/// `add` draws them in document order, left to right; it runs twice a frame (see
+/// [`drawer_footer`]).
+pub fn modal_footer(ui: &mut Ui, add: impl FnMut(&mut Ui)) {
     footer(ui, 20.0, add);
 }
 
-fn footer(ui: &mut Ui, pad_x: f32, add: impl FnOnce(&mut Ui)) {
+/// `justify-content:flex-end` with focus in document order: a hidden pass measures the
+/// buttons, then the row starts that far from the right. (A right-to-left layout would
+/// put the last button first in the Tab order.)
+fn footer(ui: &mut Ui, pad_x: f32, mut add: impl FnMut(&mut Ui)) {
     let p = theme::palette(ui);
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), FOOTER_HEIGHT), Sense::hover());
@@ -319,13 +323,27 @@ fn footer(ui: &mut Ui, pad_x: f32, add: impl FnOnce(&mut Ui)) {
         pos2(rect.left() + pad_x, rect.top() + BORDER + 12.0),
         pos2(rect.right() - pad_x, rect.bottom() - 12.0),
     );
-    let mut row_ui = ui.new_child(
+    let row_ui = |ui: &mut Ui, builder: UiBuilder| {
+        let mut child = ui.new_child(
+            builder
+                .max_rect(row)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        child
+    };
+    let mut measure = row_ui(
+        ui,
         UiBuilder::new()
-            .max_rect(row)
-            .layout(Layout::right_to_left(Align::Center)),
+            .id_salt("footer-measure")
+            .sizing_pass()
+            .invisible(),
     );
-    row_ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-    add(&mut row_ui);
+    add(&mut measure);
+    let width = measure.min_rect().width();
+    let mut real = row_ui(ui, UiBuilder::new().id_salt("footer"));
+    real.add_space(row.width() - width);
+    add(&mut real);
 }
 
 /// `.scrim.right` with a `.drawer`: full height at the right edge, `min(460px, 100%)` wide,
@@ -397,8 +415,10 @@ pub fn drawer_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// `.drawer-f`: a `border` line, then the buttons right-aligned with 16px side padding.
-/// The row lays out right to left: add the rightmost button first.
-pub fn drawer_footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+/// `add` draws them in document order, left to right. It runs twice a frame: once hidden
+/// to measure the row, then for real, so it must draw the same buttons both times and act
+/// only on the responses (the hidden pass reports no clicks).
+pub fn drawer_footer(ui: &mut Ui, add: impl FnMut(&mut Ui)) {
     footer(ui, 16.0, add);
 }
 
@@ -692,8 +712,8 @@ mod tests {
                         .rect;
                     });
                     modal_footer(ui, |ui| {
-                        r[5] = Button::new("Add device").primary().show(ui).rect;
                         r[4] = Button::new("Cancel").show(ui).rect;
+                        r[5] = Button::new("Add device").primary().show(ui).rect;
                     });
                 })
                 .response
@@ -794,8 +814,8 @@ mod tests {
                         .rect;
                     });
                     drawer_footer(ui, |ui| {
-                        r[6] = Button::new("Exclude item").primary().show(ui).rect;
                         r[5] = Button::new("Close").show(ui).rect;
+                        r[6] = Button::new("Exclude item").primary().show(ui).rect;
                     });
                 })
                 .response
@@ -881,5 +901,83 @@ mod tests {
         assert!((rect.height() - 808.0 * 0.9).abs() < 0.02, "{rect:?}");
         // Centered: CSS puts the top at 40.4; egui's area snaps to whole pixels.
         assert!((rect.top() - 40.4).abs() <= 0.5, "{rect:?}");
+    }
+
+    /// Footer buttons are added in document order, so Tab reaches Cancel before the
+    /// primary button, as in the mockup.
+    #[test]
+    fn footer_tab_order_follows_the_document() {
+        use super::super::button::Button;
+        let ctx = ctx();
+        let tab = Event::Key {
+            key: eframe::egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut focus = (false, false);
+        let mut rects = (Rect::NOTHING, Rect::NOTHING);
+        for events in [vec![], vec![], vec![tab]] {
+            window(&ctx, events, &mut |ctx| {
+                modal(ctx, Id::unique("tab"), false, |ui| {
+                    modal_footer(ui, |ui| {
+                        let cancel = Button::new("Cancel").show(ui);
+                        let ok = Button::new("Add device").primary().show(ui);
+                        focus = (cancel.has_focus(), ok.has_focus());
+                        rects = (cancel.rect, ok.rect);
+                    });
+                });
+            });
+        }
+        // One more frame for the focus change to show.
+        window(&ctx, vec![], &mut |ctx| {
+            modal(ctx, Id::unique("tab"), false, |ui| {
+                modal_footer(ui, |ui| {
+                    let cancel = Button::new("Cancel").show(ui);
+                    let ok = Button::new("Add device").primary().show(ui);
+                    focus = (cancel.has_focus(), ok.has_focus());
+                });
+            });
+        });
+        assert_eq!(focus, (true, false));
+        assert_eq!(
+            rects.0.right() + 8.0,
+            rects.1.left(),
+            "Cancel, then the primary"
+        );
+        assert_eq!(rects.1.right(), 1416.0 / 2.0 + 240.0 - 1.0 - 20.0);
+    }
+
+    /// A footer button reports one click, from the visible pass only.
+    #[test]
+    fn a_footer_button_clicks_once() {
+        use super::super::button::Button;
+        let ctx = ctx();
+        let clicks = std::cell::Cell::new(0);
+        let mut add = |ctx: &Context| {
+            drawer(ctx, Id::unique("click"), |ui| {
+                ui.add_space(100.0);
+                drawer_footer(ui, |ui| {
+                    if Button::new("Close").show(ui).clicked() {
+                        clicks.set(clicks.get() + 1);
+                    }
+                });
+            });
+        };
+        // `Close` is the only button: 16px from the right, 12px under the footer line,
+        // which follows the 100px of content.
+        let at = pos2(1416.0 - 16.0 - 10.0, 100.0 + 1.0 + 12.0 + 16.0);
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window(&ctx, vec![], &mut add);
+        window(&ctx, vec![Event::PointerMoved(at)], &mut add);
+        window(&ctx, vec![press(true)], &mut add);
+        window(&ctx, vec![press(false)], &mut add);
+        assert_eq!(clicks.get(), 1);
     }
 }

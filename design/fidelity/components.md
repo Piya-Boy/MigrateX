@@ -151,6 +151,7 @@ Compared: the Devices page's "Add device manually" modal (`.modal-h` with an `.i
 
 - `.modal-b` sets `line-height:19px`, and a `.field` label inside inherits it: the field is 57 high, not 58. `form::field_on` takes the inherited line height.
 - `.callout` sets its own 13/18 type, so callouts are the same in a modal and a drawer.
+- `.modal-f` and `.drawer-f` are `justify-content:flex-end` with the buttons in document order, so Tab reaches Cancel before the primary button. An egui right-to-left row would reverse that; the footers measure the buttons in a hidden pass and lay them out left to right instead.
 - The drawer's `<dl class="kv">` keeps its 13px margins inside the flex body, as on cards: the caption after it sits 13 + 16 below.
 
 ### Approximations
@@ -161,4 +162,4 @@ Compared: the Devices page's "Add device manually" modal (`.modal-h` with an `.i
 
 ### Not Yet Ported
 
-Insets (no mockup uses `.inset`) and the drop zone (`.dz`). Each lands with its own section here.
+Insets (no mockup uses `.inset`) and the drop zone (`.dz`, with the Packages page). Each lands with its own section here.
