@@ -1,7 +1,7 @@
 //! Application Scanner (`Scanner.dc.html` in the wizard): a read-only snapshot of the
 //! source, one category a second, that a change on the source makes stale.
 
-use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align, Layout, Sense, Ui, pos2, vec2};
 
 use super::{CHECK_ICO, CHECK_ICON, MigrationPage, NAME_TEXT};
 use crate::application::services::workspace::{
@@ -32,11 +32,6 @@ pub(super) const DOES_NOT: [&str; 3] = [
 const BUTTON_ICON: f32 = 14.0;
 const BADGE_ICON: f32 = 12.0;
 const CHECK_MARK: f32 = 14.0;
-/// `.split{grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}`, one
-/// column when the window is at most 1100 wide (`@media (max-width:1100px)`).
-const ASIDE_WIDTH: f32 = 320.0;
-const SPLIT_GAP: f32 = SPACE_4;
-const SPLIT_MAX_WINDOW: f32 = 1100.0;
 /// `.card-b.col` and the aside's column: 8 and 16 apart.
 const BODY_GAP: f32 = SPACE_2;
 const ASIDE_GAP: f32 = SPACE_4;
@@ -123,55 +118,14 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
             }
         });
     }
-    let split = ui.ctx().viewport_rect().width() > SPLIT_MAX_WINDOW;
-    if split {
-        let width = ui.available_width();
-        let main = width - ASIDE_WIDTH - SPLIT_GAP;
-        let top = ui.cursor().min;
-        let left = column(
-            ui,
-            "scan-main",
-            Rect::from_min_size(top, vec2(main, 0.0)),
-            |ui| {
-                categories(ui, scan);
-            },
-        );
-        let aside_rect = Rect::from_min_size(
-            pos2(top.x + main + SPLIT_GAP, top.y),
-            vec2(ASIDE_WIDTH, 0.0),
-        );
-        let right = column(ui, "scan-aside", aside_rect, |ui| aside(ui, scan, name));
-        let bottom = left.max(right);
-        ui.allocate_rect(
-            Rect::from_min_max(top, pos2(top.x + width, bottom)),
-            Sense::hover(),
-        );
-    } else {
-        // One column: the grid's 16 between the cards, not the page's 20.
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = SPLIT_GAP;
-            categories(ui, scan);
-            aside(ui, scan, name);
-        });
-    }
-    intent
-}
-
-/// A column of the `.split` grid at `rect`'s width; returns its bottom.
-fn column(ui: &mut Ui, salt: &str, rect: Rect, add: impl FnOnce(&mut Ui)) -> f32 {
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .id_salt(salt)
-            .max_rect(Rect::from_min_size(
-                rect.min,
-                vec2(rect.width(), f32::INFINITY),
-            ))
-            .layout(Layout::top_down(Align::Min)),
+    super::split(
+        ui,
+        "scan",
+        ASIDE_GAP,
+        |ui| categories(ui, scan),
+        |ui| aside(ui, scan, name),
     );
-    child.set_width(rect.width());
-    child.spacing_mut().item_spacing.y = ASIDE_GAP;
-    add(&mut child);
-    child.min_rect().bottom()
+    intent
 }
 
 /// The Scan categories card: status badge, thick bar, progress caption, the empty state

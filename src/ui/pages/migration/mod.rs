@@ -26,7 +26,7 @@ use crate::ui::navigation::{Page, Route, STEPS};
 use crate::ui::pages::Intent;
 use crate::ui::theme;
 use crate::ui::theme::icons::{self, Icon};
-use crate::ui::theme::spacing::{PAGE_GAP, SPACE_1_5, SPACE_3, SPACE_6};
+use crate::ui::theme::spacing::{PAGE_GAP, SPACE_1_5, SPACE_3, SPACE_4, SPACE_6};
 use crate::ui::theme::typography::{self, TextSpec};
 
 /// `.foot{padding:12px 24px;gap:12px;border-top:1px}` around 32px buttons.
@@ -155,6 +155,80 @@ pub fn step_index(key: &str) -> Option<usize> {
 }
 
 /// The stepper shows on every step but Recovery.
+/// `.split{grid-template-columns:minmax(0,1fr) 320px;gap:16px;align-items:start}`, one
+/// column when the window is at most 1100 wide (`@media (max-width:1100px)`).
+const ASIDE_WIDTH: f32 = 320.0;
+const SPLIT_GAP: f32 = SPACE_4;
+const SPLIT_MAX_WINDOW: f32 = 1100.0;
+
+/// A `.split` grid: `main` beside the 320px `aside`, or above it in one column. Each
+/// column stacks its cards `gap` apart; in one column the grid's 16 separates the two.
+fn split(
+    ui: &mut Ui,
+    salt: &str,
+    gap: f32,
+    main: impl FnOnce(&mut Ui),
+    aside: impl FnOnce(&mut Ui),
+) {
+    if ui.ctx().viewport_rect().width() > SPLIT_MAX_WINDOW {
+        let width = ui.available_width();
+        let main_width = width - ASIDE_WIDTH - SPLIT_GAP;
+        let top = ui.cursor().min;
+        let left = column(
+            ui,
+            (salt, "main"),
+            Rect::from_min_size(top, vec2(main_width, 0.0)),
+            gap,
+            main,
+        );
+        let aside_rect = Rect::from_min_size(
+            pos2(top.x + main_width + SPLIT_GAP, top.y),
+            vec2(ASIDE_WIDTH, 0.0),
+        );
+        let right = column(ui, (salt, "aside"), aside_rect, gap, aside);
+        let bottom = left.max(right);
+        ui.allocate_rect(
+            Rect::from_min_max(top, pos2(top.x + width, bottom)),
+            Sense::hover(),
+        );
+    } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = SPLIT_GAP;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = gap;
+                main(ui);
+            });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = gap;
+                aside(ui);
+            });
+        });
+    }
+}
+
+/// A column of the `.split` grid at `rect`'s width; returns its bottom.
+fn column(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    rect: Rect,
+    gap: f32,
+    add: impl FnOnce(&mut Ui),
+) -> f32 {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(Rect::from_min_size(
+                rect.min,
+                vec2(rect.width(), f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    child.set_width(rect.width());
+    child.spacing_mut().item_spacing.y = gap;
+    add(&mut child);
+    child.min_rect().bottom()
+}
+
 fn has_stepper(route: Route) -> bool {
     route.sub != "recovery"
 }
