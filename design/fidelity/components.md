@@ -13,7 +13,7 @@ Compared: a probe page with the same markup on `shared.css` against the app, Lig
 | `.btn-s`, `.btn-i` | Match | Match | | Match |
 | `.icon-btn` | Match | Match | hover, focus | Match |
 | `.lnk` | Match (156.59×16 in Edge, 156.56×16 in the app) | Match | hover | Match |
-| `.badge` and `b-ok`, `b-warn`, `b-err`, `b-info` | Match. The 12px label, half a pixel off the grid in its 20px box, goes to the pixel above (`Inline::text_up`), as Edge draws a span on the page's 20px line; glyph rows match on Transfer (178 to 186), Package (440 to 451), and Dependencies (356 to 367) | Match | | Match |
+| `.badge` and `b-ok`, `b-warn`, `b-err`, `b-info` | Match. The 12px label, half a pixel off the grid in its 20px box, goes to the pixel above (`Inline::text_up`), as Edge draws a span on the page's 20px line; glyph rows match on Transfer (178 to 186), Package (440 to 451), and Dependencies (356 to 367); on the Dashboard a table cell's "Valid" and a device row's "LAN" start 5px under the fill's top, as in Edge | Match | | Match |
 | `.badge.b-sim` | Match | Match | | Match |
 | `.dot`, `.count` | Match | Match | | Match |
 | `.chip`, `.chip.on` | Match | Match | | Match |
