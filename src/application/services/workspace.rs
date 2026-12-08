@@ -386,6 +386,93 @@ impl Scan {
     }
 }
 
+/// What a package validation check found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidationOutcome {
+    Passed,
+    Warning,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidationCheck {
+    pub title: String,
+    /// What the check finds once it has run.
+    pub outcome: ValidationOutcome,
+    pub detail: String,
+}
+
+/// How a validation check's row reads right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValidationState {
+    Pending,
+    Running,
+    Passed,
+    Warning,
+    Failed,
+}
+
+/// The package validation of the wizard (`Validation.dc.html`, `sims.val`): manifest,
+/// hashes, encryption and destination fit, one check a second. The checks are taken
+/// when the run starts, from what it validates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageValidation {
+    pub status: RunStatus,
+    /// Checks finished so far; while running, the index of the current one.
+    pub completed: usize,
+    pub checks: Vec<ValidationCheck>,
+}
+
+/// The counts above the checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValidationSummary {
+    pub passed: usize,
+    pub warnings: usize,
+    pub failed: usize,
+    /// Whole percent of the checks finished.
+    pub percent: u32,
+}
+
+impl PackageValidation {
+    pub fn states(&self) -> Vec<ValidationState> {
+        let done = self.status == RunStatus::Done;
+        self.checks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if done || i < self.completed {
+                    match c.outcome {
+                        ValidationOutcome::Passed => ValidationState::Passed,
+                        ValidationOutcome::Warning => ValidationState::Warning,
+                        ValidationOutcome::Failed => ValidationState::Failed,
+                    }
+                } else if i == self.completed && self.status == RunStatus::Running {
+                    ValidationState::Running
+                } else {
+                    ValidationState::Pending
+                }
+            })
+            .collect()
+    }
+
+    pub fn summary(&self) -> ValidationSummary {
+        let states = self.states();
+        let count = |s: ValidationState| states.iter().filter(|x| **x == s).count();
+        let total = self.checks.len().max(1) as f32;
+        let percent = if self.status == RunStatus::Done {
+            100
+        } else {
+            (self.completed as f32 / total * 100.0).round() as u32
+        };
+        ValidationSummary {
+            passed: count(ValidationState::Passed),
+            warnings: count(ValidationState::Warning),
+            failed: count(ValidationState::Failed),
+            percent,
+        }
+    }
+}
+
 /// How much of an item MigrateX can migrate on its own (`sup`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
@@ -602,6 +689,8 @@ pub struct WorkspaceState {
     pub elevated: bool,
     /// The read-only scan of the migration's source.
     pub scan: Scan,
+    /// The package validation before the migration's preview.
+    pub validation: PackageValidation,
     /// What the scan found, and what is selected to migrate.
     pub items: Vec<CatalogItem>,
     /// What the items need on the destination, with the user's decisions.
@@ -711,6 +800,14 @@ pub trait Workspace {
 
     /// Gives every selected item without a method its recommended one.
     fn apply_recommended_methods(&mut self) -> Notice;
+
+    /// Validates the package for `destination` from the first check (`run('val')`):
+    /// the checks are taken from the selection, the dependency decisions and the
+    /// destination's free space as they are now.
+    fn start_validation(&mut self, destination: Option<&str>);
+
+    /// Forgets the validation run (`resetSim('val')`), as when a migration starts over.
+    fn reset_validation(&mut self);
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.
@@ -871,6 +968,11 @@ mod tests {
                 categories: vec![],
                 snapshot: String::new(),
                 taken: String::new(),
+            },
+            validation: PackageValidation {
+                status: RunStatus::Idle,
+                completed: 0,
+                checks: vec![],
             },
             items: vec![],
             dependencies: vec![],

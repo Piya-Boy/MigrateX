@@ -32,6 +32,8 @@ pub enum Intent {
     Confirm(Confirmation),
     /// Run the read-only diagnostics of this device (`run('diag')`).
     StartDiagnostics(String),
+    /// Validate the package for this destination (`run('val')`, Validate again).
+    StartValidation(Option<String>),
     /// The source changed (`setSrc`): forget its diagnostics and scan.
     SourceChanged,
     /// Scan this device from the start (`run('scan')`, Scan again).
