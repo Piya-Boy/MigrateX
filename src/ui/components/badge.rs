@@ -1,7 +1,7 @@
 //! Status and filter marks from `shared.css`: `.badge` (`b-ok`, `b-warn`, `b-err`,
 //! `b-info`, `b-sim`), `.dot`, `.count`, `.chip`, and `.pill`.
 
-use eframe::egui::{Color32, Response, Sense, Ui, vec2};
+use eframe::egui::{Color32, CornerRadius, Rect, Response, Sense, Ui, pos2, vec2};
 
 use super::{Border, Colors, DOT, Inline, Lead, PILL};
 use crate::ui::theme::colors::{self, Palette};
@@ -97,6 +97,22 @@ pub fn dot(ui: &mut Ui, tone: Tone) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(rect.center(), DOT / 2.0, color);
     response
+}
+
+/// A `.count` pinned to the top right of `anchor` (the bell's: `min-width:16px;
+/// height:16px;font-size:10px`), painted over it without taking space.
+pub fn corner_count(ui: &Ui, anchor: Rect, label: &str) {
+    const HEIGHT: f32 = 16.0;
+    const PAD_X: f32 = 5.0;
+    let g = typography::control(10.0, 600.0).galley(ui, label, colors::WHITE, None);
+    let width = (g.size().x + 2.0 * PAD_X).max(HEIGHT);
+    let rect = Rect::from_min_size(
+        pos2(anchor.right() - width, anchor.top()),
+        vec2(width, HEIGHT),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(PILL), colors::ERROR);
+    painter.galley(rect.center() - g.size() / 2.0, g, colors::WHITE);
 }
 
 /// `.count`: a red pill with a white number, at least 18px wide.

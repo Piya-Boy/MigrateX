@@ -8,3 +8,5 @@
     )
 )]
 pub mod device_registry;
+pub mod simulated_workspace;
+pub mod workspace;

@@ -194,6 +194,22 @@ pub const T_STAT: TextSpec = TextSpec {
     ..TextSpec::new(24.0, 30.0, 600.0)
 };
 
+/// `h1.t-page`: 24/32, 600, letter-spacing -0.01em.
+pub const T_PAGE: TextSpec = TextSpec {
+    letter_spacing: -0.24,
+    ..TextSpec::new(PAGE_TITLE, 32.0, 600.0)
+};
+/// `.t-sec.t-num`: 18/26, 600, tabular figures.
+pub const T_SEC_NUM: TextSpec = TextSpec {
+    face: Face::Tabular,
+    ..T_SEC
+};
+/// `b.t-num` at 16/20, 600 (System Status values).
+pub const T_METRIC: TextSpec = TextSpec {
+    face: Face::Tabular,
+    ..TextSpec::new(16.0, 20.0, 600.0)
+};
+
 /// Control text with CSS `line-height:1` (buttons, badges, chips): one font height.
 pub const fn control(size: f32, weight: f32) -> TextSpec {
     TextSpec {

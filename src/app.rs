@@ -1,8 +1,13 @@
 //! Top-level eframe application. Owns UI state and delegates rendering to `ui`.
 
+use std::time::Duration;
+
 use eframe::egui::{self, ThemePreference};
 
+use crate::application::services::simulated_workspace::SimulatedWorkspace;
+use crate::application::services::workspace::Workspace;
 use crate::ui::app_shell::Shell;
+use crate::ui::pages::dashboard::layout::Layout;
 use crate::ui::theme;
 
 pub const APP_NAME: &str = "MigrateX";
@@ -12,29 +17,48 @@ pub const APP_NAME: &str = "MigrateX";
 /// egui memory also persists its theme preference, but its default is System and the memory
 /// blob may be discarded. A key of our own keeps the mockup's first-run default (Light).
 const THEME_KEY: &str = "theme";
+/// Storage key for the Dashboard's widget layout (`DESIGN.md` §6.2: saved automatically).
+const DASHBOARD_KEY: &str = "dashboard";
+/// Seed of the simulated metrics' jitter.
+const SIMULATION_SEED: u64 = 0x4D58_2041;
 
 pub struct MigrateXApp {
     ctx: egui::Context,
     shell: Shell,
+    /// ADR 0001: fixture data behind the application-layer trait, labeled simulated.
+    workspace: Box<dyn Workspace>,
 }
 
 impl MigrateXApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx, load_theme(cc.storage));
+        let mut shell = Shell::default();
+        shell.set_dashboard_layout(load_layout(cc.storage));
         Self {
             ctx: cc.egui_ctx.clone(),
-            shell: Shell::default(),
+            shell,
+            workspace: Box::new(SimulatedWorkspace::new(SIMULATION_SEED)),
         }
     }
 }
 
 impl eframe::App for MigrateXApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.shell.show(ui);
+        // The data moves on once a second of app time (`setInterval(tick, 1000)`).
+        let now = ui.input(|i| i.time);
+        let due = (now as u64).saturating_sub(self.workspace.state().tick);
+        if due > 0 {
+            let notices = self.workspace.advance(due);
+            self.shell.tick(due, notices);
+        }
+        self.shell.show(ui, self.workspace.as_mut());
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(1.0 - now.fract()));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         save_theme(storage, self.ctx.options(|opt| opt.theme_preference));
+        storage.set_string(DASHBOARD_KEY, self.shell.dashboard_layout().encode());
     }
 }
 
@@ -44,6 +68,14 @@ fn load_theme(storage: Option<&dyn eframe::Storage>) -> ThemePreference {
         .and_then(|s| s.get_string(THEME_KEY))
         .and_then(|v| theme::parse_preference(&v))
         .unwrap_or(theme::DEFAULT_PREFERENCE)
+}
+
+/// Stored Dashboard layout, or the default when missing or not a complete layout.
+fn load_layout(storage: Option<&dyn eframe::Storage>) -> Layout {
+    storage
+        .and_then(|s| s.get_string(DASHBOARD_KEY))
+        .and_then(|v| Layout::decode(&v))
+        .unwrap_or_default()
 }
 
 fn save_theme(storage: &mut dyn eframe::Storage, preference: ThemePreference) {
