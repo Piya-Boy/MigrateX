@@ -3,8 +3,9 @@
 //! and the shell's dialogs.
 
 use eframe::egui::{
-    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, ScrollArea,
-    Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
+    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, Role,
+    ScrollArea, Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2,
+    vec2,
 };
 
 use crate::ui::components::badge::{self, Tone};
@@ -38,6 +39,10 @@ enum Dialog {
 /// What the shell shows and which of its transient surfaces are open.
 pub struct Shell {
     route: Route,
+    /// The wizard step the Migration page returns to (`st.step`).
+    step: &'static str,
+    /// The route the content area was last scrolled for: a new route starts at the top.
+    scrolled_for: Option<Route>,
     collapsed: bool,
     query: String,
     search_open: bool,
@@ -48,6 +53,8 @@ impl Default for Shell {
     fn default() -> Self {
         Self {
             route: Route::page(Page::Dashboard),
+            step: "start",
+            scrolled_for: None,
             collapsed: false,
             query: String::new(),
             search_open: false,
@@ -66,9 +73,13 @@ fn version_caption() -> String {
 }
 
 impl Shell {
-    /// Goes to `route` and closes the search (`nav`).
+    /// Goes to `route` and closes the search (`nav`). A Migration route also sets the
+    /// step the sidebar's Migration returns to.
     pub fn go(&mut self, route: Route) {
         self.route = route;
+        if route.page == Page::Migration {
+            self.step = route.sub;
+        }
         self.query.clear();
         self.search_open = false;
     }
@@ -91,7 +102,11 @@ impl Shell {
             &|_| 0,
             &version_caption(),
         ) {
-            self.go(Route::page(page));
+            let route = match page {
+                Page::Migration => Route::new(Page::Migration, self.step),
+                _ => Route::page(page),
+            };
+            self.go(route);
         }
         let left = side.min_rect().right();
         let top = Rect::from_min_max(
@@ -139,6 +154,7 @@ impl Shell {
         );
         bar.spacing_mut().item_spacing = vec2(12.0, 0.0);
         let toggle = button::icon_button(&mut bar, Icon::Panel, 18.0);
+        name(&toggle, "Toggle sidebar");
         let tip = if expanded {
             "Collapse sidebar"
         } else {
@@ -148,7 +164,11 @@ impl Shell {
         if toggle.clicked() {
             self.collapsed = !self.collapsed;
         }
-        self.crumbs(&mut bar);
+        // `.crumbs{min-width:0;overflow:hidden}` is the one item that shrinks: the search
+        // keeps at least 120 and the right-hand group its width.
+        let crumbs_max =
+            (row.width() - 32.0 - 12.0 - 12.0 - 16.0 - SEARCH_MIN - 12.0 - actions_width).max(0.0);
+        self.crumbs(&mut bar, crumbs_max);
         // `margin-left:16px`; egui puts no item gap around `add_space`.
         bar.add_space(16.0);
         let free = row.right() - bar.cursor().min.x - 12.0 - actions_width;
@@ -166,8 +186,10 @@ impl Shell {
     }
 
     /// `.crumbs`: 13px `text3`, parts 6 apart with 12px chevrons; links are `.lnk.faint`
-    /// without underline, the current screen is 600 `text`.
-    fn crumbs(&mut self, ui: &mut Ui) {
+    /// without underline, the current screen is 600 `text`. At most `max_width` wide:
+    /// beyond it the current screen ends in `…` (`text-overflow:ellipsis`) and the rest
+    /// is clipped (`overflow:hidden`).
+    fn crumbs(&mut self, ui: &mut Ui, max_width: f32) {
         let crumbs = self.route.crumbs();
         if crumbs.is_empty() {
             // The empty `<nav>` is still a flex item: the 12px gaps around it remain.
@@ -176,22 +198,35 @@ impl Shell {
         }
         let p = theme::palette(ui);
         let mut go = None;
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-            let last = crumbs.len() - 1;
-            for (i, (label, to)) in crumbs.iter().enumerate() {
-                if i == last {
-                    let spec = typography::T_BODY13.with_weight(600.0);
-                    text::text(ui, spec, p.text, label);
-                } else {
-                    if button::link(ui, label, 13.0, p.text3, false).clicked() {
-                        go = Some(*to);
+        let height = ui.available_height();
+        ui.allocate_ui_with_layout(
+            vec2(max_width, height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                let last = crumbs.len() - 1;
+                for (i, (label, to)) in crumbs.iter().enumerate() {
+                    if i == last {
+                        let spec = typography::T_BODY13.with_weight(600.0);
+                        let g = spec.truncated(ui, label, p.text, ui.available_width());
+                        let cut = g.elided;
+                        let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                        ui.painter().galley(rect.min, g, p.text);
+                        if cut {
+                            // The shrunk `.crumbs` box keeps all of its flex width.
+                            ui.allocate_space(vec2(ui.available_width(), 0.0));
+                        }
+                    } else {
+                        if button::link(ui, label, 13.0, p.text3, false).clicked() {
+                            go = Some(*to);
+                        }
+                        let (at, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        icons::paint(ui.painter(), at, Icon::ChevR, p.text3);
                     }
-                    let (at, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    icons::paint(ui.painter(), at, Icon::ChevR, p.text3);
                 }
-            }
-        });
+            },
+        );
         if let Some(to) = go {
             self.go(to);
         }
@@ -282,6 +317,7 @@ impl Shell {
         );
 
         let bell = button::icon_button(ui, Icon::Bell, 18.0);
+        name(&bell, "Notifications, 0 unread");
         let mut go = None;
         overlay::menu_gap(&bell, 340.0, RectAlign::BOTTOM_END, MENU_GAP, |ui| {
             overlay::menu_heading(ui, "Recent notifications");
@@ -300,6 +336,10 @@ impl Shell {
             ThemePreference::System => Icon::Devices,
         };
         let theme_button = button::icon_button(ui, theme_icon, 18.0);
+        name(
+            &theme_button,
+            &format!("Theme: {}", theme::preference_key(preference)),
+        );
         overlay::tip(ui, &theme_button, "Theme", TipSide::Below);
         overlay::menu_gap(&theme_button, 0.0, RectAlign::BOTTOM_END, MENU_GAP, |ui| {
             overlay::menu_heading(ui, "Theme");
@@ -319,6 +359,7 @@ impl Shell {
         });
 
         let user = avatar_button(ui);
+        name(&user, "Application menu");
         let mut dialog = None;
         overlay::menu_gap(&user, 230.0, RectAlign::BOTTOM_END, MENU_GAP, |ui| {
             overlay::menu_heading(ui, "Local workspace");
@@ -354,27 +395,32 @@ impl Shell {
                 .layout(Layout::top_down(Align::Min)),
         );
         let route = self.route;
-        ScrollArea::vertical()
-            .id_salt(("content", route.page.label(), route.sub))
-            .auto_shrink([false, false])
-            .show(&mut area, |ui| {
-                let inner = rect.width() - 2.0 * CONTENT_PADDING;
-                let width = inner.min(PAGE_MAX_WIDTH);
-                let left = (inner - width) / 2.0;
-                let page = Rect::from_min_size(
-                    ui.cursor().min + vec2(CONTENT_PADDING + left, CONTENT_PADDING),
-                    vec2(width, 0.0),
-                );
-                let mut col = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(page)
-                        .layout(Layout::top_down(Align::Min)),
-                );
-                col.set_width(width);
-                pages::show(&mut col, route);
-                let used = col.min_rect().height();
-                ui.allocate_space(vec2(rect.width(), used + 2.0 * CONTENT_PADDING));
-            });
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("content")
+            .auto_shrink([false, false]);
+        // `nav()` sets `scrollTop = 0`.
+        if self.scrolled_for != Some(route) {
+            scroll = scroll.vertical_scroll_offset(0.0);
+            self.scrolled_for = Some(route);
+        }
+        scroll.show(&mut area, |ui| {
+            let inner = rect.width() - 2.0 * CONTENT_PADDING;
+            let width = inner.min(PAGE_MAX_WIDTH);
+            let left = (inner - width) / 2.0;
+            let page = Rect::from_min_size(
+                ui.cursor().min + vec2(CONTENT_PADDING + left, CONTENT_PADDING),
+                vec2(width, 0.0),
+            );
+            let mut col = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(page)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            col.set_width(width);
+            pages::show(&mut col, route);
+            let used = col.min_rect().height();
+            ui.allocate_space(vec2(rect.width(), used + 2.0 * CONTENT_PADDING));
+        });
     }
 
     /// The shell's `.modal` (`dlg`): About, or the Quit confirmation.
@@ -444,6 +490,11 @@ fn avatar_button(ui: &mut Ui) -> Response {
     let g = typography::control(11.0, 600.0).galley(ui, "AC", p.surface, None);
     ui.painter().galley(center - g.size() / 2.0, g, p.surface);
     response
+}
+
+/// An icon-only control's `aria-label`.
+fn name(response: &Response, label: &str) {
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
 }
 
 /// A theme option's trailing 14px check in the item's `text` color.
@@ -803,5 +854,143 @@ mod tests {
             .values()
             .any(|v| v.commands.contains(&ViewportCommand::Close));
         assert!(closes);
+    }
+
+    /// At the minimum window (960×640, sidebar expanded) a long breadcrumb shrinks, as
+    /// `.crumbs{min-width:0;overflow:hidden}` does: the search keeps 120 and stays clear
+    /// of the right-hand group, and the current screen ends in `…`.
+    #[test]
+    fn a_long_breadcrumb_shrinks_at_the_minimum_window() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        shell.go(Route::new(Page::Migration, "transfer"));
+        let size = vec2(960.0, 640.0);
+        frame(&ctx, &mut shell, size, vec![]);
+        let shapes: Vec<Shape> = frame(&ctx, &mut shell, size, vec![])
+            .shapes
+            .into_iter()
+            .map(|c| c.shape)
+            .collect();
+        let search = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r)
+                    if r.rect.height() == 32.0
+                        && r.rect.top() == 11.5
+                        && r.rect.width() >= 100.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("search box");
+        assert_eq!(search.width(), SEARCH_MIN);
+        let badge = text_rect(&shapes, "Simulated");
+        // The badge's text starts 8 + 12 + 4 into the badge.
+        assert!(
+            search.right() + 12.0 <= badge.left() - 24.0,
+            "{search:?} {badge:?}"
+        );
+        let last = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text(t) if t.galley.text().starts_with("Transfer") && t.pos.y < 56.0 => {
+                    Some(t.clone())
+                }
+                _ => None,
+            })
+            .expect("current crumb");
+        assert!(last.galley.elided, "ends in …");
+        let right = last.pos.x + last.galley.size().x;
+        assert!(
+            right + 12.0 + 16.0 <= search.left() + 0.01,
+            "{right} {search:?}"
+        );
+    }
+
+    /// The sidebar's Migration returns to the step last shown (`nav('migration',
+    /// st.step)`); other pages open at their default.
+    #[test]
+    fn migration_remembers_its_step() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        settle(&ctx, &mut shell);
+        shell.go(Route::new(Page::Migration, "methods"));
+        shell.go(Route::page(Page::Dashboard));
+        click(&ctx, &mut shell, pos2(100.0, 58.0 + 38.0 + 18.0));
+        assert_eq!(shell.route, Route::new(Page::Migration, "methods"));
+        shell.go(Route::new(Page::Devices, "details"));
+        shell.go(Route::page(Page::Dashboard));
+        click(&ctx, &mut shell, pos2(100.0, 58.0 + 38.0 * 2.0 + 18.0));
+        assert_eq!(shell.route, Route::page(Page::Devices));
+    }
+
+    /// A new route starts scrolled to the top (`scrollTop = 0`).
+    #[test]
+    fn a_new_route_scrolls_to_the_top() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let size = vec2(1416.0, 200.0);
+        let title_y = |shapes: &[Shape], label: &str| {
+            texts(shapes)
+                .into_iter()
+                // The placeholder's centered title, not the crumb.
+                .find(|t| t.0 == label && t.1.center().x > 700.0)
+                .map(|t| t.1.top())
+                .unwrap_or(f32::NAN)
+        };
+        let run = |shell: &mut Shell, events| -> Vec<Shape> {
+            frame(&ctx, shell, size, events)
+                .shapes
+                .into_iter()
+                .map(|c| c.shape)
+                .collect()
+        };
+        run(&mut shell, vec![]);
+        let top = title_y(&run(&mut shell, vec![]), "Dashboard");
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -200.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        run(
+            &mut shell,
+            vec![Event::PointerMoved(pos2(800.0, 150.0)), wheel],
+        );
+        for _ in 0..30 {
+            run(&mut shell, vec![]);
+        }
+        let scrolled = title_y(&run(&mut shell, vec![]), "Dashboard");
+        assert!(scrolled < top, "the page scrolled: {scrolled} < {top}");
+        shell.go(Route::page(Page::Reports));
+        run(&mut shell, vec![]);
+        assert_eq!(title_y(&run(&mut shell, vec![]), "Reports"), top);
+    }
+
+    /// Icon-only controls carry the mockup's `aria-label`s.
+    #[test]
+    fn icon_controls_have_accessible_names() {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let mut shell = Shell::default();
+        frame(&ctx, &mut shell, PROBE, vec![]);
+        let out = frame(&ctx, &mut shell, PROBE, vec![]);
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        for name in [
+            "Toggle sidebar",
+            "Notifications, 0 unread",
+            "Theme: light",
+            "Application menu",
+            "Job Center",
+        ] {
+            assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
+        }
     }
 }

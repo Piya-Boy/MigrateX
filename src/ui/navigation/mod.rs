@@ -2,7 +2,8 @@
 //! sub-screens, the breadcrumb, the screen search, and the `.sb` sidebar.
 
 use eframe::egui::{
-    Align, CornerRadius, CursorIcon, Layout, Rect, Response, Sense, Ui, UiBuilder, pos2, vec2,
+    Align, CornerRadius, CursorIcon, Layout, Rect, Response, Role, Sense, Ui, UiBuilder,
+    WidgetInfo, pos2, vec2,
 };
 
 use crate::ui::components::badge;
@@ -157,14 +158,16 @@ impl Route {
     }
 
     /// Breadcrumb parts, each with where it leads; the last is the current screen.
-    /// The Dashboard has none (`crumbs` there renders nothing).
+    /// The Dashboard has none (`crumbs` there renders nothing). The page crumb keeps the
+    /// current wizard step but takes Devices back to its manager (`nav(st.page, …)`).
     pub fn crumbs(self) -> Vec<(&'static str, Route)> {
         let home = ("MigrateX", Route::page(Page::Dashboard));
         match self.page {
             Page::Dashboard => Vec::new(),
-            Page::Migration | Page::Devices => vec![
+            Page::Migration => vec![home, (self.page.title(), self), (self.title(), self)],
+            Page::Devices => vec![
                 home,
-                (self.page.title(), Route::new(self.page, self.sub)),
+                (self.page.title(), Route::page(Page::Devices)),
                 (self.title(), self),
             ],
             _ => vec![home, (self.page.title(), self)],
@@ -472,6 +475,8 @@ fn nav_item(ui: &mut Ui, page: Page, on: bool, expanded: bool, count: usize) -> 
     if !expanded {
         overlay::tip(ui, &response, page.label(), TipSide::Right);
     }
+    // `aria-label`: the page name, shown or not.
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, page.label()));
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -502,6 +507,13 @@ mod tests {
         assert_eq!(
             Route::page(Page::Packages).crumbs()[0].1,
             Route::page(Page::Dashboard)
+        );
+        // `nav(st.page, st.page === 'migration' ? st.step : undefined)`.
+        let methods = Route::new(Page::Migration, "methods");
+        assert_eq!(methods.crumbs()[1].1, methods);
+        assert_eq!(
+            Route::new(Page::Devices, "details").crumbs()[1].1,
+            Route::page(Page::Devices)
         );
     }
 

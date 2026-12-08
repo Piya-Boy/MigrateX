@@ -18,6 +18,8 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 - `:is(.mx,.page) button{color:inherit}` outranks `.nav{color:var(--text2)}`: nav labels and icons render in `text`, on or off (the same rule as Q-007).
 - On the Dashboard the breadcrumb `<nav>` is empty but stays a flex item, so the 12px gaps around it remain: the search starts at 328, not 316.
 - `.ct-hide{display:none}` hides the connection pill in every state.
+- `.crumbs{min-width:0;overflow:hidden}` is the only top bar item that shrinks: at the 960px minimum window a long breadcrumb (`Transfer Configuration`) is cut to its box with `…` and the search keeps its 120px minimum.
+- `nav()` returns the sidebar's Migration to the step last shown, takes the Devices crumb back to Device Manager, and scrolls the content to the top.
 
 ### Approximations
 
@@ -27,6 +29,7 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 - The search finds screens only; device, package, and job results come with those pages' data. The empty message reads "Try a screen name." until then.
 - The notification menu lists no notifications until they are recorded (roadmap item 15); "Mark all as read" has nothing to mark.
 - Every page shows a marked placeholder until its slice lands.
+- The breadcrumb ends in `…` on the current screen only, where `.crumbs b` sets `text-overflow:ellipsis`; earlier links are clipped as the browser clips them.
 
 ### Not Compared
 
