@@ -1,0 +1,291 @@
+//! Status and filter marks from `shared.css`: `.badge` (`b-ok`, `b-warn`, `b-err`,
+//! `b-info`, `b-sim`), `.dot`, `.count`, `.chip`, and `.pill`.
+
+use eframe::egui::{Color32, Response, Sense, Ui, vec2};
+
+use super::{Border, Colors, DOT, Inline, Lead, PILL};
+use crate::ui::theme::colors::{self, Palette};
+use crate::ui::theme::{self, typography};
+
+/// Status tone shared by badges, dots, callouts, and icon tiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// No modifier: neutral.
+    #[default]
+    Neutral,
+    Ok,
+    Warn,
+    Err,
+    Info,
+}
+
+impl Tone {
+    /// Foreground and background (`--ok`/`--ok-bg` and so on).
+    pub fn colors(self, p: &Palette) -> (Color32, Color32) {
+        match self {
+            Self::Neutral => (p.text2, p.mute_bg),
+            Self::Ok => (p.ok, p.ok_bg),
+            Self::Warn => (p.warn, p.warn_bg),
+            Self::Err => (p.err, p.err_bg),
+            Self::Info => (p.inf, p.inf_bg),
+        }
+    }
+
+    /// Solid color of `.dot` and `.bar` fills (`--success` and so on).
+    pub fn solid(self, p: &Palette) -> Color32 {
+        match self {
+            Self::Neutral => p.text3,
+            Self::Ok => colors::SUCCESS,
+            Self::Warn => colors::WARNING,
+            Self::Err => colors::ERROR,
+            Self::Info => colors::INFO,
+        }
+    }
+}
+
+/// Label size of every `<button>` in the mockups (`:is(.mx,.page) button`).
+const BUTTON_FONT: f32 = 13.0;
+
+/// `.badge`: 20px high, 8px padding, radius 6, 12px weight 500, 4px icon gap.
+pub fn badge(ui: &mut Ui, tone: Tone, icon: Option<Lead>, label: &str) -> Response {
+    let p = theme::palette(ui);
+    let (content, fill) = tone.colors(p);
+    badge_box(icon, label, Border::None).show(
+        ui,
+        |_| Colors {
+            fill,
+            border: Color32::TRANSPARENT,
+            content,
+        },
+        1.0,
+    )
+}
+
+/// `.badge.b-sim`: the dashed "Simulated" mark on fixture data.
+pub fn sim_badge(ui: &mut Ui, icon: Option<Lead>, label: &str) -> Response {
+    let p = theme::palette(ui);
+    badge_box(icon, label, Border::Dashed).show(
+        ui,
+        |_| Colors {
+            fill: Color32::TRANSPARENT,
+            border: p.border2,
+            content: p.text3,
+        },
+        1.0,
+    )
+}
+
+fn badge_box<'a>(icon: Option<Lead>, label: &'a str, border: Border) -> Inline<'a> {
+    Inline {
+        height: 20.0,
+        pad_x: 8.0,
+        min_width: 0.0,
+        radius: 6,
+        text: typography::control(12.0, 500.0),
+        gap: 4.0,
+        border,
+        lead: icon,
+        label,
+        sense: Sense::hover(),
+        square: false,
+    }
+}
+
+/// `.dot`: an 8px status circle.
+pub fn dot(ui: &mut Ui, tone: Tone) -> Response {
+    let color = tone.solid(theme::palette(ui));
+    let (rect, response) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
+    ui.painter().circle_filled(rect.center(), DOT / 2.0, color);
+    response
+}
+
+/// `.count`: a red pill with a white number, at least 18px wide.
+pub fn count(ui: &mut Ui, label: &str) -> Response {
+    Inline {
+        height: 18.0,
+        pad_x: 5.0,
+        min_width: 18.0,
+        radius: PILL,
+        text: typography::control(11.0, 600.0),
+        gap: 0.0,
+        border: Border::None,
+        lead: None,
+        label,
+        sense: Sense::hover(),
+        square: false,
+    }
+    .show(
+        ui,
+        |_| Colors {
+            fill: colors::ERROR,
+            border: Color32::TRANSPARENT,
+            content: colors::WHITE,
+        },
+        1.0,
+    )
+}
+
+/// `.chip`: a 26px filter pill; `on` inverts it to `surface` on `text`.
+///
+/// Like every button, its label is 13px in `text` (`:is(.mx,.page) button` outranks
+/// `.chip`'s 12px `text2`); `.chip.on` is more specific and keeps `surface`.
+pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response {
+    let p = theme::palette(ui);
+    Inline {
+        height: 26.0,
+        pad_x: 10.0,
+        min_width: 0.0,
+        radius: PILL,
+        text: typography::control(BUTTON_FONT, 500.0),
+        gap: 4.0,
+        border: Border::Solid,
+        lead: icon,
+        label,
+        sense: Sense::click(),
+        square: false,
+    }
+    .show(
+        ui,
+        |_| {
+            if on {
+                Colors {
+                    fill: p.text,
+                    border: p.text,
+                    content: p.surface,
+                }
+            } else {
+                Colors {
+                    fill: p.surface,
+                    border: p.border2,
+                    content: p.text,
+                }
+            }
+        },
+        1.0,
+    )
+}
+
+/// `.pill`: the 28px top-bar status button, `surface2` on hover. `icon` is a
+/// leading icon or `.dot`. Label 13px `text`, as on every button.
+pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
+    let p = theme::palette(ui);
+    Inline {
+        height: 28.0,
+        pad_x: 10.0,
+        min_width: 0.0,
+        radius: PILL,
+        text: typography::control(BUTTON_FONT, 500.0),
+        gap: 6.0,
+        border: Border::Solid,
+        lead: icon,
+        label,
+        sense: Sense::click(),
+        square: false,
+    }
+    .show(
+        ui,
+        |hovered| Colors {
+            fill: if hovered { p.surface2 } else { p.surface },
+            border: p.border,
+            content: p.text,
+        },
+        1.0,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Context, ThemePreference};
+
+    use super::*;
+    use crate::ui::components::tests::{measure, rects, size};
+    use crate::ui::theme::colors::{DARK, LIGHT};
+    use crate::ui::theme::icons::Icon;
+
+    #[test]
+    fn heights_follow_the_class_rules() {
+        assert_eq!(
+            size(&measure(|ui| badge(ui, Tone::Ok, None, "Valid")))[1],
+            20.0
+        );
+        assert_eq!(
+            size(&measure(|ui| sim_badge(ui, None, "Simulated")))[1],
+            20.0
+        );
+        assert_eq!(size(&measure(|ui| chip(ui, "All", None, true)))[1], 26.0);
+        assert_eq!(
+            size(&measure(|ui| pill(
+                ui,
+                "LAN",
+                Some(Lead::Dot(colors::SUCCESS))
+            )))[1],
+            28.0
+        );
+        assert_eq!(size(&measure(|ui| dot(ui, Tone::Ok))), [DOT, DOT]);
+        // One digit is narrower than the 18px minimum.
+        assert_eq!(size(&measure(|ui| count(ui, "4"))), [18.0, 18.0]);
+        assert!(size(&measure(|ui| count(ui, "1234")))[0] > 18.0);
+        let plain = measure(|ui| badge(ui, Tone::Ok, None, "Valid"));
+        let iconed =
+            measure(|ui| badge(ui, Tone::Ok, Some(Lead::Icon(Icon::Check, 12.0)), "Valid"));
+        assert_eq!(size(&iconed)[0] - size(&plain)[0], 12.0 + 4.0);
+    }
+
+    /// Widths from `getBoundingClientRect` in Edge, for the same markup on `shared.css`
+    /// (`design/fidelity/components.md`).
+    #[test]
+    fn widths_match_the_rendered_mockup_css() {
+        let close = |r: Response, css: f32| (size(&r)[0] - css).abs() < 0.1;
+        let shield = Some(Lead::Icon(Icon::Shield, 12.0));
+        assert!(close(
+            measure(|ui| sim_badge(ui, shield, "Simulated")),
+            90.94
+        ));
+        let dot = Some(Lead::Dot(colors::SUCCESS));
+        assert!(close(
+            measure(|ui| pill(ui, "LAN · WORKSTATION-NEW", dot)),
+            205.75
+        ));
+        let check = Some(Lead::Icon(Icon::Shieldcheck, 12.0));
+        assert!(close(
+            measure(|ui| badge(ui, Tone::Ok, check, "Valid")),
+            60.16
+        ));
+        assert!(close(
+            measure(|ui| badge(ui, Tone::Neutral, None, "LAN")),
+            40.38
+        ));
+        assert!(close(measure(|ui| chip(ui, "All", None, true)), 37.78));
+    }
+
+    #[test]
+    fn tones_map_to_status_pairs() {
+        assert_eq!(Tone::Neutral.colors(&LIGHT), (LIGHT.text2, LIGHT.mute_bg));
+        assert_eq!(Tone::Ok.colors(&DARK), (DARK.ok, DARK.ok_bg));
+        assert_eq!(Tone::Warn.colors(&LIGHT), (LIGHT.warn, LIGHT.warn_bg));
+        assert_eq!(Tone::Err.colors(&DARK), (DARK.err, DARK.err_bg));
+        assert_eq!(Tone::Info.colors(&LIGHT), (LIGHT.inf, LIGHT.inf_bg));
+        assert_eq!(Tone::Neutral.solid(&LIGHT), LIGHT.text3);
+        assert_eq!(Tone::Ok.solid(&DARK), colors::SUCCESS);
+        assert_eq!(Tone::Warn.solid(&DARK), colors::WARNING);
+        assert_eq!(Tone::Err.solid(&DARK), colors::ERROR);
+        assert_eq!(Tone::Info.solid(&DARK), colors::INFO);
+    }
+
+    #[test]
+    fn an_on_chip_inverts_and_a_badge_fills_with_its_tone() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Dark);
+        let painted = rects(&ctx, |ui| {
+            chip(ui, "All", None, true);
+            chip(ui, "Apps", None, false);
+            badge(ui, Tone::Warn, None, "Unverified");
+            count(ui, "4");
+        });
+        let fills: Vec<_> = painted.iter().map(|r| r.fill).collect();
+        assert!(fills.contains(&DARK.text), "on chip: {fills:?}");
+        assert!(fills.contains(&DARK.surface), "off chip: {fills:?}");
+        assert!(fills.contains(&DARK.warn_bg), "badge: {fills:?}");
+        assert!(fills.contains(&colors::ERROR), "count: {fills:?}");
+    }
+}

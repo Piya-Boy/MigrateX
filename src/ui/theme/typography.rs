@@ -3,7 +3,10 @@
 //! Font faces come from `fonts.rs`. Monospace keeps egui's default size: `DESIGN.md` §4.2
 //! gives no size for it.
 
-use eframe::egui::{FontFamily, FontId, Style, TextStyle};
+use std::sync::Arc;
+
+use eframe::egui::epaint::text::{LayoutJob, TextFormat, VariationCoords};
+use eframe::egui::{Color32, FontFamily, FontId, Galley, Style, TextStyle, Ui};
 
 pub const PAGE_TITLE: f32 = 24.0;
 pub const SECTION_TITLE: f32 = 18.0;
@@ -30,6 +33,65 @@ pub fn card() -> TextStyle {
 
 pub fn secondary() -> TextStyle {
     TextStyle::Name(SECONDARY_TEXT.into())
+}
+
+/// One text style of `shared.css`: size, line height, and weight, in CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextSpec {
+    pub size: f32,
+    /// CSS `line-height`. `None` is `line-height:1`-like: the font's own height.
+    pub line_height: Option<f32>,
+    /// Variable-font `wght` axis value.
+    pub weight: f32,
+    pub mono: bool,
+    /// CSS `letter-spacing`, in pixels.
+    pub letter_spacing: f32,
+}
+
+impl TextSpec {
+    const fn new(size: f32, line_height: f32, weight: f32) -> Self {
+        Self {
+            size,
+            line_height: Some(line_height),
+            weight,
+            mono: false,
+            letter_spacing: 0.0,
+        }
+    }
+
+    /// Lays the text out on one line, or wrapped at `wrap_width`.
+    pub fn galley(
+        self,
+        ui: &Ui,
+        text: &str,
+        color: Color32,
+        wrap_width: Option<f32>,
+    ) -> Arc<Galley> {
+        let family = if self.mono {
+            FontFamily::Monospace
+        } else {
+            FontFamily::Proportional
+        };
+        let format = TextFormat {
+            font_id: FontId::new(self.size, family),
+            line_height: self.line_height,
+            color,
+            extra_letter_spacing: self.letter_spacing,
+            coords: VariationCoords::new([("wght", self.weight)]),
+            ..TextFormat::default()
+        };
+        let mut job = LayoutJob::single_section(text.to_owned(), format);
+        job.wrap.max_width = wrap_width.unwrap_or(f32::INFINITY);
+        ui.painter().layout_job(job)
+    }
+}
+
+/// Control text with CSS `line-height:1` (buttons, badges, chips): one font height.
+pub const fn control(size: f32, weight: f32) -> TextSpec {
+    TextSpec {
+        line_height: None,
+        ..TextSpec::new(size, size, weight)
+    }
 }
 
 /// Maps the type scale onto egui's text styles.
