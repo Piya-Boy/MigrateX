@@ -127,7 +127,9 @@ impl MigrationReport {
         })
     }
 
-    /// Adds the job's package transfer. A transfer of another job is refused.
+    /// Adds the job's package transfer. A transfer of another job is refused. Replaces
+    /// any earlier transfer: pass the job's latest session, such as the one recovery
+    /// started after an interruption.
     pub fn with_transfer(mut self, transfer: &TransferSession) -> Result<Self, ReportError> {
         if *transfer.job() != self.job {
             return Err(ReportError::OtherJob(transfer.id().to_owned()));

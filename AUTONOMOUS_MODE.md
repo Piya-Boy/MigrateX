@@ -156,3 +156,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 13 Restore: notify review fix | In Progress | item 12 shutdown row: own window receives the broadcast. SECURITY.md 17 review of broadcast_environment_change (SendMessageTimeoutW): after a58cf79: passed.
 2026-12-08 | 14 Reporting: job start and end times in the report | In Progress | merge of feature/job-timestamps
 2026-12-08 | 14 Reporting: transfer results in the report | In Progress | merge of feature/report-transfer
+2026-12-08 | 14 Reporting: transfer review fix | In Progress | with_transfer replaces earlier sessions (documented); integrity-before-restore hand-off to item 16.
