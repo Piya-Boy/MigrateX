@@ -112,13 +112,21 @@ fn placeholder(ui: &mut Ui, route: Route) {
 /// actions (`.ph-a`, 8 apart, centered on their tallest) at the end of the row, 16 apart,
 /// both at the top (`align-items:flex-start`). When both do not fit, the actions wrap to
 /// a line of their own, 16 below, and the title block takes the whole width, wrapping the
-/// subtitle (`flex-wrap:wrap`). `actions` runs once hidden to measure.
-pub fn page_header(
-    ui: &mut Ui,
-    title: &str,
-    subtitle: &[Run<'_>],
-    mut actions: impl FnMut(&mut Ui),
-) {
+/// subtitle (`flex-wrap:wrap`). `actions` runs once hidden to measure. A `.ph-a` that
+/// is present but empty still wraps (Edge gives it its own line); a `.ph` without one
+/// uses `page_title`.
+pub fn page_header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: impl FnMut(&mut Ui)) {
+    header(ui, title, subtitle, Some(actions));
+}
+
+/// `.ph` with only the title block (no `.ph-a`): nothing wraps under the subtitle.
+pub fn page_title(ui: &mut Ui, title: &str, subtitle: &[Run<'_>]) {
+    header(ui, title, subtitle, None::<fn(&mut Ui)>);
+}
+
+fn header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: Option<impl FnMut(&mut Ui)>) {
+    let has_actions = actions.is_some();
+    let mut actions = actions;
     let p = theme::palette(ui);
     let width = ui.available_width();
     let natural = typography::T_SUB
@@ -128,11 +136,13 @@ pub fn page_header(
         .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
     let mut actions = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = vec2(SPACE_2, 0.0);
-        actions(ui);
+        if let Some(actions) = actions.as_mut() {
+            actions(ui);
+        }
     };
     let actions_size = measure_size(ui, ("ph-measure", title), &mut actions);
-    // Without actions there is nothing to wrap onto a second line.
-    let one_line = actions_size.x <= 0.0 || natural + SPACE_4 + actions_size.x <= width;
+    // Without a `.ph-a` there is nothing to wrap onto a second line.
+    let one_line = !has_actions || natural + SPACE_4 + actions_size.x <= width;
     let block_width = natural.min(width);
     let top = ui.cursor().top();
     let left = ui.cursor().left();

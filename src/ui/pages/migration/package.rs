@@ -19,7 +19,7 @@ use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
 use crate::ui::components::form::{self, Input};
 use crate::ui::components::{measure_width, surface, text};
-use crate::ui::pages::{Confirmation, Intent, page_header};
+use crate::ui::pages::{Confirmation, Intent, page_title};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2, SPACE_4};
@@ -296,7 +296,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
     let summary = summary(form, ws);
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
-    page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |_| {});
+    page_title(ui, TITLE, &[Run::plain(SUBTITLE)]);
     super::split(
         ui,
         "package",

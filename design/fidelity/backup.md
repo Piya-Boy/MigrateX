@@ -18,11 +18,11 @@ Compared 2026-12-09.
 | Backup location | 816 × 276 at 421: three `.opt`, 782 × 64, 8 apart; 32px neutral tile, name and path, free space (`.t-cap`) at the right, top-aligned | Match | Match within 0.05 |
 | Retention | 816 × 164 at 713: field 280 wide, the select at 790, the help on two lines at 828 | Match | Match |
 | Backup estimate | 320 × 226: `.kv` with 110px labels, rows 28 apart from 288; "est." on the value's baseline at 1016.06 | Match | Match within 0.5 |
-| `footer.foot` | No gate (`stepGate` has no Backup case): Continue is enabled | Match | Match |
+| `footer.foot` | No gate (`stepGate` has no Backup case): Continue to Transfer is enabled | Match | Match (`backup_can_be_continued`) |
 
 ### Findings
 
-- **`page_header` reserved an empty actions line.** With no actions and a subtitle too wide for one line, the header wrapped its (empty) actions under the subtitle and added 16px; Edge's `.ph` has no actions element to wrap. A header with no actions now stays on one line. Backup at 672 is the first page to show it (`backup_matches_edge_at_672`).
+- **A header without actions is `page_title`.** `BackupCfg`'s `.ph` has no `.ph-a`, so nothing wraps under a wrapped subtitle; `page_header` with an empty closure added a 16px line for its (empty) actions. `page_title` draws the title block alone (Backup and Package Configuration). `page_header` keeps the wrap, which Edge also gives a `.ph-a` that is present but empty (Validation and Verification can render one empty). Backup at 672 is the first page to show it (`backup_matches_edge_at_672`).
 - **Turning backups off asks first** (`toggleOverwrite`): "Turn off backups?" with a danger "Turn off backups"; only that turns them off. Turning them on, the restore point, the place, and the retention apply at once.
 - **Conflicts come from the workspace.** `WorkspaceState.conflicts` holds `D.conflicts` (id and item) with the mockup's backup estimate per conflict (`docs` 4200 MB, `projects` 1800 MB, the rest 40 MB); `active_conflicts` keeps those of the items to migrate, as the mockup's `selIds` does. The seeded selection has all seven: "7 items may overwrite", 6.1 GB.
 - **The places come from the devices.** The destination is the wizard's; the SSD and the network drive are the first storage devices of those kinds (the mockup looks up `d6` and `d5`). Free space is the first disk's.

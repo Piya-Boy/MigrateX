@@ -406,6 +406,8 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
             (!ws.items.iter().any(|i| i.selected)).then_some("Select at least one item to migrate.")
         }
         "package" => page.package.blocker(),
+        // `stepGate` has no Backup case: its settings all have defaults.
+        "backup" => None,
         _ => Some(NOT_BUILT),
     }
 }
@@ -901,6 +903,23 @@ mod tests {
     }
 
     /// PLACEHOLDER steps keep Continue disabled; Back still works.
+    /// Backup has no gate: Continue goes on to Transfer with nothing to report.
+    #[test]
+    fn backup_can_be_continued() {
+        let ctx = ctx();
+        let mut page = approved();
+        page.max_step = 7;
+        let ws = SimulatedWorkspace::new(1);
+        assert_eq!(blocked("backup", &page, ws.state()), None);
+        let (s, _, _) = foot(&ctx, route("backup"), &mut page, vec![]);
+        assert!(texts(&s).iter().all(|t| t.0 != NOT_BUILT));
+        text(&s, "Continue to Transfer");
+        assert_eq!(
+            click_foot(&ctx, route("backup"), &mut page, pos2(1070.0, 872.0)),
+            Some(Intent::Go(route("transfer")))
+        );
+    }
+
     #[test]
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();

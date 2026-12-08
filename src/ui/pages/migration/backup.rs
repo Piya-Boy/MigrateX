@@ -13,7 +13,7 @@ use crate::application::services::workspace::{
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{form, surface};
-use crate::ui::pages::{Confirmation, Intent, page_header};
+use crate::ui::pages::{Confirmation, Intent, page_title};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2, SPACE_4};
@@ -199,7 +199,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
     let form = &mut page.backup;
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
-    page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |_| {});
+    page_title(ui, TITLE, &[Run::plain(SUBTITLE)]);
     surface::callout(ui, Tone::Ok, Icon::Shieldcheck, |ui| {
         surface::callout_text(ui, &[Run::bold(SOURCE_SAFE), Run::plain(SOURCE_SAFE_REST)]);
     });
