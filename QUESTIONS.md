@@ -61,6 +61,19 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: Leave PDF out of Phase 1 and make HTML the default format. The HTML report prints to PDF through any browser, and no new dependency is added. If native PDF is required, the owner picks a crate; vetting then checks that it embeds fonts and shapes Thai text, which the report needs.
 - Answer:
 
+### Q-006 — Where to show third-party license notices
+
+- Raised: 2026-12-08
+- Trigger: §4.5 (a change to an approved UI screen)
+- Blocks: item 1 "License notices in the shipped app".
+- Context: the exe embeds Inter, Noto Sans Thai and JetBrains Mono (SIL OFL 1.1, `assets/fonts/`) and Lucide icon paths (ISC, with Feather-derived icons under MIT, `assets/icons/Lucide-LICENSE.txt`). These licenses require their notices to go with the program. The Rust crates compiled in (egui, eframe, windows, sha2, aes-gcm and others; MIT or Apache-2.0, per `deny.toml`) carry the same duty. No approved screen shows licenses. The nearest is Settings, "About MigrateX" (version, stack, mode, data, "Copy version info"). No installer exists yet to ship a notices file.
+- Question: Where should the license notices appear?
+  - (a) A "Third-party licenses" button in Settings > About MigrateX that opens a scrollable dialog listing each component, its license and the full license text.
+  - (b) A `THIRD-PARTY-NOTICES.txt` shipped beside the exe (and in the installer, later), with no UI.
+  - (c) Both.
+- Recommendation: (c). The dialog keeps the notices with the single exe even when it is copied alone. The file serves the installer and anyone reading without running the app. Crate notices would be gathered from each crate's license files at build time, without a new dependency, or with a tool you approve.
+- Answer:
+
 ## Resolved
 
 ### Q-001 — Git remote for push
