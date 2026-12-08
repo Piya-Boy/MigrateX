@@ -40,6 +40,8 @@ const ADD_MENU_WIDTH: f32 = 240.0;
 const WIDGET_ICON: f32 = 16.0;
 const WIDGET_HEADER_HEIGHT: f32 = 20.0;
 pub(super) const EDIT_HEADER_HEIGHT: f32 = 32.0;
+/// How far past its wrap width egui keeps text on one row.
+const EGUI_WRAP_SLACK: f32 = 1.0;
 /// `.card-h{gap:8px}`.
 const HEADER_ITEM_GAP: f32 = SPACE_2;
 /// `section.card` border, inside its rect.
@@ -416,9 +418,16 @@ impl HeaderLayout {
             .fold(0.0, f32::max);
         let title = room.clamp(longest_word, natural.x.max(longest_word));
         // A line's trailing space hangs past the browser's line end, but egui wraps a
-        // space that does not fit onto a row of its own: give it room for one.
+        // space that does not fit onto a row of its own: give it room for one. A title
+        // shrunk by less than a space must still break, and egui keeps a row up to a
+        // pixel past its wrap width: stay a pixel inside that, never below the longest
+        // word.
         let space = measure("x x").x - measure("xx").x;
-        let wrap = (title < natural.x).then_some(title + space);
+        let wrap = (title < natural.x).then(|| {
+            (title + space)
+                .min(natural.x - EGUI_WRAP_SLACK - widgets::SHRUNK_WRAP_INSET)
+                .max(longest_word)
+        });
         let lines = typography::T_CARD
             .galley(ui, slot.id.title(), p.text, wrap)
             .size()
@@ -1037,6 +1046,23 @@ mod tests {
         }
     }
 
+    /// A title shrunk by less than a space still wraps: at a 1010 page "Migration
+    /// Overview" gives up 2px and breaks, the header grows to 40 and the row to 393
+    /// (Edge, `board_probe.py … 1034`).
+    #[test]
+    fn a_title_shrunk_by_a_little_still_wraps() {
+        let ctx = ctx();
+        let mut page = DashboardPage {
+            edit: true,
+            ..Default::default()
+        };
+        let shapes = settle(&ctx, &mut page, 1010.0);
+        for label in ["Migration Overview", "Connected Devices"] {
+            assert_near(&[text(&shapes, label).height()], &[40.0], 0.01);
+        }
+        assert_near(&cards(&shapes)[0], &[0.0, 222.0, 497.0, 393.0], 0.01);
+    }
+
     /// Press at `from`, move to `to` in steps, release; what the page asked for.
     fn drag(ctx: &Context, page: &mut DashboardPage, from: Pos2, to: Pos2) -> Option<Intent> {
         let button = |pos, pressed| Event::PointerButton {
@@ -1332,6 +1358,7 @@ mod tests {
             "Remove widget",
             "Small",
             "Full width",
+            "Show Quick Actions",
         ] {
             assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
         }

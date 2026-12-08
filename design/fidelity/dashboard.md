@@ -33,7 +33,7 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 - Completion toasts last 5 ticks and action toasts 4 (`ttl`); both count down before new ones arrive.
 - Customize mode: `Show {{h.title}}` is two flex items 4px apart, like the legend; the chip was 0.57px narrow as one string. `Inline` labels split at `BINDING` to draw them so.
 - A card header is a flex row 8 apart in which only the title shrinks (to its longest word, `min-width:auto`) and wraps; the `.sp` takes what is left and the badge and tools keep their width, running past the card's edge in Small cards. The header row grows to the wrapped title (40). The overflowing tools must not widen the card's body, so the header is laid out in a child UI.
-- egui gives a trailing space that does not fit a row of its own, so "Migration Overview" wrapped at "Migration"'s width became three lines. The title wraps one space wider, which matches the browser's hanging trailing space.
+- egui gives a trailing space that does not fit a row of its own, so "Migration Overview" wrapped at "Migration"'s width became three lines. The title wraps one space wider, which matches the browser's hanging trailing space, but at most its natural width less 2px: egui keeps a row up to a pixel past its wrap width, and a title shrunk by less than a space must still break (Edge at a 1010 page: "Migration Overview" gives up 2px, two lines, cards 393).
 - egui sizes a `horizontal` row by `interact_size` (here 28 or more): the `.seg` came out 35 tall and pushed edit headers 3px down. The `.seg` row is now its buttons' 26.
 - Reset layout says "Dashboard layout reset to default." in an info toast (`dashReset`); `Intent::Inform` replaces the placeholder intent.
 

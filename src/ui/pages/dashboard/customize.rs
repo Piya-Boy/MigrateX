@@ -76,7 +76,9 @@ pub(super) fn callout(ui: &mut Ui, layout: &Layout, change: &mut Option<Change>)
             } else if let Some(&id) = hidden.get(i - lead) {
                 let label = format!("Show{BINDING}{}", id.title());
                 let icon = Some(Lead::Icon(Icon::Eye, CHIP_ICON));
-                if badge::chip(ui, &label, icon, false).clicked() {
+                let chip = badge::chip(ui, &label, icon, false);
+                button_name(&chip, &format!("Show {}", id.title()));
+                if chip.clicked() {
                     *change = Some(Change::Visibility(id, Visibility::Shown));
                 }
             } else if reset_button(ui, false).clicked() {
