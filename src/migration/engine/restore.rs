@@ -1219,6 +1219,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_result_maps_to_its_report_result() {
+        let error = |m: &str| StoreError(m.to_owned());
+        for (result, expected) in [
+            (ItemResult::SkippedByUser, RestoreResult::SkippedByUser),
+            (
+                ItemResult::Written {
+                    name: "EDITOR".to_owned(),
+                    previous: Some(Text("vim".to_owned())),
+                    written: Text("code".to_owned()),
+                },
+                RestoreResult::Written,
+            ),
+            (ItemResult::AlreadyPresent, RestoreResult::AlreadyPresent),
+            (ItemResult::KeptDestination, RestoreResult::KeptDestination),
+            (
+                ItemResult::DestinationDiffers,
+                RestoreResult::DestinationDiffers,
+            ),
+            (ItemResult::NotText, RestoreResult::NotText),
+            (
+                ItemResult::ReadFailed(error("read")),
+                RestoreResult::ReadFailed("read".to_owned()),
+            ),
+            (
+                ItemResult::WriteFailed(error("write")),
+                RestoreResult::WriteFailed("write".to_owned()),
+            ),
+            (
+                ItemResult::Waiting(MigrationMethod::FileBased),
+                RestoreResult::Waiting(MigrationMethod::FileBased),
+            ),
+        ] {
+            assert_eq!(result.step(), expected, "{result:?}");
+        }
+    }
+
+    #[test]
     fn the_report_gets_results_without_values() {
         let mut store = FakeStore::with(&[("PATH", Text(r"C:\Windows".to_owned()))]);
         let mut job = running(plan());
