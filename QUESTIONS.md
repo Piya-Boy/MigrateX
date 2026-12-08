@@ -45,6 +45,21 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: (a) for Phase 1. It needs no new crate beyond the pre-approved `serde_json`, and the process boundary isolates a plugin from MigrateX's memory. Native Rust plugins would be compiled-in only. Add WebAssembly later with `wasmi`, if sandboxed in-process plugins are needed. Leave native dynamic libraries out, since they cannot be isolated.
 - Answer:
 
+### Q-005 — PDF report export
+
+- Raised: 2026-12-08
+- Trigger: §4.1 (a crate not listed in `AUTONOMOUS_MODE.md` §2)
+- Blocks: the PDF format of report export (item 14). CSV is done; HTML needs no crate; JSON waits for `serde_json` 1.0.157 (2026-12-10).
+- Context: the Reports mockup offers PDF, HTML, JSON and "CSV (items only)", with PDF selected by default. `std` cannot write PDF. Candidates (crates.io, checked 2026-12-08; none vetted or added):
+  - `pdf-writer` 0.15.0 (github.com/typst/pdf-writer): low-level PDF writing from the Typst project. Text layout and font embedding are left to the caller.
+  - `krilla` 0.8.2 (github.com/LaurenzV/krilla): high-level PDF creation built on `pdf-writer`, with font embedding and text shaping; more dependencies.
+  - `printpdf` 0.13.1 (github.com/fschutt/printpdf): high-level PDF creation, many dependencies.
+  - `genpdf` 0.2.0: last released 2021; not recommended.
+  - Without a crate: print the HTML export to PDF with the system's browser or print dialog.
+- Question: Should MigrateX write PDF itself, and with which crate? Or does PDF leave Phase 1, with users printing the HTML report to PDF?
+- Recommendation: Leave PDF out of Phase 1 and make HTML the default format. The HTML report prints to PDF through any browser, and no new dependency is added. If native PDF is required, use `krilla`, since Thai text needs font embedding and shaping, and add it with the owner's approval and a vet.
+- Answer:
+
 ## Resolved
 
 ### Q-001 — Git remote for push
