@@ -82,10 +82,16 @@ impl MigrationJob {
         }
     }
 
-    /// Records how one item ended. Only while running, once per item, and only an
-    /// outcome an item of a ready plan can have.
+    /// Records how one item ended. Once per item, and only an outcome an item of a
+    /// ready plan can have. While running, or after a pause, cancel or failure: work
+    /// may still finish an item it had begun, and that item really changed, so its
+    /// outcome is kept, never dropped (`SPEC.md` §18). A job that never ran, or has
+    /// finished, takes none.
     pub fn record(&mut self, item: &ItemId, outcome: CompletionState) -> Result<(), JobError> {
-        if self.state != JobState::Running {
+        if !matches!(
+            self.state,
+            JobState::Running | JobState::Paused | JobState::Cancelled | JobState::Failed
+        ) {
             return Err(JobError::NotRunning(self.state));
         }
         if !self.plan.items.iter().any(|i| i.id() == item) {
@@ -454,9 +460,14 @@ pub(crate) mod tests {
 
     #[test]
     fn illegal_transitions_are_rejected() {
-        let mut job = running_job(&["a"]);
+        let mut job = running_job(&["a", "b"]);
+        job.record(&item_id("b"), Completed).expect("recorded");
+        job.finish(UNIX_EPOCH).expect_err("a has no outcome");
         job.advance(JobState::Cancelled, UNIX_EPOCH)
             .expect("allowed");
+        job.record(&item_id("a"), Completed)
+            .expect("an item finished after the cancel is kept");
+        assert_eq!(job.outcome(&item_id("a")), Some(Completed));
         assert!(matches!(
             job.advance(JobState::Running, UNIX_EPOCH),
             Err(JobError::Transition(_))

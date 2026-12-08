@@ -326,13 +326,20 @@ impl JobQueue {
         self.advance(id, JobState::Failed, at)
     }
 
+    /// Records an item's outcome. A job that is no longer running takes one only while
+    /// its worker is held: the worker finished an item it had begun before the pause,
+    /// cancel or failure.
     pub fn record(
         &mut self,
         id: &JobId,
         item: &ItemId,
         outcome: CompletionState,
     ) -> Result<(), QueueError> {
+        let held = self.held.contains(id);
         let job = self.job_mut(id)?;
+        if job.state() != JobState::Running && !held {
+            return Err(QueueError::WrongState(id.clone(), job.state()));
+        }
         job.record(item, outcome)
             .map_err(|e| QueueError::Job(id.clone(), e))
     }
@@ -436,7 +443,7 @@ impl JobQueue {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::domain::entities::device::{
         ConnectionStatus, DestinationBlocker, DeviceId, DeviceRole, TrustState,
@@ -462,7 +469,7 @@ mod tests {
         device("old-pc", DeviceRole::Source)
     }
 
-    fn destination() -> Device {
+    pub(in crate::jobs) fn destination() -> Device {
         device("new-pc", DeviceRole::Destination)
     }
 
@@ -497,7 +504,7 @@ mod tests {
         }
     }
 
-    fn id(s: &str) -> JobId {
+    pub(in crate::jobs) fn id(s: &str) -> JobId {
         JobId::new(s).expect("id")
     }
 
@@ -505,7 +512,7 @@ mod tests {
         MigrationJob::new(id(s), plan(), &snapshot()).expect("ready")
     }
 
-    fn queue(limit: usize, jobs: &[&str]) -> JobQueue {
+    pub(in crate::jobs) fn queue(limit: usize, jobs: &[&str]) -> JobQueue {
         let mut queue = JobQueue::new(ParallelLimit::new(limit).expect("limit"));
         for s in jobs {
             queue.enqueue(job(s)).expect("queued");
@@ -513,7 +520,7 @@ mod tests {
         queue
     }
 
-    fn state(queue: &JobQueue, s: &str) -> JobState {
+    pub(in crate::jobs) fn state(queue: &JobQueue, s: &str) -> JobState {
         queue.job(&id(s)).expect("job").state()
     }
 
@@ -656,6 +663,12 @@ mod tests {
         queue.set_limit(ParallelLimit::new(1).expect("limit"));
         queue.release(&id("a"));
         assert_eq!(queue.active(), 0);
+        let item = ItemId::new("app:editor").expect("id");
+        assert_eq!(
+            queue.record(&id("a"), &item, CompletionState::Completed),
+            Err(QueueError::WrongState(id("a"), JobState::Paused)),
+            "a paused job with no worker takes no outcome"
+        );
         assert_eq!(
             queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
             [id("b")]

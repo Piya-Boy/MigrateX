@@ -8,3 +8,12 @@
     )
 )]
 pub mod queue;
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "runs restore and transfer jobs off the UI thread (items 9, 11, 16)"
+    )
+)]
+pub mod worker;
