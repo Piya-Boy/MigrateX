@@ -154,3 +154,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 13 Restore: rollback review fix | In Progress | SAFETY comment on RegDeleteValueW rests on handle liveness, not rights; consent and reporting hand-offs to item 16. SECURITY.md 17 review of WriteKey::delete (RegDeleteValueW) and the test-only load_hive: after 850fe39 plus this fix: passed.
 2026-12-08 | 13 Restore: notify running programs (WM_SETTINGCHANGE) | In Progress | merge of feature/announce-environment; SECURITY.md 17 review of the SendMessageTimeoutW block pending before merge
 2026-12-08 | 13 Restore: notify review fix | In Progress | item 12 shutdown row: own window receives the broadcast. SECURITY.md 17 review of broadcast_environment_change (SendMessageTimeoutW): after a58cf79: passed.
+2026-12-08 | 14 Reporting: job start and end times in the report | In Progress | merge of feature/job-timestamps
