@@ -103,7 +103,10 @@ pub struct UserEnvironment {
 
 impl UserEnvironment {
     /// Opens the user's environment key to read and set values.
-    #[expect(dead_code, reason = "used by the restore flow (item 16)")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by the restore flow (item 16)")
+    )]
     pub fn open() -> Result<Self, StoreError> {
         match WriteKey::open_current_user(USER_ENVIRONMENT) {
             Ok(Some(key)) => Ok(Self { key }),
@@ -219,16 +222,26 @@ mod tests {
     }
 
     /// A store on a private hive in a temporary folder, never the user's registry.
-    /// The folder is returned too, so it outlives the hive.
-    fn fixture_store() -> (UserEnvironment, tempfile::TempDir) {
+    /// Fields drop in declaration order, so the hive is unloaded before its folder is
+    /// removed; a folder removed first would fail on the loaded files and stay behind.
+    struct Fixture {
+        store: UserEnvironment,
+        _dir: tempfile::TempDir,
+    }
+
+    fn fixture_store() -> Fixture {
         let dir = tempfile::tempdir().expect("temp dir");
         let key = WriteKey::private_hive(&dir.path().join("environment.hive")).expect("hive");
-        (UserEnvironment::on(key), dir)
+        Fixture {
+            store: UserEnvironment::on(key),
+            _dir: dir,
+        }
     }
 
     #[test]
     fn values_are_written_and_read_back_with_their_type() {
-        let (mut store, _dir) = fixture_store();
+        let mut fixture = fixture_store();
+        let store = &mut fixture.store;
         assert_eq!(store.read_variable("EDITOR"), Ok(None));
         let path = ComponentValue::Expandable(r"%USERPROFILE%\bin;C:\Tools".to_owned());
         for (name, value) in [
@@ -249,7 +262,8 @@ mod tests {
 
     #[test]
     fn values_that_cannot_be_stored_exactly_are_refused() {
-        let (mut store, _dir) = fixture_store();
+        let mut fixture = fixture_store();
+        let store = &mut fixture.store;
         let raw = ComponentValue::Raw {
             native_type: REG_DWORD,
             bytes: vec![1, 0, 0, 0],
@@ -278,6 +292,15 @@ mod tests {
                 .starts_with("could not write the variable: Windows error"),
             "{error}"
         );
+    }
+
+    /// Opens the real user key with the store's rights and only reads: no elevation is
+    /// needed. Run by hand with `--ignored`; it never writes.
+    #[test]
+    #[ignore = "reads the host registry"]
+    fn host_user_environment_opens_without_elevation() {
+        let store = UserEnvironment::open().expect("opened with query and set-value rights");
+        store.read_variable("PATH").expect("readable");
     }
 
     #[test]
