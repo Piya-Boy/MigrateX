@@ -13,7 +13,7 @@ use crate::application::services::workspace::{
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
 use crate::ui::components::table::{self, Col, Table};
-use crate::ui::components::{DOT, focus_ring, surface, text};
+use crate::ui::components::{DOT, button_name, focus_ring, surface, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::Intent;
 use crate::ui::theme::colors;
@@ -42,9 +42,8 @@ const HAIRLINE: f32 = 1.0;
 const ICO: f32 = 32.0;
 const ICO_GLYPH: f32 = 16.0;
 const ATTENTION_GLYPH: f32 = 15.0;
-/// A row with an `.ico` (devices, attention): `padding:8px 0`, a name and a caption
-/// (20 + 16), and a 1px `border-bottom`.
-const ICO_ROW_HEIGHT: f32 = SPACE_2 + 36.0 + SPACE_2 + HAIRLINE;
+/// How far inside its flex width a shrunk caption item wraps (`icon_caption`).
+const SHRUNK_WRAP_INSET: f32 = 1.0;
 /// The device status column, `width:72px`.
 const STATUS_WIDTH: f32 = 72.0;
 /// Icons in `.btn-s`, the overview tiles, and the timeline: `size="13"`.
@@ -195,9 +194,9 @@ fn overview(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         }
         stretch_row(ui, ("tiles", r), &cells[..chunk.len()], |i, ui, height| {
             let (label, icon, value, sub) = &chunk[i];
-            let response = tile(ui, height, |ui| {
+            let response = tile(ui, height, &format!("{label}: {value}"), |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
-                icon_caption(ui, *icon, SMALL_ICON, label);
+                icon_caption(ui, *icon, SMALL_ICON, &[label]);
                 text::text(ui, typography::T_STAT, p.text, &value.to_string());
                 caption(ui, sub);
             });
@@ -228,27 +227,86 @@ fn overview(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     );
 }
 
-/// `.row.t-cap{gap:6px}`: a small icon centered on a caption that wraps beside it.
-fn icon_caption(ui: &mut Ui, icon: Icon, size: f32, label: &str) {
-    let p = theme::palette(ui);
+/// `.row.t-cap{gap:6px}`: a small icon, then text items. Each `{{binding}}` in the
+/// mockup's text renders as its own element, so a caption with one is several flex
+/// items 6px apart; on a narrow row they shrink like flex items and wrap, each within
+/// its own box. All are centered on the row.
+fn icon_caption(ui: &mut Ui, icon: Icon, size: f32, parts: &[&str]) {
+    let color = theme::palette(ui).text3;
     let width = ui.available_width();
-    let g = T_CAP.galley(ui, label, p.text3, Some(width - size - SPACE_1_5));
-    let (rect, _) = ui.allocate_exact_size(vec2(width, g.size().y.max(size)), Sense::hover());
+    let measure = |text: &str| T_CAP.galley(ui, text, color, None).size().x;
+    let basis: Vec<f32> = parts.iter().map(|t| measure(t)).collect();
+    let min: Vec<f32> = parts
+        .iter()
+        .map(|t| t.split_whitespace().map(measure).fold(0.0, f32::max))
+        .collect();
+    let room = width - size - SPACE_1_5 * parts.len() as f32;
+    let sizes = flex_shrink(&basis, &min, room);
+    // Unshrunk text keeps its line. Shrunk text must break, as it does in the browser,
+    // but egui wraps only past `width + 0.5` and its glyphs run a little narrower than
+    // Edge's: wrap a pixel inside, never below the longest word.
+    let galleys: Vec<_> = (0..parts.len())
+        .map(|i| {
+            let wrap = (sizes[i] < basis[i]).then(|| (sizes[i] - SHRUNK_WRAP_INSET).max(min[i]));
+            T_CAP.galley(ui, parts[i], color, wrap)
+        })
+        .collect();
+    let height = galleys.iter().map(|g| g.size().y).fold(size, f32::max);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let icon_rect = Rect::from_min_size(
         pos2(rect.left(), rect.center().y - size / 2.0),
         Vec2::splat(size),
     );
-    icons::paint(ui.painter(), icon_rect, icon, p.text3);
-    let at = pos2(
-        rect.left() + size + SPACE_1_5,
-        rect.center().y - g.size().y / 2.0,
-    );
-    ui.painter().galley(at, g, p.text3);
+    icons::paint(ui.painter(), icon_rect, icon, color);
+    let mut x = rect.left() + size + SPACE_1_5;
+    for (g, w) in galleys.into_iter().zip(sizes) {
+        let at = pos2(x, rect.center().y - g.size().y / 2.0);
+        ui.painter().galley(at, g, color);
+        x += w + SPACE_1_5;
+    }
+}
+
+/// CSS `flex-shrink:1` on one line: when the `basis` widths overflow `room`, each item
+/// gives up overflow in proportion to its basis, but not below its `min` (min-content);
+/// an item that hits its minimum is frozen there and the rest shrink again.
+fn flex_shrink(basis: &[f32], min: &[f32], room: f32) -> Vec<f32> {
+    let mut size = basis.to_vec();
+    let mut frozen = vec![false; basis.len()];
+    loop {
+        let (mut fixed, mut flexible) = (0.0, 0.0);
+        for (i, &f) in frozen.iter().enumerate() {
+            if f {
+                fixed += size[i];
+            } else {
+                flexible += basis[i];
+            }
+        }
+        let overflow = (fixed + flexible - room).max(0.0);
+        let mut clamped = false;
+        for (i, f) in frozen.iter_mut().enumerate() {
+            if *f {
+                continue;
+            }
+            size[i] = if flexible > 0.0 {
+                basis[i] - overflow * basis[i] / flexible
+            } else {
+                basis[i]
+            };
+            if size[i] < min[i] {
+                size[i] = min[i];
+                *f = true;
+                clamped = true;
+            }
+        }
+        if !clamped {
+            return size;
+        }
+    }
 }
 
 /// `button.stat.rowbtn` on `surface`: border, radius 8, padding 12, its border box
 /// `height` tall when given.
-fn tile(ui: &mut Ui, height: Option<f32>, add: impl FnOnce(&mut Ui)) -> Response {
+fn tile(ui: &mut Ui, height: Option<f32>, name: &str, add: impl FnOnce(&mut Ui)) -> Response {
     let p = theme::palette(ui);
     let response = Frame::new()
         .fill(p.surface)
@@ -266,6 +324,7 @@ fn tile(ui: &mut Ui, height: Option<f32>, add: impl FnOnce(&mut Ui)) -> Response
     let response = ui
         .interact(response.rect, response.id.with("tile"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    button_name(&response, name);
     if response.has_focus() {
         focus_ring(ui.painter(), response.rect, TILE_RADIUS);
     }
@@ -276,11 +335,24 @@ fn tile(ui: &mut Ui, height: Option<f32>, add: impl FnOnce(&mut Ui)) -> Response
 /// caption; a 1px rule under it.
 fn ico_row(
     ui: &mut Ui,
-    rect: Rect,
+    sense: Sense,
     (tone, icon, glyph): (Tone, Icon, f32),
     (title, sub): (&str, &str),
-    add_end: impl FnOnce(&mut Ui),
-) {
+    mut add_end: impl FnMut(&mut Ui),
+) -> (Rect, Response) {
+    let p = theme::palette(ui);
+    // The `.grow` text takes what the icon and the end group leave and wraps there; the
+    // row is as tall as the taller of the text and the icon (`align-items:center`).
+    let width = ui.available_width();
+    let end = super::measure_width(ui, ("ico_row", title), |ui| {
+        ui.spacing_mut().item_spacing = vec2(SPACE_2_5, 0.0);
+        add_end(ui);
+    });
+    let text_width = width - ICO - SPACE_2_5 - end - SPACE_2_5;
+    let text_height = T_NAME.galley(ui, title, p.text, Some(text_width)).size().y
+        + T_CAP.galley(ui, sub, p.text3, Some(text_width)).size().y;
+    let height = text_height.max(ICO) + 2.0 * SPACE_2 + HAIRLINE;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
     let p = theme::palette(ui);
     let inner = Rect::from_min_max(
         rect.min + vec2(0.0, SPACE_2),
@@ -307,6 +379,7 @@ fn ico_row(
         rect.bottom() - HAIRLINE / 2.0,
         Stroke::new(HAIRLINE, p.border),
     );
+    (rect, response)
 }
 
 /// Up to five devices as `.rowbtn` rows (an `.ico`, name and role, the connection
@@ -314,13 +387,6 @@ fn ico_row(
 fn devices(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     let p = theme::palette(ui);
     for d in ws.devices.iter().take(DEVICE_ROWS) {
-        let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(vec2(width, ICO_ROW_HEIGHT), Sense::click());
-        let response = response.on_hover_cursor(CursorIcon::PointingHand);
-        if response.clicked() {
-            // PLACEHOLDER: Device Details opens without a device until its page lands.
-            *intent = route(Page::Devices, "details");
-        }
         let icon = match d.kind {
             DeviceKind::Desktop => Icon::Devices,
             DeviceKind::Laptop => Icon::Laptop,
@@ -328,9 +394,9 @@ fn devices(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             DeviceKind::Drive => Icon::Drive,
         };
         let sub = format!("{} · {}", d.role.label(), d.address);
-        ico_row(
+        let (rect, response) = ico_row(
             ui,
-            rect,
+            Sense::click(),
             (Tone::Neutral, icon, ICO_GLYPH),
             (&d.name, &sub),
             |ui| {
@@ -348,13 +414,30 @@ fn devices(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 badge::badge(ui, Tone::Neutral, None, &d.connection);
             },
         );
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        let status = if d.online { "Online" } else { "Offline" };
+        button_name(&response, &format!("{}, {status}", d.name));
+        if response.clicked() {
+            // PLACEHOLDER: Device Details opens without a device until its page lands.
+            *intent = route(Page::Devices, "details");
+        }
         if response.has_focus() {
             focus_ring(ui.painter(), rect, 0);
         }
     }
     ui.add_space(SPACE_3);
     let online = ws.devices.iter().filter(|d| d.online).count();
-    surface::row(ui, button::HEIGHT_SMALL, SPACE_2, |ui| {
+    let offline = ws.devices.len() - online;
+    device_actions(ui, &format!("{online} online · {offline} offline"), intent);
+}
+
+/// `.row` of Discover, Manage, a `.sp`, and the count. The count is a flex item: it
+/// keeps at least its longest word's width, so on a narrow card it wraps word by word
+/// and runs past the card's edge, as in the browser; the row grows to its height.
+fn device_actions(ui: &mut Ui, count: &str, intent: &mut Option<Intent>) {
+    let color = theme::palette(ui).text3;
+    let buttons = |ui: &mut Ui, intent: &mut Option<Intent>| {
+        ui.spacing_mut().item_spacing = vec2(SPACE_2, 0.0);
         if Button::new("Discover devices")
             .icon(Icon::Radio, SMALL_ICON)
             .small()
@@ -371,13 +454,27 @@ fn devices(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         {
             *intent = route(Page::Devices, "manager");
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            caption(
-                ui,
-                &format!("{online} online · {} offline", ws.devices.len() - online),
-            );
-        });
-    });
+    };
+    let width = ui.available_width();
+    let buttons_width = super::measure_width(ui, "device actions", |ui| buttons(ui, &mut None));
+    let widest = |text: &str| T_CAP.galley(ui, text, color, None).size().x;
+    let max_content = widest(count);
+    let min_content = count.split_whitespace().map(widest).fold(0.0, f32::max);
+    // Two 8px gaps around the `.sp`.
+    let room = width - buttons_width - 2.0 * SPACE_2;
+    let count_width = room.clamp(min_content, max_content);
+    let galley = T_CAP.galley(ui, count, color, Some(count_width));
+    let height = galley.size().y.max(button::HEIGHT_SMALL);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    buttons(&mut row, intent);
+    let x = rect.left() + buttons_width + 2.0 * SPACE_2 + (room - count_width).max(0.0);
+    let at = pos2(x, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
 }
 
 /// Totals, the storage `.stack`, and the newest four packages in a `.tbl`.
@@ -533,7 +630,7 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
         sparkline(ui, spark, metric, color);
     }
     surface::hr(ui);
-    let tasks = ws.background_tasks();
+    let tasks = &ws.background_tasks;
     let agent = &ws.agent;
     let agent_line = format!(
         "{} · v{} · started {}",
@@ -557,29 +654,30 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
         ),
     ];
     let cells = auto_fit(ui.available_width(), AGENT_MIN, SPACE_2_5, items.len());
-    for (r, chunk) in items.chunks(cells.len()).enumerate() {
-        if r > 0 {
-            ui.add_space(SPACE_2_5);
+    // `.g2{gap:10px}`: its rows are 10 apart, inside the body's 12px spacing.
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = SPACE_2_5;
+        for (r, chunk) in items.chunks(cells.len()).enumerate() {
+            stretch_row(ui, ("agent", r), &cells[..chunk.len()], |i, ui, height| {
+                let (tone, icon, title, sub) = &chunk[i];
+                let h = height.unwrap_or(0.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_height(h);
+                        ui.spacing_mut().item_spacing = vec2(SPACE_2_5, 0.0);
+                        surface::ico(ui, *tone, *icon, ICO, ICO_GLYPH);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            text::text(ui, T_NAME, p.text, title);
+                            caption(ui, sub);
+                        });
+                    },
+                );
+            });
         }
-        stretch_row(ui, ("agent", r), &cells[..chunk.len()], |i, ui, height| {
-            let (tone, icon, title, sub) = &chunk[i];
-            let h = height.unwrap_or(0.0);
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.set_min_height(h);
-                    ui.spacing_mut().item_spacing = vec2(SPACE_2_5, 0.0);
-                    surface::ico(ui, *tone, *icon, ICO, ICO_GLYPH);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        text::text(ui, T_NAME, p.text, title);
-                        caption(ui, sub);
-                    });
-                },
-            );
-        });
-    }
+    });
     let gpu = match m.gpu_temperature_c {
         Some(c) => format!("{}°C", c.round()),
         None => "Unavailable (sensor not exposed)".to_owned(),
@@ -589,12 +687,9 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
     } else {
         "1 s ago"
     };
-    icon_caption(
-        ui,
-        Icon::Info,
-        NOTE_ICON,
-        &format!("GPU temperature: {gpu}. Simulated metrics · updated {fresh}."),
-    );
+    // `…updated {{w.fresh}}.`: the binding and the period are items of their own.
+    let note = format!("GPU temperature: {gpu}. Simulated metrics · updated");
+    icon_caption(ui, Icon::Info, NOTE_ICON, &[&note, fresh, "."]);
 }
 
 /// `svg.spark`: the samples on the 120×32 view box stretched to `rect`, 2px in from its
@@ -703,6 +798,9 @@ fn wide_button(ui: &mut Ui, label: &str, icon: Icon, kind: Kind, count: usize) -
     let p = theme::palette(ui);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), button::HEIGHT), Sense::click());
+    if count == 0 {
+        button_name(&response, label);
+    }
     if ui.is_rect_visible(rect) {
         let c = kind.colors(p, response.hovered());
         let painter = ui.painter();
@@ -731,6 +829,7 @@ fn wide_button(ui: &mut Ui, label: &str, icon: Icon, kind: Kind, count: usize) -
         }
     }
     if count > 0 {
+        button_name(&response, &format!("{label}, {count} unread"));
         let at = Rect::from_min_max(rect.min, rect.max - vec2(BUTTON_INSET, 0.0));
         let mut end = ui.new_child(
             UiBuilder::new()
@@ -885,16 +984,14 @@ fn attention(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     }
     ui.spacing_mut().item_spacing = vec2(0.0, SPACE_2);
     for (tone, icon, title, sub, label, action) in rows {
-        let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(width, ICO_ROW_HEIGHT), Sense::hover());
         ico_row(
             ui,
-            rect,
+            Sense::hover(),
             (tone, icon, ATTENTION_GLYPH),
             (&title, &sub),
             |ui| {
                 if Button::new(label).small().show(ui).clicked() {
-                    *intent = action;
+                    *intent = action.clone();
                 }
             },
         );

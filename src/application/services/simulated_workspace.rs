@@ -368,6 +368,7 @@ impl SimulatedWorkspace {
                 version: AGENT_VERSION.to_owned(),
                 started: "on demand".to_owned(),
             },
+            background_tasks: vec![],
             destination: DESTINATION.to_owned(),
             tick: 0,
         };
@@ -375,11 +376,24 @@ impl SimulatedWorkspace {
             .iter()
             .filter_map(|j| j.outcome.map(|o| (j.id.to_owned(), o)))
             .collect();
-        Self {
+        let mut ws = Self {
             state,
             outcomes,
             rng: SplitMix64(seed),
-        }
+        };
+        ws.refresh_tasks();
+        ws
+    }
+
+    /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
+    /// indexer work only while a job runs.
+    fn refresh_tasks(&mut self) {
+        let tasks: &[&str] = if self.state.job_counts().running > 0 {
+            &["Checkpoint writer", "hash indexer", "snapshot cache"]
+        } else {
+            &["Snapshot cache (idle)"]
+        };
+        self.state.background_tasks = tasks.iter().map(|t| (*t).to_owned()).collect();
     }
 
     /// The simulated wall clock, `HH:MM`.
@@ -469,6 +483,7 @@ impl SimulatedWorkspace {
                 job.checkpoint = checkpoint;
             }
         }
+        self.refresh_tasks();
     }
 }
 
@@ -560,6 +575,10 @@ mod tests {
         let ws = SimulatedWorkspace::new(1);
         let s = ws.state();
         assert_eq!(
+            s.background_tasks,
+            ["Checkpoint writer", "hash indexer", "snapshot cache"]
+        );
+        assert_eq!(
             s.job_counts(),
             JobCounts {
                 total: 9,
@@ -618,6 +637,8 @@ mod tests {
         );
         let s = ws.state();
         assert_eq!(s.jobs[0].status, JobStatus::CompletedWithWarnings);
+        // Nothing runs now: the agent is down to its idle cache.
+        assert_eq!(s.background_tasks, ["Snapshot cache (idle)"]);
         assert_eq!((s.jobs[0].pct, s.jobs[0].checkpoint), (100.0, 100));
         assert_eq!(s.activity[0].text, "MX-2041 completed with warnings.");
         assert_eq!(

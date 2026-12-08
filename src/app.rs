@@ -58,7 +58,7 @@ impl eframe::App for MigrateXApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         save_theme(storage, self.ctx.options(|opt| opt.theme_preference));
-        storage.set_string(DASHBOARD_KEY, self.shell.dashboard_layout().encode());
+        save_layout(storage, self.shell.dashboard_layout());
     }
 }
 
@@ -78,6 +78,10 @@ fn load_layout(storage: Option<&dyn eframe::Storage>) -> Layout {
         .unwrap_or_default()
 }
 
+fn save_layout(storage: &mut dyn eframe::Storage, layout: &Layout) {
+    storage.set_string(DASHBOARD_KEY, layout.encode());
+}
+
 fn save_theme(storage: &mut dyn eframe::Storage, preference: ThemePreference) {
     storage.set_string(THEME_KEY, theme::preference_key(preference).to_owned());
 }
@@ -87,6 +91,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::ui::pages::dashboard::layout::{Visibility, WidgetId};
 
     #[derive(Default)]
     struct MemoryStorage(HashMap<String, String>);
@@ -129,5 +134,29 @@ mod tests {
             .0
             .insert(THEME_KEY.to_owned(), "<script>".to_owned());
         assert_eq!(load_theme(Some(&storage)), ThemePreference::Light);
+    }
+
+    #[test]
+    fn dashboard_layout_round_trips_through_storage() {
+        assert_eq!(load_layout(None), Layout::default());
+        let mut storage = MemoryStorage::default();
+        assert_eq!(load_layout(Some(&storage)), Layout::default());
+        let mut layout = Layout::default();
+        layout.set_visibility(WidgetId::Attention, Visibility::Shown);
+        layout.set_visibility(WidgetId::Quick, Visibility::Hidden);
+        save_layout(&mut storage, &layout);
+        assert_eq!(load_layout(Some(&storage)), layout);
+    }
+
+    /// Anything but a complete layout (every widget once, known keys) gives the default.
+    #[test]
+    fn unreadable_dashboard_layout_falls_back_to_default() {
+        let mut storage = MemoryStorage::default();
+        let shown = Layout::default().encode();
+        let duplicated = shown.replacen("devices:", "overview:", 1);
+        for value in ["<script>", "", duplicated.as_str()] {
+            storage.0.insert(DASHBOARD_KEY.to_owned(), value.to_owned());
+            assert_eq!(load_layout(Some(&storage)), Layout::default(), "{value}");
+        }
     }
 }

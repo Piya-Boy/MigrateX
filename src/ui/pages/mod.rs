@@ -19,6 +19,8 @@ pub enum Intent {
         job: String,
         paused: bool,
     },
+    /// A PLACEHOLDER control was used: say what is not built yet.
+    NotBuilt(&'static str),
 }
 
 /// The pages' view state, kept while the user moves between them.

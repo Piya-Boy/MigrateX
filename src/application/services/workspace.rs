@@ -211,6 +211,8 @@ pub struct WorkspaceState {
     pub unread_notifications: usize,
     pub metrics: Metrics,
     pub agent: AgentSummary,
+    /// What the agent is doing in the background, as it reports it.
+    pub background_tasks: Vec<String>,
     /// The device the migration goes to (the wizard's destination), by name.
     pub destination: String,
     /// Seconds since the data was loaded (`tick`).
@@ -229,16 +231,6 @@ impl WorkspaceState {
             failed: count(&|s| s == JobStatus::Failed),
             interrupted: count(&|s| s == JobStatus::Interrupted),
             queued: count(&|s| s == JobStatus::Queued),
-        }
-    }
-
-    /// The agent's background tasks: the checkpoint writer and the hash indexer work
-    /// only while a job runs.
-    pub fn background_tasks(&self) -> &'static [&'static str] {
-        if self.job_counts().running > 0 {
-            &["Checkpoint writer", "hash indexer", "snapshot cache"]
-        } else {
-            &["Snapshot cache (idle)"]
         }
     }
 
@@ -360,6 +352,7 @@ mod tests {
                 version: "0.9.2".to_owned(),
                 started: "on demand".to_owned(),
             },
+            background_tasks: vec![],
             destination: String::new(),
             tick: 0,
         };
@@ -380,12 +373,5 @@ mod tests {
             Some(JobStatus::Running)
         );
         assert_eq!(state.storage().free_mb, 3);
-        // The checkpoint writer and the hash indexer work only while a job runs.
-        assert_eq!(state.background_tasks().len(), 3);
-        let idle = WorkspaceState {
-            jobs: vec![job(JobStatus::Completed)],
-            ..state
-        };
-        assert_eq!(idle.background_tasks(), ["Snapshot cache (idle)"]);
     }
 }

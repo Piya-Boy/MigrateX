@@ -37,6 +37,7 @@ const WIDGET_ICON: f32 = 16.0;
 const WIDGET_HEADER_HEIGHT: f32 = 20.0;
 /// `section.card` border, inside its rect.
 const CARD_BORDER: f32 = 1.0;
+const CUSTOMIZE_NOT_BUILT: &str = "Customize mode is not built yet";
 const SUBTITLE: &str = "Overview of migrations, devices, packages and this PC. Data shown is simulated and refreshes every second.";
 
 /// The Dashboard's view state.
@@ -127,12 +128,10 @@ fn actions(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
     let customize = Button::new("Customize")
         .icon(Icon::Sliders, HEADER_ICON)
         .show(ui);
-    overlay::tip(
-        ui,
-        &customize,
-        "Customize mode is not built yet",
-        overlay::TipSide::Below,
-    );
+    overlay::tip(ui, &customize, CUSTOMIZE_NOT_BUILT, overlay::TipSide::Below);
+    if customize.clicked() {
+        *intent = Some(Intent::NotBuilt(CUSTOMIZE_NOT_BUILT));
+    }
     if Button::new("New Migration")
         .icon(Icon::Plus, HEADER_ICON)
         .primary()
@@ -292,7 +291,7 @@ mod tests {
         events: Vec<Event>,
     ) -> (Vec<Shape>, Option<Intent>) {
         let ws = SimulatedWorkspace::new(1);
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 1600.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 2400.0));
         let input = RawInput {
             screen_rect: Some(screen),
             events,
@@ -444,9 +443,17 @@ mod tests {
         // The agent and the GPU note come from the workspace; tick 0 is "just now".
         text(&shapes, "Running · v0.9.2 · started on demand");
         text(&shapes, "Background jobs: 3");
+        // `updated {{w.fresh}}.`: three flex items; Edge shrinks "just now" to 46.86 at
+        // 1078.67, and it wraps to two lines.
         text(
             &shapes,
-            "GPU temperature: Unavailable (sensor not exposed). Simulated metrics · updated just now.",
+            "GPU temperature: Unavailable (sensor not exposed). Simulated metrics · updated",
+        );
+        let fresh = text(&shapes, "just now");
+        assert_near(
+            &[fresh.left(), fresh.top(), fresh.height()],
+            &[1078.67, 1193.0, 32.0],
+            0.05,
         );
         // The timeline: the newest item first, 50 apart.
         assert_near(
@@ -607,6 +614,63 @@ mod tests {
         }
     }
 
+    /// The app's minimum window leaves a 672px page, inside the ≤980 container query:
+    /// Edge's board at that width (`board_probe.py … 696`).
+    #[test]
+    fn the_minimum_page_matches_the_probe() {
+        let ctx = ctx();
+        let shapes = settle(&ctx, &mut DashboardPage::default(), 672.0);
+        let expected = [
+            [0.0, 140.0, 328.0, 553.0],
+            [344.0, 140.0, 328.0, 553.0],
+            [0.0, 709.0, 672.0, 374.0],
+            [0.0, 1099.0, 328.0, 514.0],
+            [344.0, 1099.0, 328.0, 514.0],
+            [0.0, 1629.0, 328.0, 451.0],
+        ];
+        let got = cards(&shapes);
+        assert_eq!(got.len(), expected.len(), "{got:?}");
+        for (g, e) in got.iter().zip(expected) {
+            assert_near(g, &e, 0.01);
+        }
+        let top = |label: &str| text(&shapes, label).top();
+        // Device rows grow with their wrapped names and captions: 73, 89, 89, 69, 89.
+        let subs: Vec<f32> = [
+            "Source · 192.168.1.24",
+            "Source · 192.168.1.37",
+            "Destination · 192.168.1.41",
+            "Destination · 169.254.18.5",
+            "Storage · 192.168.1.5",
+        ]
+        .map(top)
+        .to_vec();
+        assert_near(&subs, &[239.0, 312.0, 401.0, 470.0, 559.0], 0.01);
+        // The count keeps its longest word's width and runs past the card, four lines.
+        let count = text(&shapes, "5 online · 1 offline");
+        assert_near(
+            &[count.left(), count.top(), count.height()],
+            &[656.36, 612.0, 64.0],
+            0.05,
+        );
+        // `.g2` rows 10 apart; the note's items shrink to 236.14, 24.39, and 3.47.
+        assert_near(&[top("Background jobs: 3")], &[1951.0], 0.01);
+        let fresh = text(&shapes, "just now");
+        assert_near(
+            &[fresh.left(), fresh.top(), fresh.height()],
+            &[277.14, 2023.0, 32.0],
+            0.05,
+        );
+        // The legend wraps 12 below its first line.
+        assert_near(
+            &[
+                text(&shapes, "Queued").left() - DOT - SPACE_1,
+                top("Queued"),
+            ],
+            &[159.72, 451.0],
+            0.05,
+        );
+    }
+
     /// When the title and the actions do not fit side by side, the actions wrap below.
     #[test]
     fn the_header_actions_wrap_on_a_narrow_page() {
@@ -625,6 +689,11 @@ mod tests {
         assert_eq!(
             click(&ctx, &mut page, pos2(1080.0, 16.0)),
             Some(Intent::NewMigration)
+        );
+        // Customize is a marked placeholder: it says so.
+        assert_eq!(
+            click(&ctx, &mut page, pos2(950.0, 16.0)),
+            Some(Intent::NotBuilt(CUSTOMIZE_NOT_BUILT))
         );
         // Quick Actions: Settings, the last button.
         assert_eq!(
@@ -646,6 +715,42 @@ mod tests {
                 paused: true
             })
         );
+    }
+
+    /// Custom click targets carry their `<button>` text as their name.
+    #[test]
+    fn click_targets_have_accessible_names() {
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        let mut page = DashboardPage::default();
+        frame(&ctx, &mut page, PAGE, vec![]);
+        let ws = SimulatedWorkspace::new(1);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 1600.0));
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                show(ui, &mut page, ws.state());
+            },
+        );
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect();
+        for name in [
+            "Total migrations: 9",
+            "Running: 1",
+            "WORKSTATION-OLD, Online",
+            "DEV-LAPTOP-2022, Offline",
+            "Settings",
+            "View Notifications, 4 unread",
+        ] {
+            assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
+        }
     }
 
     /// Add widget lists the removed widgets; choosing one shows it at its place.

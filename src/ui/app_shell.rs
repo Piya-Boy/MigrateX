@@ -3,9 +3,8 @@
 //! and the shell's dialogs.
 
 use eframe::egui::{
-    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, Role,
-    ScrollArea, Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2,
-    vec2,
+    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, ScrollArea,
+    Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 
 use crate::application::services::workspace::{
@@ -15,7 +14,7 @@ use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
 use crate::ui::components::form::Input;
 use crate::ui::components::overlay::{self, TipSide};
-use crate::ui::components::{Lead, text};
+use crate::ui::components::{Lead, button_name, text};
 use crate::ui::navigation::{self, NARROW_WIDTH, Page, Route};
 use crate::ui::pages::{self, Intent, Pages};
 use crate::ui::theme::icons::{self, Icon};
@@ -131,6 +130,13 @@ impl Shell {
             Intent::Go(route) => self.go(route),
             // The wizard starts over at its first step (`newMigration`).
             Intent::NewMigration => self.go(Route::new(Page::Migration, "start")),
+            Intent::NotBuilt(what) => self.toasts.push(Toast {
+                notice: Notice {
+                    text: format!("{what}."),
+                    kind: EventKind::Info,
+                },
+                ttl: ACTION_TOAST_TICKS,
+            }),
             Intent::SetPaused { job, paused } => {
                 if let Some(notice) = ws.set_paused(&job, paused) {
                     self.toasts.push(Toast {
@@ -215,7 +221,7 @@ impl Shell {
         );
         bar.spacing_mut().item_spacing = vec2(12.0, 0.0);
         let toggle = button::icon_button(&mut bar, Icon::Panel, 18.0);
-        name(&toggle, "Toggle sidebar");
+        button_name(&toggle, "Toggle sidebar");
         let tip = if expanded {
             "Collapse sidebar"
         } else {
@@ -397,7 +403,7 @@ impl Shell {
                 (colors::ERROR, format!("Offline · {}", device.name))
             };
             let pill = badge::pill(ui, &label, Some(Lead::Dot(dot)));
-            name(&pill, &format!("Connection status: {label}"));
+            button_name(&pill, &format!("Connection status: {label}"));
             if pill.clicked() {
                 go = Some(Route::new(Page::Devices, "manager"));
             }
@@ -412,7 +418,7 @@ impl Shell {
             );
             let icon = if paused { Icon::Pause } else { Icon::Loader };
             let pill = badge::pill(ui, &label, Some(Lead::Icon(icon, 13.0)));
-            name(&pill, &format!("Active job {label}"));
+            button_name(&pill, &format!("Active job {label}"));
             if pill.clicked() {
                 // PLACEHOLDER: the progress screen follows this job once it is built.
                 go = Some(Route::new(Page::Migration, "progress"));
@@ -421,7 +427,7 @@ impl Shell {
 
         let unread = state.unread_notifications;
         let bell = button::icon_button(ui, Icon::Bell, 18.0);
-        name(&bell, &format!("Notifications, {unread} unread"));
+        button_name(&bell, &format!("Notifications, {unread} unread"));
         if unread > 0 {
             badge::corner_count(ui, bell.rect, &unread.to_string());
         }
@@ -443,7 +449,7 @@ impl Shell {
             ThemePreference::System => Icon::Devices,
         };
         let theme_button = button::icon_button(ui, theme_icon, 18.0);
-        name(
+        button_name(
             &theme_button,
             &format!("Theme: {}", theme::preference_key(preference)),
         );
@@ -466,7 +472,7 @@ impl Shell {
         });
 
         let user = avatar_button(ui);
-        name(&user, "Application menu");
+        button_name(&user, "Application menu");
         let mut dialog = None;
         overlay::menu_gap(&user, 230.0, RectAlign::BOTTOM_END, MENU_GAP, |ui| {
             overlay::menu_heading(ui, "Local workspace");
@@ -635,11 +641,6 @@ fn nav_count(state: &WorkspaceState, page: Page) -> usize {
         Page::Notifications => state.unread_notifications,
         _ => 0,
     }
-}
-
-/// An icon-only control's `aria-label`.
-fn name(response: &Response, label: &str) {
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
 }
 
 /// A theme option's trailing 14px check in the item's `text` color.
@@ -1257,6 +1258,11 @@ mod tests {
         let job = ws.state().active_job().expect("job");
         assert_eq!(job.status, JobStatus::Paused);
         assert_eq!(shell.toasts.len(), 1);
+        shell.apply(Intent::NotBuilt("Customize mode is not built yet"), &mut ws);
+        assert_eq!(
+            shell.toasts[1].notice.text,
+            "Customize mode is not built yet."
+        );
     }
 
     /// The sidebar counts: running jobs on the Job Center, unread notifications.
