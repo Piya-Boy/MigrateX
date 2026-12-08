@@ -13,7 +13,7 @@ Compared: a probe page with the same markup on `shared.css` against the app, Lig
 | `.btn-s`, `.btn-i` | Match | Match | | Match |
 | `.icon-btn` | Match | Match | hover, focus | Match |
 | `.lnk` | Match (156.59×16 in Edge, 156.56×16 in the app) | Match | hover | Match |
-| `.badge` and `b-ok`, `b-warn`, `b-err`, `b-info` | Match | Match | | Match |
+| `.badge` and `b-ok`, `b-warn`, `b-err`, `b-info` | Box: Match. Text: 12px glyphs 1px lower than Edge's (found in `transfer.md`; ROADMAP: Badge text vertical position) | Match | | Match |
 | `.badge.b-sim` | Match | Match | | Match |
 | `.dot`, `.count` | Match | Match | | Match |
 | `.chip`, `.chip.on` | Match | Match | | Match |

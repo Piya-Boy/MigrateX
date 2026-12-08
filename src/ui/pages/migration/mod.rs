@@ -11,13 +11,15 @@ mod methods;
 mod package;
 mod scanner;
 mod start;
+mod transfer;
 
 use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use std::borrow::Cow;
 
 use crate::application::services::workspace::{
-    DeviceRole, RunStatus, WorkspaceState, pending_dependencies, unset_methods,
+    DeviceKind, DeviceRole, DeviceSummary, RunStatus, WorkspaceState, pending_dependencies,
+    unset_methods,
 };
 use crate::application::use_cases::choose_devices::{DeviceChoice, SetupBlocker};
 use crate::ui::components::badge::Tone;
@@ -57,6 +59,7 @@ pub struct MigrationPage {
     /// Package Configuration's settings (`w.pkg`), passphrase included.
     pub package: package::PackageForm,
     pub backup: backup::BackupForm,
+    pub transfer: transfer::TransferForm,
     /// Whether `choice` has its first picks (`freshW`): the first source and the first
     /// destination in the workspace.
     seeded: bool,
@@ -269,6 +272,10 @@ pub fn show(
         "deps" => deps::show(ui, page, ws),
         "package" => package::show(ui, page, ws),
         "backup" => backup::show(ui, page, ws),
+        "transfer" => {
+            transfer::show(ui, page, ws);
+            None
+        }
         _ => {
             placeholder(ui, route);
             None
@@ -408,8 +415,26 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         "package" => page.package.blocker(),
         // `stepGate` has no Backup case: its settings all have defaults.
         "backup" => None,
+        "transfer" => page.transfer.blocker(),
         _ => Some(NOT_BUILT),
     }
+}
+
+/// The wizard's destination device (`s.dstDev`).
+fn destination_device<'a>(
+    page: &MigrationPage,
+    ws: &'a WorkspaceState,
+) -> Option<&'a DeviceSummary> {
+    let id = page.choice.destination.as_deref()?;
+    ws.devices.iter().find(|d| d.id == id)
+}
+
+/// The first storage device of `kind`: the external drive or the network share the
+/// mockups look up as `d6` and `d5`.
+fn storage_device(ws: &WorkspaceState, kind: DeviceKind) -> Option<&DeviceSummary> {
+    ws.devices
+        .iter()
+        .find(|d| d.role == DeviceRole::Storage && d.kind == kind)
 }
 
 /// `footer.foot` along the bottom of `area`: Back, the reason Continue is disabled (or
@@ -546,6 +571,7 @@ mod tests {
     use super::items::{CLEAR, ItemsView, NO_MATCH, RECOMMENDED, Sort, SortKey, visible};
     use super::methods::{self, method_note};
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
+    use super::transfer;
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::{Decision, Method, Workspace};
@@ -921,22 +947,47 @@ mod tests {
     }
 
     #[test]
-    fn steps_not_built_cannot_be_continued() {
+    fn transfer_can_be_continued() {
         let ctx = ctx();
         let mut page = approved();
         page.max_step = 8;
         let (s, _, _) = foot(&ctx, route("transfer"), &mut page, vec![]);
-        text(&s, NOT_BUILT);
-        text(&s, "Continue to Validate");
+        text(&s, transfer::GATE);
         assert_eq!(
             click_foot(&ctx, route("transfer"), &mut page, pos2(1070.0, 872.0)),
             None
         );
-        assert_eq!(
-            click_foot(&ctx, route("transfer"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("backup")))
+        page.transfer.method = Some(transfer::Method::Lan);
+        let (s, _, _) = foot(&ctx, route("transfer"), &mut page, vec![]);
+        assert!(
+            texts(&s)
+                .iter()
+                .all(|t| t.0 != transfer::GATE && t.0 != NOT_BUILT)
         );
-        assert_eq!(page.max_step, 8);
+        text(&s, "Continue to Validate");
+        assert_eq!(
+            click_foot(&ctx, route("transfer"), &mut page, pos2(1070.0, 872.0)),
+            Some(Intent::Go(route("validate")))
+        );
+    }
+
+    #[test]
+    fn steps_not_built_cannot_be_continued() {
+        let ctx = ctx();
+        let mut page = approved();
+        page.max_step = 9;
+        let (s, _, _) = foot(&ctx, route("validate"), &mut page, vec![]);
+        text(&s, NOT_BUILT);
+        text(&s, "Continue to Preview");
+        assert_eq!(
+            click_foot(&ctx, route("validate"), &mut page, pos2(1070.0, 872.0)),
+            None
+        );
+        assert_eq!(
+            click_foot(&ctx, route("validate"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("transfer")))
+        );
+        assert_eq!(page.max_step, 9);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1623,6 +1674,219 @@ mod tests {
         run_on(&ctx, route("backup"), page, width, vec![], ws.state());
         let (out, _) = run_on(&ctx, route("backup"), page, width, vec![], ws.state());
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn transfer_shapes(page: &mut MigrationPage, width: f32) -> Vec<Shape> {
+        let ws = SimulatedWorkspace::new(1);
+        let ctx = ctx();
+        run_on(&ctx, route("transfer"), page, width, vec![], ws.state());
+        let (out, _) = run_on(&ctx, route("transfer"), page, width, vec![], ws.state());
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Transfer Configuration: six methods
+    /// in three 373.33 columns, rows as tall as their tallest; with LAN chosen, its options.
+    #[test]
+    fn transfer_matches_edge_at_1152() {
+        let mut page = approved();
+        let s = transfer_shapes(&mut page, PAGE);
+        for (x, w) in [(0.0, 373.33), (389.33, 373.33), (778.66, 373.34)] {
+            for y in [160.0, 296.0] {
+                assert_rect_within(&s, [x, y, w, 120.0], 0.02);
+                assert_rect_within(&s, [x + 15.0, y + 13.0, 32.0, 32.0], 0.02);
+            }
+        }
+        for (label, x, y) in [
+            ("External SSD / USB", 59.0, 173.0),
+            ("LAN", 448.33, 173.0),
+            ("Wi-Fi", 837.66, 173.0),
+            ("Direct PC-to-PC", 59.0, 309.0),
+            ("Network Drive / NAS", 448.33, 309.0),
+            ("Cloud (optional)", 837.66, 309.0),
+        ] {
+            let t = text(&s, label);
+            assert_near(&[t.min.x, t.min.y], &[x, y], 0.02);
+        }
+        let light = crate::ui::theme::colors::LIGHT;
+        let detected = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.top() == 173.0 && (r.rect.right() - 358.33).abs() < 0.05)
+            .expect("Detected");
+        assert_eq!(detected.fill, Tone::Ok.colors(&light).1, "b-ok");
+        // Badges end 15 in from each option's right edge (`.sp`), 20 high at the top.
+        for (status, right, y) in [("Unavailable", 358.33, 309.0), ("Off", 1137.0, 309.0)] {
+            let badge = rects(&s)
+                .into_iter()
+                .find(|r| r.rect.top() == y && (r.rect.right() - right).abs() < 0.05)
+                .unwrap_or_else(|| panic!("{status}"));
+            assert_eq!(badge.rect.height(), 20.0);
+            // Faded with its option; neutral grey, not `b-ok` green.
+            let [r, g, b, _] = badge.fill.to_array();
+            assert!(
+                r.abs_diff(g) < 8 && g.abs_diff(b) < 8,
+                "{status} {:?}",
+                badge.fill
+            );
+            text(&s, status);
+        }
+        let sub = text(
+            &s,
+            "Copy the package to a drive, then plug it into the destination.",
+        );
+        assert_near(
+            &[sub.min.x, sub.min.y, sub.height()],
+            &[59.0, 196.0, 36.0],
+            0.01,
+        );
+        let cap = text(&s, "SAMSUNG-T7 (E:) detected · typically 300 to 900 MB/s");
+        assert_near(&[cap.min.y, cap.height()], &[235.0, 32.0], 0.01);
+        text(
+            &s,
+            "No direct link detected on WORKSTATION-NEW. Connect a cable to use this.",
+        );
+        text(&s, "Off. Enable it in Settings → Connections to use it.");
+        assert!(texts(&s).iter().all(|t| !t.0.starts_with("Options for")));
+        page.transfer.method = Some(transfer::Method::Lan);
+        let s = transfer_shapes(&mut page, PAGE);
+        for r in [
+            [0.0, 436.0, 1152.0, 294.0],
+            [17.0, 488.0, 16.0, 16.0],
+            [17.0, 538.0, 16.0, 16.0],
+            [17.0, 669.0, 1118.0, 44.0],
+        ] {
+            assert_rect(&s, r);
+        }
+        // The chosen method's tile turns `ok`.
+        let tile = rects(&s)
+            .into_iter()
+            .find(|r| (r.rect.min.x - 404.33).abs() < 0.02 && r.rect.min.y == 173.0)
+            .expect("tile");
+        assert_eq!(tile.fill, Tone::Ok.colors(&light).1);
+        text(&s, "Options for LAN");
+        // The `.chk` lines start at 487 (Edge's `<b>` box is its 16px content, 1 lower).
+        assert_eq!(text(&s, transfer::VERIFY_TITLE).min, pos2(41.0, 487.0));
+        assert_eq!(text(&s, transfer::RESUME_TITLE).min, pos2(41.0, 537.0));
+        assert_eq!(
+            text(&s, "Bandwidth limit: Unlimited").min,
+            pos2(17.0, 587.0)
+        );
+        assert_eq!(
+            text(&s, "0 means unlimited. Useful on shared or Wi-Fi networks.").min,
+            pos2(17.0, 639.0)
+        );
+        // The range: 416 wide inside its 2px margin, the track centered on 623.
+        let track = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.min == pos2(20.0, 619.0) && r.rect.height() == 8.0)
+            .expect("track");
+        assert_eq!(track.rect.width(), 414.0);
+    }
+
+    /// Edge at 984: one column of 86px options, then the options card.
+    #[test]
+    fn transfer_matches_edge_at_672() {
+        let mut page = approved();
+        page.transfer.method = Some(transfer::Method::Lan);
+        let s = transfer_shapes(&mut page, NARROW);
+        for y in [178.0, 280.0, 382.0, 484.0, 586.0, 688.0] {
+            assert_rect(&s, [0.0, y, 672.0, 86.0]);
+        }
+        assert_rect(&s, [0.0, 794.0, 672.0, 312.0]);
+        let found = texts(&s)
+            .into_iter()
+            .any(|t| t.0 == "Detected" && t.1.min.y == 193.5 && (t.1.min.x - 596.91).abs() < 0.05);
+        assert!(found);
+        let note = starting(&s, "The package is already encrypted.");
+        assert_near(&[note.min.y, note.height()], &[1040.0, 36.0], 0.01);
+    }
+
+    /// Only an available method can be chosen; the gate holds until one is; the options
+    /// follow the choice.
+    #[test]
+    fn transfer_controls() {
+        let ws = SimulatedWorkspace::new(1);
+        let ctx = ctx();
+        let mut page = approved();
+        assert_eq!(
+            blocked("transfer", &page, ws.state()).as_deref(),
+            Some(transfer::GATE)
+        );
+        let click = |page: &mut MigrationPage, at: Pos2| {
+            for events in press(at) {
+                run_on(&ctx, route("transfer"), page, PAGE, events, ws.state());
+            }
+        };
+        click(&mut page, pos2(200.0, 350.0));
+        assert_eq!(page.transfer.method, None, "Direct needs a cable");
+        click(&mut page, pos2(1000.0, 350.0));
+        assert_eq!(page.transfer.method, None, "cloud is off");
+        click(&mut page, pos2(600.0, 220.0));
+        assert_eq!(page.transfer.method, Some(transfer::Method::Lan));
+        assert_eq!(blocked("transfer", &page, ws.state()), None);
+        click(&mut page, pos2(25.0, 496.0));
+        assert!(!page.transfer.verify);
+        click(&mut page, pos2(25.0, 546.0));
+        assert!(!page.transfer.resume);
+        click(&mut page, pos2(600.0, 360.0));
+        assert_eq!(page.transfer.method, Some(transfer::Method::Nas));
+        let s = transfer_shapes(&mut page, PAGE);
+        text(&s, "Options for Network Drive / NAS");
+        // Dragging the range to its end: 500 MB/s.
+        click(&mut page, pos2(426.0, 623.0));
+        assert_eq!(page.transfer.bandwidth, 500.0);
+        let s = transfer_shapes(&mut page, PAGE);
+        text(&s, "Bandwidth limit: 500 MB/s");
+        let status = |state: &WorkspaceState| -> Vec<&'static str> {
+            transfer::choices(&page, state)
+                .iter()
+                .map(|c| c.status())
+                .collect()
+        };
+        assert_eq!(
+            status(ws.state()),
+            [
+                "Detected",
+                "Available",
+                "Available",
+                "Unavailable",
+                "Detected",
+                "Off"
+            ]
+        );
+        // The NAS offline, and a destination on a direct cable.
+        let mut state = ws.state().clone();
+        for d in state.devices.iter_mut() {
+            match d.id.as_str() {
+                "d5" => d.online = false,
+                "d3" => d.connection = "Direct".to_owned(),
+                _ => {}
+            }
+        }
+        // An offline drive that is not storage comes first: the lookup skips it.
+        let mut drive = state.devices[0].clone();
+        drive.id = "dx".to_owned();
+        drive.kind = crate::application::services::workspace::DeviceKind::Drive;
+        drive.online = false;
+        state.devices.insert(0, drive);
+        assert_eq!(
+            status(&state),
+            [
+                "Detected",
+                "Unavailable",
+                "Available",
+                "Needs cable",
+                "Unavailable",
+                "Off"
+            ]
+        );
+        // The external drive unplugged.
+        let mut state = ws.state().clone();
+        for d in state.devices.iter_mut().filter(|d| d.id == "d6") {
+            d.online = false;
+        }
+        assert_eq!(status(&state)[0], "Unavailable");
+        assert_eq!(transfer::bandwidth_label(50.0), "50 MB/s");
+        assert_eq!(transfer::bandwidth_label(0.0), "Unlimited");
     }
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Backup Configuration with the

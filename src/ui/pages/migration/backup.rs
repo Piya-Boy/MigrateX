@@ -6,10 +6,10 @@
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use super::MigrationPage;
 use super::package::{KV_LABEL, estimate, help, titled};
+use super::{MigrationPage, destination_device, storage_device};
 use crate::application::services::workspace::{
-    DeviceKind, DeviceRole, DeviceSummary, WorkspaceState, active_conflicts, format_size,
+    DeviceKind, DeviceSummary, WorkspaceState, active_conflicts, format_size,
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{form, surface};
@@ -110,17 +110,9 @@ struct Place {
 /// The three places, from the devices: the destination, the first external drive, and
 /// the first network share (the mockup's `d6` and `d5`).
 fn places(page: &MigrationPage, ws: &WorkspaceState) -> [Place; 3] {
-    let destination = page
-        .choice
-        .destination
-        .as_deref()
-        .and_then(|id| ws.devices.iter().find(|d| d.id == id));
-    let storage = |kind: DeviceKind| {
-        ws.devices
-            .iter()
-            .find(|d| d.role == DeviceRole::Storage && d.kind == kind)
-    };
-    let (ssd, nas) = (storage(DeviceKind::Drive), storage(DeviceKind::Server));
+    let destination = destination_device(page, ws);
+    let ssd = storage_device(ws, DeviceKind::Drive);
+    let nas = storage_device(ws, DeviceKind::Server);
     let free = |d: Option<&DeviceSummary>| {
         d.map_or_else(|| "—".to_owned(), |d| format!("{} GB free", d.free_gb))
     };
