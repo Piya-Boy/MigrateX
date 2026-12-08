@@ -1,4 +1,4 @@
-//! Color tokens and Light/Dark theme mapping (`DESIGN.md` §4.1).
+//! Color tokens and Light/Dark theme mapping (`DESIGN.md` §4.1, §4.5).
 
 use eframe::egui::{Color32, Theme};
 
@@ -51,7 +51,7 @@ pub const DARK: Palette = Palette {
     surface: slate::S900,
     elevated_surface: slate::S800,
     text_primary: slate::S100,
-    text_secondary: slate::S400,
+    text_secondary: slate::S300,
     border: slate::S800,
 };
 
@@ -82,5 +82,6 @@ mod tests {
         assert_eq!(palette(Theme::Light).app_background, slate::S50);
         assert_eq!(palette(Theme::Dark).app_background, slate::S950);
         assert_eq!(palette(Theme::Dark).elevated_surface, slate::S800);
+        assert_eq!(palette(Theme::Dark).text_secondary, slate::S300);
     }
 }

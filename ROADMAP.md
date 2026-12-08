@@ -25,7 +25,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Blocked |
+| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | In Progress |
 | 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | Blocked |
@@ -52,10 +52,10 @@ Slices follow the order in `design/UI_PORT_PROMPT.md`.
 | Fonts (Inter, Noto Sans Thai, JetBrains Mono) and Thai shaping check | Completed | 2026-12-08. Variable fonts vendored in `assets/fonts/` with OFL licenses and SHA-256. egui 0.38 shapes text with harfrust: Thai marks position and stack correctly (unit test plus app screenshot). Weight via `RichText::variation("wght", …)`. |
 | Lucide icons | Completed | 2026-12-08. All 89 icons from `Icon.dc.html` in `src/ui/theme/icons/`: a small SVG path parser flattens the paths and egui strokes them; no new crate. A test keeps the data in sync with the mockup. Approximation: round caps drawn as dots, joins use egui defaults. Checked in the app at 18 and 48 px. |
 | License notices in the shipped app | Blocked | Q-006: where to show them. Fonts (OFL 1.1), icon paths (Lucide ISC, Feather MIT) and the compiled Rust crates (MIT or Apache-2.0) are in the exe; no approved screen shows licenses, and no installer exists yet. |
-| Shared components | Blocked | Q-002: style values. |
-| `Main.dc.html` shell | Blocked | Q-002: style values. |
-| `Dashboard.dc.html` | Blocked | Q-002: style values. |
-| Remaining pages as placeholders | Blocked | Q-002: style values. |
+| Shared components | Pending | Values from `DESIGN.md` §4.5 (Q-002 answered 2026-12-08). |
+| `Main.dc.html` shell | Pending | |
+| `Dashboard.dc.html` | Pending | |
+| Remaining pages, one slice per mockup, with fixture data | Pending | Owner asked for every page, matching the mockups (Q-002 answer). |
 
 ### Item 2 progress
 
@@ -237,7 +237,6 @@ From `PRD.md` §12. Not scheduled.
 
 ## Blockers
 
-- Q-002 (`QUESTIONS.md`): style values for components, shell, and pages. Blocks the remaining item 1 slices. The stylesheet is recovered as `design/mockups/shared.css`; the owner decides whether its values apply and how to resolve the dark secondary-text conflict with `DESIGN.md` §4.1. Item 2 onward does not depend on it.
 - Q-003 (`QUESTIONS.md`): pairing and certificate authentication, automatic discovery, and device persistence technology. Blocks those item 4 slices; the in-memory device registry continues. Item 6 plans cannot be ready on real devices until pairing exists: manual devices start Untrusted and plan validation blocks an untrusted destination. Planning logic continues with fixture devices; trust is never stubbed. Item 7 does not check compatibility with a destination yet: that needs the destination's capabilities, which come with pairing. Until then the wizard (item 16) must label compatibility as not checked (mockup: 'Not checked for current destinations'). Item 8's destination dependency status is Blocked for the same reason. Item 11's network transfer (LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit) is Blocked: the approved Transfer step secures it with pairing; transfer to a storage folder continues. Item 12's persistent queue state, checkpoint storage and crash recovery wait for Q-003 (c), the storage technology; the in-memory queue continues. Item 13 recovery events and resume need stored checkpoints, so they wait for the persistence answer (c). Item 9 backups need stored backup metadata and retention, so they wait for (c) too.
 - Q-005 (`QUESTIONS.md`): PDF report export needs a crate not in `AUTONOMOUS_MODE.md` §2. Blocks only the PDF format; CSV and HTML are done, JSON waits for `serde_json`.
 - Q-004 (`QUESTIONS.md`): plugin runtime and protocol. Blocks item 15's runtime host: the WebAssembly runtime needs a crate not on the allowlist, and the external-process JSON-RPC protocol needs `serde_json`. The permission model continues.
