@@ -440,8 +440,10 @@ impl WriteKey {
             return Err(RegistryError::InvalidName);
         }
         let name = wide(name)?;
-        // SAFETY: the handle is open with KEY_SET_VALUE (type invariant), the right the
-        // API requires. `name` is NUL-terminated, not empty, and outlives the call.
+        // SAFETY: the handle is live: the inner `Key` owns it, closes it only on drop, and
+        // `&self` borrows it for the call. `name` is NUL-terminated, not empty, and
+        // outlives the call. (Correctness, not safety: the API needs KEY_SET_VALUE, which
+        // the type invariant gives; without it Windows returns an error.)
         let status = unsafe { RegDeleteValueW(self.0.handle, name.as_ptr()) };
         match status {
             ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
