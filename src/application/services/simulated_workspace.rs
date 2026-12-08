@@ -4,10 +4,10 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, DeviceKind, DeviceRole,
-    DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Method, Metric,
-    Metrics, Notice, PackageSummary, PluginUpdate, RunStatus, Scan, ScanCategory, Support,
-    Validation, Workspace, WorkspaceState,
+    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Decision, DepState,
+    Dependency, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind,
+    JobStatus, JobSummary, Method, Metric, Metrics, Notice, PackageSummary, PluginUpdate,
+    RunStatus, Scan, ScanCategory, Support, Validation, Workspace, WorkspaceState,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -598,6 +598,59 @@ const CATALOG: [CatalogRow; 17] = {
 };
 
 /// Categories Select recommended leaves alone (`selRec`).
+/// The mockup's `D.deps`: id, name, the items that need it, on the destination, info.
+const DEPENDENCIES: [(&str, &str, &[&str], DepState, &str); 7] = [
+    (
+        "wsl2",
+        "Windows Subsystem for Linux 2",
+        &["docker"],
+        DepState::Missing,
+        "Windows feature plus 240 MB kernel. Restart required.",
+    ),
+    (
+        "virt",
+        "Virtualization platform (Hyper-V)",
+        &["docker"],
+        DepState::Present,
+        "Enabled in firmware and Windows.",
+    ),
+    (
+        "vsbuild",
+        "Visual Studio Build Tools 2022 (MSVC)",
+        &["rust"],
+        DepState::Missing,
+        "About 3.2 GB download. Needed to link Rust binaries.",
+    ),
+    (
+        "vcredist",
+        "Visual C++ Redistributable 2015–2022",
+        &["rust", "python"],
+        DepState::Outdated,
+        "Destination has 14.38, source uses 14.40.",
+    ),
+    (
+        "winget",
+        "Windows Package Manager (winget)",
+        &["vscode", "git", "node", "rust", "docker", "python"],
+        DepState::Present,
+        "Version 1.8.1911 found on destination.",
+    ),
+    (
+        "pgext",
+        "PostGIS extension 3.4",
+        &["pg"],
+        DepState::Missing,
+        "Used by 1 database. Install before restoring spatial indexes.",
+    ),
+    (
+        "openssh",
+        "OpenSSH Client",
+        &["ssh"],
+        DepState::Present,
+        "Optional Windows feature already enabled.",
+    ),
+];
+
 const NOT_RECOMMENDED: [&str; 2] = ["Secrets", "Drivers"];
 const RECOMMENDED_METHODS: &str =
     "Recommended methods applied to unset items. Review each row before continuing.";
@@ -700,6 +753,14 @@ pub struct SimulatedWorkspace {
 }
 
 impl SimulatedWorkspace {
+    /// The dependencies that take a decision: missing or outdated on the destination.
+    fn dependencies_mut(&mut self) -> impl Iterator<Item = &mut Dependency> {
+        self.state
+            .dependencies
+            .iter_mut()
+            .filter(|d| d.needs_decision())
+    }
+
     /// The fixture as the Dashboard mockup shows it; `seed` drives the metric jitter.
     pub fn new(seed: u64) -> Self {
         let metric = |samples: &[f32], max: f32| Metric {
@@ -832,6 +893,17 @@ impl SimulatedWorkspace {
                         }
                     },
                 )
+                .collect(),
+            dependencies: DEPENDENCIES
+                .iter()
+                .map(|&(id, name, needs, dest, info)| Dependency {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    needs: needs.iter().map(|&n| n.to_owned()).collect(),
+                    dest,
+                    info: info.to_owned(),
+                    decision: None,
+                })
                 .collect(),
             tick: 0,
         };
@@ -1135,6 +1207,24 @@ impl Workspace for SimulatedWorkspace {
         for item in &mut self.state.items {
             item.selected = false;
             item.method = None;
+        }
+    }
+
+    fn set_dependency(&mut self, id: &str, decision: Decision) {
+        if let Some(dep) = self.dependencies_mut().find(|d| d.id == id) {
+            dep.decision = Some(decision);
+        }
+    }
+
+    fn approve_dependencies(&mut self, ids: &[String]) {
+        for dep in self.dependencies_mut().filter(|d| ids.contains(&d.id)) {
+            dep.decision = Some(Decision::Install);
+        }
+    }
+
+    fn reset_dependencies(&mut self) {
+        for dep in &mut self.state.dependencies {
+            dep.decision = None;
         }
     }
 
@@ -1442,6 +1532,74 @@ mod tests {
         ws.set_method("ssh", Some(Method::Export));
         ws.clear_selection();
         assert_eq!(method(&ws, "ssh"), None);
+    }
+
+    #[test]
+    fn dependencies_follow_the_items() {
+        use crate::application::services::workspace::{needed_dependencies, pending_dependencies};
+        let mut ws = SimulatedWorkspace::new(1);
+        let needed = |ws: &SimulatedWorkspace| -> Vec<(String, Vec<String>)> {
+            needed_dependencies(ws.state())
+                .into_iter()
+                .map(|(d, names)| {
+                    let names = names.into_iter().map(String::from).collect();
+                    (d.id.clone(), names)
+                })
+                .collect()
+        };
+        assert!(needed(&ws).is_empty(), "nothing selected");
+        let ids = ["python", "rust", "ssh", "pg", "docker"].map(String::from);
+        ws.set_selected(&ids, true);
+        ws.set_method("ssh", Some(Method::Skip));
+        // In order, each naming its items in its own order (Docker before Python, unlike
+        // the catalog); OpenSSH only for a skipped item.
+        assert_eq!(
+            needed(&ws),
+            [
+                ("wsl2".into(), vec!["Docker Desktop".into()]),
+                ("virt".into(), vec!["Docker Desktop".into()]),
+                ("vsbuild".into(), vec!["Rust toolchain (rustup)".into()]),
+                (
+                    "vcredist".into(),
+                    vec![
+                        "Rust toolchain (rustup)".into(),
+                        "Python 3.12 + virtualenvs".into()
+                    ]
+                ),
+                (
+                    "winget".into(),
+                    vec![
+                        "Rust toolchain (rustup)".into(),
+                        "Docker Desktop".into(),
+                        "Python 3.12 + virtualenvs".into()
+                    ]
+                ),
+                ("pgext".into(), vec!["PostgreSQL 16".into()]),
+            ]
+        );
+        assert_eq!(
+            pending_dependencies(ws.state()),
+            4,
+            "virt and winget are present"
+        );
+        let decision = |ws: &SimulatedWorkspace, id: &str| {
+            ws.state()
+                .dependencies
+                .iter()
+                .find(|d| d.id == id)
+                .and_then(|d| d.decision)
+        };
+        ws.set_dependency("winget", Decision::Install);
+        assert_eq!(decision(&ws, "winget"), None, "present takes none");
+        ws.set_dependency("vsbuild", Decision::Skip);
+        assert_eq!(decision(&ws, "vsbuild"), Some(Decision::Skip));
+        ws.approve_dependencies(&["vcredist".into(), "winget".into(), "nope".into()]);
+        assert_eq!(decision(&ws, "vcredist"), Some(Decision::Install));
+        assert_eq!(decision(&ws, "winget"), None);
+        assert_eq!(decision(&ws, "pgext"), None, "not asked");
+        assert_eq!(pending_dependencies(ws.state()), 2, "WSL 2 and PostGIS");
+        ws.reset_dependencies();
+        assert!(ws.state().dependencies.iter().all(|d| d.decision.is_none()));
     }
 
     #[test]

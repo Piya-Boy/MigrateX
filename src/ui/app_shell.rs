@@ -140,6 +140,7 @@ impl Shell {
                 ws.reset_diagnostics();
                 ws.reset_scan();
                 ws.clear_selection();
+                ws.reset_dependencies();
                 self.go(Route::new(Page::Migration, "start"));
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
@@ -168,6 +169,8 @@ impl Shell {
             }
             Intent::ClearSelection => ws.clear_selection(),
             Intent::SetMethod(id, method) => ws.set_method(&id, method),
+            Intent::SetDependency(id, decision) => ws.set_dependency(&id, decision),
+            Intent::ApproveDependencies(ids) => ws.approve_dependencies(&ids),
             Intent::ApplyRecommendedMethods => {
                 let notice = ws.apply_recommended_methods();
                 self.toasts.push(Toast {
@@ -1446,6 +1449,34 @@ mod tests {
 
     /// The selection lives in the workspace: a new source keeps it (`setSrc`), a new
     /// migration clears it (`freshW`).
+    #[test]
+    fn dependency_decisions_run_on_the_workspace() {
+        use crate::application::services::workspace::Decision;
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let decision = |ws: &SimulatedWorkspace, id: &str| {
+            ws.state()
+                .dependencies
+                .iter()
+                .find(|d| d.id == id)
+                .and_then(|d| d.decision)
+        };
+        shell.apply(
+            Intent::SetDependency("wsl2".into(), Decision::Skip),
+            &mut ws,
+        );
+        shell.apply(
+            Intent::ApproveDependencies(vec!["vsbuild".into(), "pgext".into()]),
+            &mut ws,
+        );
+        assert_eq!(decision(&ws, "wsl2"), Some(Decision::Skip));
+        assert_eq!(decision(&ws, "vsbuild"), Some(Decision::Install));
+        assert_eq!(decision(&ws, "pgext"), Some(Decision::Install));
+        assert_eq!(decision(&ws, "vcredist"), None);
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert!(ws.state().dependencies.iter().all(|d| d.decision.is_none()));
+    }
+
     #[test]
     fn item_selection_runs_on_the_workspace() {
         let mut shell = Shell::default();

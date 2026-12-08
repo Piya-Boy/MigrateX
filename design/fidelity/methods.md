@@ -32,7 +32,7 @@ Compared 2026-12-09.
 
 ### Deviations
 
-- PLACEHOLDER: steps 6 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 7 to 16 (6 since `deps.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - The select's menu is the app's own menu (as on every select), not the operating system's list.
 
 ### Approximations
