@@ -11,9 +11,9 @@ use eframe::egui::{
     UiBuilder, Vec2, pos2, vec2,
 };
 
-use super::{BORDER, focus_ring};
+use super::{BORDER, focus_ring, overlay};
 use crate::ui::theme;
-use crate::ui::theme::colors::{self, Palette};
+use crate::ui::theme::colors;
 use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::typography::{self, Face, Run, TextSpec};
 
@@ -233,12 +233,12 @@ pub fn select(
             .width(rect.width())
             .gap(4.0)
             .close_behavior(PopupCloseBehavior::CloseOnClick)
-            .frame(menu_frame(p))
+            .frame(overlay::menu_frame(p))
             .show(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let mut picked = None;
                 for (i, option) in options.iter().enumerate() {
-                    if menu_item(ui, option, i == *selected).clicked() {
+                    if overlay::menu_item(ui, None, option, i == *selected).clicked() {
                         picked = Some(i);
                     }
                 }
@@ -259,41 +259,6 @@ fn select_arrow(painter: &eframe::egui::Painter, rect: Rect, color: Color32) {
     let tip = pos2(rect.right() - 9.0, rect.center().y + 2.0);
     let points = vec![tip + vec2(-3.5, -3.5), tip, tip + vec2(3.5, -3.5)];
     painter.add(Shape::line(points, Stroke::new(2.0, color)));
-}
-
-/// `.menu`: `elev`, a `border2` border, radius 10, the `pop` shadow, 4px padding.
-fn menu_frame(p: &Palette) -> Frame {
-    Frame::new()
-        .fill(p.elev)
-        .stroke(Stroke::new(BORDER, p.border2))
-        .corner_radius(CornerRadius::same(10))
-        .shadow(p.pop)
-        .inner_margin(Margin::same(4))
-}
-
-/// `.menu button`: 32px high, 10px padding, radius 6, 13px `text`, `surface2` on hover.
-/// The current option is marked with a check, as a native list marks it.
-fn menu_item(ui: &mut Ui, label: &str, current: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    let p = theme::palette(ui);
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), p.surface2);
-    }
-    let g = CONTROL_TEXT.galley(ui, label, p.text, None);
-    let pos = pos2(
-        rect.left() + CONTROL_PAD,
-        rect.center().y - g.size().y / 2.0,
-    );
-    ui.painter().galley(pos, g, p.text);
-    if current {
-        let icon = Rect::from_center_size(
-            pos2(rect.right() - CONTROL_PAD - 7.0, rect.center().y),
-            Vec2::splat(14.0),
-        );
-        icons::paint(ui.painter(), icon, Icon::Check, p.text2);
-    }
-    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// `.field`: a 12px 500 `text2` label on a 20px line, 6px above the control `add` draws.
@@ -764,6 +729,142 @@ pub fn opt(ui: &mut Ui, on: bool, enabled: bool, add: impl FnOnce(&mut Ui)) -> R
     })
 }
 
+/// Where a wizard step stands: `.st`, `.st.done`, `.st.cur`, `.st[disabled]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Todo,
+    Done,
+    Current,
+    Locked,
+}
+
+/// One `.st` button: its number, label, and state.
+#[derive(Clone, Copy, Debug)]
+pub struct Step<'a> {
+    pub n: &'a str,
+    pub label: &'a str,
+    pub state: StepState,
+}
+
+/// One `.sg` group: an uppercase label over its steps.
+#[derive(Clone, Copy, Debug)]
+pub struct StepGroup<'a> {
+    pub label: &'a str,
+    pub steps: &'a [Step<'a>],
+}
+
+/// `.sg-l`: 11px 500 uppercase, `letter-spacing:.05em`, `text3`, on the 20px line.
+const STEP_GROUP_TEXT: TextSpec = TextSpec {
+    letter_spacing: 0.55,
+    ..TextSpec::new(11.0, 20.0, 500.0)
+};
+/// `.st`: 13px 500 (the button rule outranks `.st{font-size:12px}`).
+const STEP_TEXT: TextSpec = typography::control(13.0, 500.0);
+/// `.st .n`: 10px 600.
+const STEP_NUMBER_TEXT: TextSpec = typography::control(10.0, 600.0);
+
+/// `.stepper`: groups 6px apart in a row that scrolls sideways, 2px of bottom padding.
+/// Each `.sg` is a `surface` box (a `border` border, radius 8, padding 6px 8px) holding
+/// its label and, 4px under it, its steps 2px apart. Returns the `(group, step)` clicked.
+pub fn stepper(ui: &mut Ui, groups: &[StepGroup<'_>]) -> Option<(usize, usize)> {
+    let p = theme::palette(ui);
+    let mut clicked = None;
+    eframe::egui::ScrollArea::horizontal()
+        .id_salt("stepper")
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                for (g, group) in groups.iter().enumerate() {
+                    Frame::new()
+                        .fill(p.surface)
+                        .stroke(Stroke::new(BORDER, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(2.0, 4.0);
+                            ui.vertical(|ui| {
+                                let label = group.label.to_uppercase();
+                                super::text::text(ui, STEP_GROUP_TEXT, p.text3, &label);
+                                ui.horizontal(|ui| {
+                                    for (s, step) in group.steps.iter().enumerate() {
+                                        if step_button(ui, step).clicked() {
+                                            clicked = Some((g, s));
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                }
+            });
+            ui.add_space(2.0);
+        });
+    clicked
+}
+
+/// `.st`: 26px high, 8px padding, radius 6, a 16px `.n` circle 6px before the label.
+/// `text2`; `.done` is `text` with a `success` circle; `.cur` is `surface` on `text`.
+/// Hover fills `surface2`, and `.st:hover:not([disabled])` outranks `.st.cur`, so a
+/// hovered current step is `surface` on `surface2`. Locked steps fade to .45.
+fn step_button(ui: &mut Ui, step: &Step<'_>) -> Response {
+    let p = theme::palette(ui);
+    let enabled = step.state != StepState::Locked;
+    let g = STEP_TEXT.galley(ui, step.label, p.text, None);
+    let size = vec2(8.0 + 16.0 + 6.0 + g.size().x + 8.0, 26.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let fade = |c: Color32| {
+        if enabled {
+            c
+        } else {
+            c.gamma_multiply(super::DISABLED_OPACITY)
+        }
+    };
+    let content = match step.state {
+        StepState::Current => p.surface,
+        StepState::Done => p.text,
+        StepState::Todo | StepState::Locked => p.text2,
+    };
+    let fill = if enabled && response.hovered() {
+        Some(p.surface2)
+    } else if step.state == StepState::Current {
+        Some(p.text)
+    } else {
+        None
+    };
+    let painter = ui.painter();
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, CornerRadius::same(6), fade(fill));
+    }
+    let center = pos2(rect.left() + 8.0 + 8.0, rect.center().y);
+    let number = if step.state == StepState::Done {
+        painter.circle_filled(center, 8.0, fade(colors::SUCCESS));
+        Color32::WHITE
+    } else {
+        painter.circle_stroke(center, 7.5, Stroke::new(1.0, fade(content)));
+        content
+    };
+    let n = STEP_NUMBER_TEXT.galley(ui, step.n, number, None);
+    painter.galley_with_override_text_color(center - n.size() / 2.0, n, fade(number));
+    let pos = pos2(
+        rect.left() + 8.0 + 16.0 + 6.0,
+        rect.center().y - g.size().y / 2.0,
+    );
+    painter.galley_with_override_text_color(pos, g, fade(content));
+    if response.has_focus() {
+        focus_ring(painter, rect, 6);
+    }
+    let cursor = if enabled {
+        CursorIcon::PointingHand
+    } else {
+        CursorIcon::NotAllowed
+    };
+    response.on_hover_cursor(cursor)
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::egui::{
@@ -1221,5 +1322,139 @@ mod tests {
             .collect();
         assert!(strokes.contains(&LIGHT.border2), "{strokes:?}");
         assert!(strokes.contains(&LIGHT.primary), "{strokes:?}");
+    }
+
+    const STEPS: [Step<'static>; 4] = [
+        Step {
+            n: "1",
+            label: "Source",
+            state: StepState::Done,
+        },
+        Step {
+            n: "2",
+            label: "Scan",
+            state: StepState::Current,
+        },
+        Step {
+            n: "4",
+            label: "Methods",
+            state: StepState::Locked,
+        },
+        Step {
+            n: "3",
+            label: "Items",
+            state: StepState::Todo,
+        },
+    ];
+
+    /// `.st` is `text2`, `.st.done` `text`, `.st.cur` `surface`.
+    #[test]
+    fn step_labels_follow_their_state() {
+        let ctx = ctx(ThemePreference::Light);
+        let groups = [StepGroup {
+            label: "Prepare",
+            steps: &[STEPS[0], STEPS[1], STEPS[3]],
+        }];
+        let colors: Vec<(String, Option<Color32>)> = frame(&ctx, vec![], &mut |ui| {
+            stepper(ui, &groups);
+        })
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some((t.galley.text().to_owned(), t.override_text_color)),
+            _ => None,
+        })
+        .collect();
+        let of = |label: &str| {
+            colors
+                .iter()
+                .find(|(t, _)| t == label)
+                .and_then(|(_, c)| *c)
+        };
+        assert_eq!(of("Source"), Some(LIGHT.text));
+        assert_eq!(of("Scan"), Some(LIGHT.surface));
+        assert_eq!(of("Items"), Some(LIGHT.text2));
+    }
+
+    /// Edge: the `.sg` is 64 high; `Source` (done) is 82 wide and `Scan` 69.23, 2px apart,
+    /// at (9, 31) inside the group.
+    #[test]
+    fn stepper_matches_the_probe() {
+        let ctx = ctx(ThemePreference::Light);
+        let groups = [StepGroup {
+            label: "Prepare",
+            steps: &STEPS[..2],
+        }];
+        let shapes = frame(&ctx, vec![], &mut |ui| {
+            stepper(ui, &groups);
+        });
+        let group = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r) if r.stroke.color == LIGHT.border => Some(r.rect),
+                _ => None,
+            })
+            .expect("group");
+        assert_eq!(group.height(), 64.0);
+        let current = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect(r) if r.fill == LIGHT.text => Some(r.rect),
+                _ => None,
+            })
+            .expect("current step");
+        assert_eq!(current.min, group.min + vec2(9.0 + 82.0 + 2.0, 31.0));
+        assert!((current.width() - 69.23).abs() < 0.1, "{current:?}");
+        assert_eq!(current.height(), 26.0);
+    }
+
+    #[test]
+    fn steps_report_clicks_except_locked_ones() {
+        let ctx = ctx(ThemePreference::Light);
+        let groups = [StepGroup {
+            label: "Prepare",
+            steps: &STEPS,
+        }];
+        let clicked = std::cell::Cell::new(None);
+        let mut add = |ui: &mut Ui| {
+            if let Some(at) = stepper(ui, &groups) {
+                clicked.set(Some(at));
+            }
+        };
+        click(&ctx, pos2(9.0 + 40.0, 31.0 + 13.0), &mut add);
+        assert_eq!(clicked.take(), Some((0, 0)));
+        click(
+            &ctx,
+            pos2(9.0 + 82.0 + 2.0 + 69.23 + 2.0 + 30.0, 44.0),
+            &mut add,
+        );
+        assert_eq!(clicked.get(), None, "a locked step ignores clicks");
+    }
+
+    /// `.st:hover:not([disabled])` outranks `.st.cur`: a hovered current step is
+    /// `surface2`, its label still `surface`.
+    #[test]
+    fn a_hovered_current_step_turns_surface2() {
+        let ctx = ctx(ThemePreference::Light);
+        let groups = [StepGroup {
+            label: "Prepare",
+            steps: &STEPS[..2],
+        }];
+        let mut add = |ui: &mut Ui| {
+            stepper(ui, &groups);
+        };
+        frame(
+            &ctx,
+            vec![Event::PointerMoved(pos2(9.0 + 82.0 + 2.0 + 30.0, 44.0))],
+            &mut add,
+        );
+        let fills: Vec<Color32> = frame(&ctx, vec![], &mut add)
+            .into_iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert!(fills.contains(&LIGHT.surface2), "{fills:?}");
+        assert!(!fills.contains(&LIGHT.text), "{fills:?}");
     }
 }
