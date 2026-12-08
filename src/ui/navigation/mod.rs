@@ -2,8 +2,8 @@
 //! sub-screens, the breadcrumb, the screen search, and the `.sb` sidebar.
 
 use eframe::egui::{
-    Align, CornerRadius, CursorIcon, Layout, Rect, Response, Role, Sense, Ui, UiBuilder,
-    WidgetInfo, pos2, vec2,
+    Align, Color32, ColorImage, CornerRadius, CursorIcon, Id, Layout, Rect, Response, Role, Sense,
+    TextureFilter, TextureHandle, TextureOptions, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 
 use crate::ui::components::badge;
@@ -400,15 +400,43 @@ fn brand(ui: &mut Ui, expanded: bool) {
     }
 }
 
-/// PLACEHOLDER for the brand image (`/_blob/142d91e7…`, not in the repository: Q-008):
-/// a `.logo`-style tile, radius 7, `text` with an `M` in `surface`.
+/// The brand image (`Icon.png`, byte-identical to the mockup's `/_blob/142d91e7…`) at
+/// 28px, from `assets/brand/logo-56.png` (`scripts/brand/logo.ps1`), loaded once per
+/// context. Mipmaps keep it smooth below 2x.
 fn paint_logo(ui: &Ui, rect: Rect) {
-    let p = theme::palette(ui);
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(7), p.text);
-    let g = TextSpec::new(14.0, 20.0, 600.0).galley(ui, "M", p.surface, None);
-    ui.painter()
-        .galley(rect.center() - g.size() / 2.0, g, p.surface);
+    let id = Id::unique("brand-logo");
+    // Load outside `data_mut`: `load_texture` takes the context lock too.
+    let texture = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {
+        Some(texture) => texture,
+        None => {
+            let texture = ui
+                .ctx()
+                .load_texture("brand-logo", logo_image(), LOGO_OPTIONS);
+            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        }
+    };
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+}
+
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/brand/logo-56.png");
+
+const LOGO_OPTIONS: TextureOptions = TextureOptions {
+    mipmap_mode: Some(TextureFilter::Linear),
+    ..TextureOptions::LINEAR
+};
+
+/// The decoded logo. The PNG is built into the binary, so failure is a build defect: a
+/// test decodes it.
+fn logo_image() -> ColorImage {
+    match eframe::icon_data::from_png_bytes(LOGO_PNG) {
+        Ok(icon) => ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        ),
+        Err(_) => ColorImage::filled([1, 1], Color32::TRANSPARENT),
+    }
 }
 
 /// One `.nav` button: an 18px icon and, expanded, the label 10px after it and a
@@ -531,5 +559,15 @@ mod tests {
         assert_eq!(found("").len(), 5, "at most five per group");
         assert!(found("zzz").is_empty());
         assert_eq!(search_screens("plugin")[0].2, Route::page(Page::Plugins));
+    }
+
+    /// The built-in logo decodes to the 56px RGBA image `scripts/brand/logo.ps1` writes.
+    #[test]
+    fn the_logo_decodes() {
+        let image = logo_image();
+        assert_eq!(image.resolution(), [56, 56]);
+        // Corners are transparent; the center is the opaque blue tile.
+        assert_eq!(image[(0, 0)].a(), 0);
+        assert_eq!(image[(28, 28)].a(), 255);
     }
 }

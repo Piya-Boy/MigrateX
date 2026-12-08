@@ -5,7 +5,7 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 | Region | Size and position (Edge) | Color | Result |
 |---|---|---|---|
 | `.sb` | Match: 240 (64 collapsed), border inside, padding 12/8 | Match | Match |
-| `.sb-brand` | Match: name at 54, centered on 32px; 12px below | Match | Logo is a placeholder (Q-008) |
+| `.sb-brand` | Match: logo 28px at 16,14; name at 54, centered on 32px; 12px below | Match | Match (logo resampled, below) |
 | `.nav`, `.nav.on`, `::before` | Match: 36 high, 2 apart from y 58, label at 46, bar 3×20 at the edge | Match | Match |
 | Version caption | Match: `padding:8px` at the bottom | Match | Text shows the real version |
 | `.top` | Match: 56 with its border, items centered on 55 (y 11.5) | Match | Match |
@@ -23,7 +23,7 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 
 ### Approximations
 
-- The brand image is not in the repository (Q-008): a `.logo`-style tile with an `M` stands in.
+- The logo is `Icon.png` (1254px, the mockup's blob byte for byte) cut to 56px by `scripts/brand/logo.ps1` (GDI+ high-quality bicubic) and drawn at 28px with mipmaps; Edge scales the full image itself. Against Edge at 96 DPI the 28px square differs by 6/255 on average, 38 at most: resampling only.
 - The sidebar's `transition:width .18s` is not animated: it switches at once.
 - egui places popups on whole pixels: top bar menus sit up to 0.5px lower than CSS (61 for 60.5).
 - The search finds screens only; device, package, and job results come with those pages' data. The empty message reads "Try a screen name." until then.

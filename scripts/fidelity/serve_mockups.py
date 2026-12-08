@@ -2,7 +2,8 @@
 
 The mockups load `./support.js` (the design canvas runtime) and the shared stylesheet as
 `/_blob/481e2c95a8e13334effbde3bb59824e5`. This server maps the stylesheet to
-`design/mockups/shared.css` and `support.js` to the runtime file given on the command line.
+`design/mockups/shared.css`, the brand image blob to `Icon.png` (byte-identical), and
+`support.js` to the runtime file given on the command line.
 The runtime is not in the repository: get it with the artifacts `read_file` tool from the
 owner's "MigrateX Desktop UI" artifact, path `artifact-type/dc-runtime.js`.
 
@@ -18,6 +19,7 @@ import sys
 REPO = pathlib.Path(__file__).resolve().parents[2]
 MOCKUPS = REPO / "design" / "mockups"
 STYLESHEET_PATH = "/_blob/481e2c95a8e13334effbde3bb59824e5"
+LOGO_PATH = "/_blob/142d91e71307dd2acfe0c1a7a80faa8f"
 
 
 def main() -> None:
@@ -26,6 +28,7 @@ def main() -> None:
     extra = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
     fixed = {
         STYLESHEET_PATH: (MOCKUPS / "shared.css", "text/css"),
+        LOGO_PATH: (REPO / "Icon.png", "image/png"),
         "/support.js": (runtime, "text/javascript"),
     }
 
