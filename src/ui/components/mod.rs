@@ -3,6 +3,7 @@
 
 pub mod badge;
 pub mod button;
+pub mod form;
 pub mod surface;
 pub mod text;
 
