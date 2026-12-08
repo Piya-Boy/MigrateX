@@ -85,7 +85,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 ### Q-008 — The mockup's prototype-only shell content
 
 - Raised: 2026-12-08
-- Trigger: §4.5 (approved UI screen content) and a missing asset
+- Trigger: §4.5 (approved UI screen content)
 - Blocks: nothing. Provisional defaults applied; each is one line in `src/ui/navigation/mod.rs` or `src/ui/app_shell.rs`.
 - Correction (2026-12-08): the brand image `/_blob/142d91e7…` (SHA-256 `2eca2466…`) is in the repository as `Icon.png`, byte-identical, since the documentation baseline. The first version of this question missed it. The sidebar now draws it (`assets/brand/logo-56.png`, built by `scripts/brand/logo.ps1`), so part (a) needs no answer.
 - Context: the mockup shows content written for the design prototype: the `Simulated` badge ("Prototype: no real PC operations run"), the caption `MigrateX 0.9.2 · UI prototype`, `AC` initials on the application menu, and About and Quit texts that say the prototype simulates everything and does not close.
