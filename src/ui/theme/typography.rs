@@ -221,7 +221,7 @@ impl TextSpec {
                 }
                 index += 1;
             }
-            job.append(&text, 0.0, self.format(color, weight));
+            job.append(&text, 0.0, self.format(run.color.unwrap_or(color), weight));
         }
         job
     }
@@ -255,20 +255,39 @@ impl TextSpec {
 /// and the browser uses the 600 face (same advance widths as `font-weight:600`).
 pub const BOLD: f32 = 600.0;
 
-/// A run of text in a paragraph: plain, or bold as `<b>`.
+/// A run of text in a paragraph: plain, or bold as `<b>`, in the paragraph's color or
+/// its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run<'a> {
     pub text: &'a str,
     pub bold: bool,
+    pub color: Option<Color32>,
 }
 
 impl<'a> Run<'a> {
     pub const fn plain(text: &'a str) -> Self {
-        Self { text, bold: false }
+        Self {
+            text,
+            bold: false,
+            color: None,
+        }
     }
 
     pub const fn bold(text: &'a str) -> Self {
-        Self { text, bold: true }
+        Self {
+            text,
+            bold: true,
+            color: None,
+        }
+    }
+
+    /// Plain text in its own color: a `<span class="muted">` in the paragraph.
+    pub const fn colored(text: &'a str, color: Color32) -> Self {
+        Self {
+            text,
+            bold: false,
+            color: Some(color),
+        }
     }
 }
 

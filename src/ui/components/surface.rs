@@ -160,6 +160,33 @@ pub fn stretch_row(
     );
 }
 
+/// `repeat(auto-fit,minmax(min,1fr))` with `gap` across and down: as many equal columns
+/// as fit at least `min` wide, the `count` cells in rows, each row as tall as its tallest
+/// cell. `add(i, ui, height)` draws cell `i` as [`stretch_row`] does.
+pub fn auto_fit(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug + Copy,
+    count: usize,
+    min: f32,
+    gap: f32,
+    mut add: impl FnMut(usize, &mut Ui, Option<f32>),
+) {
+    let width = ui.available_width();
+    let columns = (((width + gap) / (min + gap)).floor() as usize).clamp(1, count.max(1));
+    let cell = (width - (columns - 1) as f32 * gap) / columns as f32;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, gap);
+        for (row, first) in (0..count).step_by(columns).enumerate() {
+            let cells: Vec<(f32, f32)> = (0..columns.min(count - first))
+                .map(|i| (i as f32 * (cell + gap), cell))
+                .collect();
+            stretch_row(ui, (salt, row), &cells, |i, ui, height| {
+                add(first + i, ui, height);
+            });
+        }
+    });
+}
+
 /// `.card`: a `surface` box with a 1px `border`, radius 10, and the card shadow, as wide
 /// as the space it is in. Children stack with no gap: use the `card_*` sections.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
@@ -423,21 +450,42 @@ pub fn empty(
         Tone::Neutral => (p.text3, p.surface2),
         _ => tone.colors(p),
     };
+    empty_column(ui, |ui| {
+        tile(ui, 40.0, CARD_RADIUS, bg, icon, 20.0, fg);
+        centered(
+            ui,
+            typography::T_BODY.with_weight(typography::BOLD),
+            p.text2,
+            title,
+        );
+        centered(ui, typography::T_SUB, p.text2, sub);
+        actions(ui);
+    })
+}
+
+/// `.empty` holding only its bold title and `actions`: no tile, no `.t-sub` line.
+pub fn empty_bare(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) -> Response {
+    let p = theme::palette(ui);
+    empty_column(ui, |ui| {
+        centered(
+            ui,
+            typography::T_BODY.with_weight(typography::BOLD),
+            p.text2,
+            title,
+        );
+        actions(ui);
+    })
+}
+
+/// `.empty`'s centered column: 40px/16px padding, 8px gap.
+fn empty_column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Response {
     Frame::new()
         .inner_margin(Margin::symmetric(16, 40))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                tile(ui, 40.0, CARD_RADIUS, bg, icon, 20.0, fg);
-                centered(
-                    ui,
-                    typography::T_BODY.with_weight(typography::BOLD),
-                    p.text2,
-                    title,
-                );
-                centered(ui, typography::T_SUB, p.text2, sub);
-                actions(ui);
+                add(ui);
             });
         })
         .response

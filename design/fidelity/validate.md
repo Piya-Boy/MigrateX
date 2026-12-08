@@ -24,7 +24,7 @@ Compared 2026-12-09.
 ### Deviations
 
 - **A run goes stale when what it checked changes.** Any change to the selection, a method or a dependency decision resets it, and a run for another destination than the wizard's counts as not run, so the gate asks for it again. The mockup keeps "done" and recomputes the rows, which lets the step continue on checks of a different selection or destination.
-- PLACEHOLDER: steps 11 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 12 to 16 (11 since `preview.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Open question
 

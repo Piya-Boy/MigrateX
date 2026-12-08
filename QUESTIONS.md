@@ -105,6 +105,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
+### Q-012 — What should Migration Preview say when backups are off?
+
+- Raised: 2026-12-09
+- Trigger: §4.5 (a change to an approved UI screen): `Preview.dc.html`'s Effects card always reads "Overwritten destination files are backed up first (see Backup Configuration).", but Backup Configuration lets the user turn backups of overwritten files off.
+- Blocks: nothing. With backups off, the app shows "Overwritten destination files are not backed up: backups are off (see Backup Configuration)." with an Alert `warn` tile. With backups on (the default), it shows the mockup's line.
+- Question: Keep this wording, or say it another way (for example, a link back to Backup Configuration)?
+- Recommendation: Keep it. The preview is the user's last check before Conflicts and Confirm, and the mockup's line would promise a backup that will not be made.
+- Answer:
+
 ### Q-011 — Should a failed package validation hold the Validate step?
 
 - Raised: 2026-12-09

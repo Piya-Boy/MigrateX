@@ -7,7 +7,7 @@ use super::workspace::{
     ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Conflict, Decision,
     DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
     EventKind, JobStatus, JobSummary, Method, Metric, Metrics, Notice, PackageSummary,
-    PackageValidation, PluginUpdate, RunStatus, Scan, ScanCategory, Support, Validation,
+    PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory, Support, Validation,
     ValidationCheck, ValidationOutcome, Workspace, WorkspaceState, format_size,
     needed_dependencies,
 };
@@ -666,6 +666,18 @@ const DEPENDENCIES: [(&str, &str, &[&str], DepState, &str); 7] = [
 ];
 
 const NOT_RECOMMENDED: [&str; 2] = ["Secrets", "Drivers"];
+
+/// Migration Preview's `risk`: secrets are high; the data folders, the database and
+/// Docker are medium (they write a lot or replace what is there); the rest low.
+fn risk_of(id: &str, category: &str) -> Risk {
+    if category == "Secrets" {
+        Risk::High
+    } else if ["docs", "projects", "pg", "docker"].contains(&id) {
+        Risk::Medium
+    } else {
+        Risk::Low
+    }
+}
 const RECOMMENDED_METHODS: &str =
     "Recommended methods applied to unset items. Review each row before continuing.";
 const RECOMMENDED_SELECTED: &str =
@@ -908,6 +920,7 @@ impl SimulatedWorkspace {
                             methods: methods.to_vec(),
                             recommended,
                             note: note.to_owned(),
+                            risk: risk_of(id, category),
                             selected: false,
                             method: None,
                         }
@@ -1607,6 +1620,62 @@ mod tests {
         ws.set_paused(FOCUS_JOB, true).expect("paused");
         assert_eq!(ws.state().job_counts().running, 1);
         assert_eq!(ws.state().background_tasks.len(), 3);
+    }
+
+    /// Migration Preview's numbers, as Edge shows them for the recommended selection on
+    /// its recommended methods: Skip leaves the counts and the item's conflicts, an
+    /// installed dependency adds a change, and WSL 2 plans a restart.
+    #[test]
+    fn preview_follows_the_selection() {
+        use crate::application::services::workspace::{conflict_count, preview_summary};
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.select_recommended();
+        ws.apply_recommended_methods();
+        let s = preview_summary(ws.state());
+        assert_eq!(
+            (s.items, format_size(s.size_mb), s.installs, s.changes),
+            (14, "182.3 GB".to_owned(), 5, 14)
+        );
+        assert!(!s.restart);
+        assert!(s.guided);
+        assert_eq!(s.unselected, 1);
+        assert_eq!(conflict_count(ws.state(), "chrome"), 1);
+        assert_eq!(conflict_count(ws.state(), "node"), 0);
+        ws.set_method("chrome", Some(Method::Skip));
+        let s = preview_summary(ws.state());
+        assert_eq!((s.items, s.changes), (13, 13));
+        assert_eq!(conflict_count(ws.state(), "chrome"), 0);
+        ws.set_method("vscode", Some(Method::Export));
+        assert_eq!(preview_summary(ws.state()).installs, 4);
+        ws.set_dependency("vsbuild", Decision::Install);
+        let s = preview_summary(ws.state());
+        assert_eq!(s.changes, 14);
+        assert!(!s.restart);
+        ws.set_dependency("wsl2", Decision::Skip);
+        assert!(!preview_summary(ws.state()).restart);
+        ws.set_dependency("wsl2", Decision::Install);
+        let s = preview_summary(ws.state());
+        assert_eq!(s.changes, 15);
+        assert!(s.restart);
+        ws.set_method("ps", Some(Method::Skip));
+        ws.set_method("office", Some(Method::Skip));
+        assert!(!preview_summary(ws.state()).guided);
+        ws.toggle_item("node");
+        assert_eq!(preview_summary(ws.state()).unselected, 2);
+    }
+
+    /// `risk`: secrets high; the data folders, the database and Docker medium.
+    #[test]
+    fn risk_follows_the_mockup() {
+        let ws = SimulatedWorkspace::new(1);
+        let risk = |id: &str| ws.state().items.iter().find(|i| i.id == id).expect(id).risk;
+        assert_eq!(risk("ssh"), Risk::High);
+        for id in ["docs", "projects", "pg", "docker"] {
+            assert_eq!(risk(id), Risk::Medium, "{id}");
+        }
+        assert_eq!(risk("vscode"), Risk::Low);
+        let counts = Risk::ALL.map(|r| ws.state().items.iter().filter(|i| i.risk == r).count());
+        assert_eq!(counts, [1, 4, 12]);
     }
 
     /// `sims.val`: one check a second, eight in all; the checks follow the selection,

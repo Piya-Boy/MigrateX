@@ -155,18 +155,26 @@ pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response 
     chip_with(ui, label, icon, None, on)
 }
 
-/// A `.chip` with a count after its label in `.faint` (`text3`), as the category chips
-/// of Item Selection have.
+/// A `.chip` with a count after its label in `.faint` (`text3`) with
+/// `margin-left:2px`, as the category chips of Item Selection have.
 pub fn chip_count(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
     let faint = theme::palette(ui).text3;
-    chip_with(ui, label, None, Some((count, faint)), on)
+    chip_with(ui, label, None, Some((count, faint, 2.0)), on)
+}
+
+/// A `.chip` whose count follows its label after a space (`{{label}} <span
+/// class="faint">`): the space collapses at the flex item's end, so only the chip's 4px
+/// gap separates them, as Migration Preview's risk chips have.
+pub fn chip_tally(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
+    let faint = theme::palette(ui).text3;
+    chip_with(ui, label, None, Some((count, faint, 0.0)), on)
 }
 
 fn chip_with(
     ui: &mut Ui,
     label: &str,
     icon: Option<Lead>,
-    note: Option<(&str, Color32)>,
+    note: Option<(&str, Color32, f32)>,
     on: bool,
 ) -> Response {
     let p = theme::palette(ui);
