@@ -1,0 +1,33 @@
+# Main Shell (`Main.dc.html`)
+
+Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Devices page on, two `.count` badges, the `.top` bar with three crumbs, the search box, the `Simulated` badge, a job pill, the notification, theme, and application buttons, and an empty `.content`) rendered by Edge at 1440×900, Light and Dark, against the app on the Devices route at 96 DPI. `diff.ps1 -Threshold 16 -Mask` on the sidebar and the top bar marks only text antialiasing and the parts listed under Not Compared; darkness centroids of nav labels, the brand, the caption, and the current crumb agree within 0.5px. Unit tests in `src/ui/app_shell.rs` and `src/ui/navigation/mod.rs` pin the probe's boxes (1416×808 viewport) and the behavior.
+
+| Region | Size and position (Edge) | Color | Result |
+|---|---|---|---|
+| `.sb` | Match: 240 (64 collapsed), border inside, padding 12/8 | Match | Match |
+| `.sb-brand` | Match: name at 54, centered on 32px; 12px below | Match | Logo is a placeholder (Q-008) |
+| `.nav`, `.nav.on`, `::before` | Match: 36 high, 2 apart from y 58, label at 46, bar 3×20 at the edge | Match | Match |
+| Version caption | Match: `padding:8px` at the bottom | Match | Text shows the real version |
+| `.top` | Match: 56 with its border, items centered on 55 (y 11.5) | Match | Match |
+| `.crumbs` | Match: 300, 380.23, 453.91 (within 0.1px) | Match | Match |
+| Search box | Match: 400 at 584.17; 120–400 `flex:1` | Match | Match |
+| Menu buttons, avatar | Match: 32px buttons ending 16 from the right; avatar 26 at 1384,27.5 | Match | Match |
+
+### Findings
+
+- `:is(.mx,.page) button{color:inherit}` outranks `.nav{color:var(--text2)}`: nav labels and icons render in `text`, on or off (the same rule as Q-007).
+- On the Dashboard the breadcrumb `<nav>` is empty but stays a flex item, so the 12px gaps around it remain: the search starts at 328, not 316.
+- `.ct-hide{display:none}` hides the connection pill in every state.
+
+### Approximations
+
+- The brand image is not in the repository (Q-008): a `.logo`-style tile with an `M` stands in.
+- The sidebar's `transition:width .18s` is not animated: it switches at once.
+- egui places popups on whole pixels: top bar menus sit up to 0.5px lower than CSS (61 for 60.5).
+- The search finds screens only; device, package, and job results come with those pages' data. The empty message reads "Try a screen name." until then.
+- The notification menu lists no notifications until they are recorded (roadmap item 15); "Mark all as read" has nothing to mark.
+- Every page shows a marked placeholder until its slice lands.
+
+### Not Compared
+
+The job pill, the sidebar and bell counts, the stepper, the device tabs, and the wizard footer are driven by job, notification, and wizard data. They land with the Migration, Jobs, and Notifications pages.

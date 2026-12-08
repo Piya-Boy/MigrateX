@@ -2,7 +2,8 @@
 
 use eframe::egui::{self, ThemePreference};
 
-use crate::ui::{app_shell, theme};
+use crate::ui::app_shell::Shell;
+use crate::ui::theme;
 
 pub const APP_NAME: &str = "MigrateX";
 
@@ -14,6 +15,7 @@ const THEME_KEY: &str = "theme";
 
 pub struct MigrateXApp {
     ctx: egui::Context,
+    shell: Shell,
 }
 
 impl MigrateXApp {
@@ -21,13 +23,14 @@ impl MigrateXApp {
         theme::install(&cc.egui_ctx, load_theme(cc.storage));
         Self {
             ctx: cc.egui_ctx.clone(),
+            shell: Shell::default(),
         }
     }
 }
 
 impl eframe::App for MigrateXApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        app_shell::show(ui);
+        self.shell.show(ui);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
