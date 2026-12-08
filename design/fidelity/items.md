@@ -35,7 +35,7 @@ Compared 2026-12-09.
 
 ### Deviations
 
-- PLACEHOLDER: steps 11 to 16 (5 since `methods.md`, 6 since `deps.md`, 7 since `package.md`, 8 since `backup.md`, 9 since `transfer.md`, 10 since `validate.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 12 to 16 (5 since `methods.md`, 6 since `deps.md`, 7 since `package.md`, 8 since `backup.md`, 9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - Thai text has no break opportunities in the app (spaces and hyphens only, since `methods.md`): Edge breaks Thai by dictionary. A Thai run stays whole at min-content and in every wrap, so a run longer than its line overflows. The one Thai name is narrower than the widest word in its column, so no width changes.
 
 ### Approximations

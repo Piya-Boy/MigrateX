@@ -508,6 +508,74 @@ impl Method {
             Self::Skip => "Skip this item",
         }
     }
+
+    /// What it changes on the destination (Migration Preview's `change`).
+    pub fn change(self) -> &'static str {
+        match self {
+            Self::Reinstall => "Installs the application, then restores its settings",
+            Self::Export => "Writes configuration files and settings only",
+            Self::Copy => "Creates or replaces files under the target folder",
+            Self::Dump => "Creates a database and restores data into it",
+            Self::Guided => "No automatic change. You follow a checklist",
+            Self::Skip => "No change",
+        }
+    }
+
+    /// The steps it takes on the destination, in order (Migration Preview's `steps`).
+    pub fn steps(self) -> &'static [&'static str] {
+        match self {
+            Self::Reinstall => &[
+                "Check winget source and local package cache",
+                "Install the application silently",
+                "Restore settings and extensions from the package",
+                "Verify the installed version",
+            ],
+            Self::Export => &[
+                "Read configuration from the package",
+                "Back up the existing destination file",
+                "Apply settings (merge or replace as you chose)",
+                "Verify the file hashes",
+            ],
+            Self::Copy => &[
+                "Create the target folder if missing",
+                "Back up files that would be replaced",
+                "Copy files with SHA-256 per file",
+                "Verify counts and hashes",
+            ],
+            Self::Dump => &[
+                "Stop nothing on the source. Dump was taken from a consistent snapshot",
+                "Create the target database",
+                "Restore data with pg_restore",
+                "Verify row counts",
+            ],
+            Self::Guided => &[
+                "Show the guided checklist",
+                "You install the application and sign in",
+                "MigrateX marks the item Unverified until you confirm",
+            ],
+            Self::Skip => &["Nothing is done"],
+        }
+    }
+}
+
+/// How much restoring an item can disturb the destination (Migration Preview's `risk`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Risk {
+    High,
+    Medium,
+    Low,
+}
+
+impl Risk {
+    pub const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
+        }
+    }
 }
 
 /// One item the scan found on the source, and whether it is selected to migrate.
@@ -524,6 +592,7 @@ pub struct CatalogItem {
     pub recommended: Option<Method>,
     /// What migrating it involves, in a sentence.
     pub note: String,
+    pub risk: Risk,
     pub selected: bool,
     /// How the user chose to migrate it; only a selected item has one.
     pub method: Option<Method>,
@@ -659,6 +728,61 @@ pub fn unset_methods(items: &[CatalogItem]) -> usize {
 /// The selected items' total size before compression, in MB.
 pub fn selected_size_mb(items: &[CatalogItem]) -> u64 {
     items.iter().filter(|i| i.selected).map(|i| i.size_mb).sum()
+}
+
+/// The dependency whose install restarts Windows once the migration finishes.
+pub const RESTART_DEPENDENCY: &str = "wsl2";
+
+/// Migration Preview's dry run: what the selection would do to the destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewSummary {
+    /// Items to restore: selected, and not set to Skip.
+    pub items: usize,
+    /// Data to write: those items' size before compression, in MB.
+    pub size_mb: u64,
+    /// Installs and reinstalls among them.
+    pub installs: usize,
+    /// Destination changes: those items, and the needed dependencies set to install.
+    pub changes: usize,
+    /// A needed dependency set to install restarts Windows.
+    pub restart: bool,
+    /// A selected item is installed by hand from a checklist.
+    pub guided: bool,
+    /// Scanned items left out: neither selected nor unsupported.
+    pub unselected: usize,
+}
+
+pub fn preview_summary(state: &WorkspaceState) -> PreviewSummary {
+    let selected = || state.items.iter().filter(|i| i.selected);
+    let active: Vec<&CatalogItem> = selected()
+        .filter(|i| i.method != Some(Method::Skip))
+        .collect();
+    let installed: Vec<&Dependency> = needed_dependencies(state)
+        .into_iter()
+        .map(|(d, _)| d)
+        .filter(|d| d.decision == Some(Decision::Install))
+        .collect();
+    let unsupported = state.items.iter().filter(|i| i.locked()).count();
+    PreviewSummary {
+        items: active.len(),
+        size_mb: active.iter().map(|i| i.size_mb).sum(),
+        installs: active
+            .iter()
+            .filter(|i| i.method == Some(Method::Reinstall))
+            .count(),
+        changes: active.len() + installed.len(),
+        restart: installed.iter().any(|d| d.id == RESTART_DEPENDENCY),
+        guided: selected().any(|i| i.method == Some(Method::Guided)),
+        unselected: state.items.len() - selected().count() - unsupported,
+    }
+}
+
+/// The conflicts item `id` must resolve before it is restored; none once it is skipped.
+pub fn conflict_count(state: &WorkspaceState, id: &str) -> usize {
+    active_conflicts(state)
+        .iter()
+        .filter(|c| c.item == id)
+        .count()
 }
 
 /// Something the user should hear about as it happens (a toast in the mockup).

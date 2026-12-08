@@ -9,6 +9,7 @@ mod diagnostics;
 mod items;
 mod methods;
 mod package;
+mod preview;
 mod scanner;
 mod start;
 mod transfer;
@@ -61,6 +62,8 @@ pub struct MigrationPage {
     pub package: package::PackageForm,
     pub backup: backup::BackupForm,
     pub transfer: transfer::TransferForm,
+    /// Migration Preview's filter, risk chip and open rows.
+    pub preview: preview::PreviewView,
     /// Whether `choice` has its first picks (`freshW`): the first source and the first
     /// destination in the workspace.
     seeded: bool,
@@ -82,6 +85,9 @@ impl MigrationPage {
         // unmounts when the wizard leaves it).
         if route.sub != "items" {
             self.items = items::ItemsView::default();
+        }
+        if route.sub != "preview" {
+            self.preview = preview::PreviewView::default();
         }
         if route.sub != "package" {
             self.package.show = false;
@@ -278,6 +284,7 @@ pub fn show(
             None
         }
         "validate" => validate::show(ui, page, ws),
+        "preview" => preview::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -419,6 +426,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         "backup" => None,
         "transfer" => page.transfer.blocker(),
         "validate" => validate::blocker(page, ws),
+        "preview" => None,
         _ => Some(NOT_BUILT),
     }
 }
@@ -573,6 +581,7 @@ mod tests {
     use super::diagnostics::{BLOCKED_DETAIL, COPIED};
     use super::items::{CLEAR, ItemsView, NO_MATCH, RECOMMENDED, Sort, SortKey, visible};
     use super::methods::{self, method_note};
+    use super::preview;
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::transfer;
     use super::validate;
@@ -979,19 +988,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 10;
-        let (s, _, _) = foot(&ctx, route("preview"), &mut page, vec![]);
+        page.max_step = 11;
+        let (s, _, _) = foot(&ctx, route("conflicts"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Conflicts");
+        text(&s, "Continue to Confirm");
         assert_eq!(
-            click_foot(&ctx, route("preview"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("conflicts"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("preview"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("validate")))
+            click_foot(&ctx, route("conflicts"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("preview")))
         );
-        assert_eq!(page.max_step, 10);
+        assert_eq!(page.max_step, 11);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -1677,6 +1686,369 @@ mod tests {
         run_on(&ctx, route("validate"), &mut page, width, vec![], ws);
         let (out, _) = run_on(&ctx, route("validate"), &mut page, width, vec![], ws);
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge with Visual Studio Code and PostgreSQL open (`open` seeded in
+    /// `Preview.dc.html`): the Item column widens to 461.09 for the steps, each step's
+    /// number in its 18px column, shrunk to 16.64 beside the long first Dump step, which
+    /// wraps; the note two lines under them; the rows 219 and 239 tall.
+    #[test]
+    fn preview_open_rows_match_edge() {
+        let ws = preview_ws();
+        let mut page = approved();
+        page.preview.open = ["vscode", "pg"].map(str::to_owned).into();
+        let s = preview_shapes(&mut page, ws.state(), PAGE);
+        let at = |label: &str, y: f32| {
+            texts(&s)
+                .into_iter()
+                .find(|t| t.0 == label && t.1.min.y == y)
+                .unwrap_or_else(|| {
+                    let all: Vec<_> = texts(&s).into_iter().filter(|t| t.0 == label).collect();
+                    panic!("{label} at {y}: {all:?}")
+                })
+                .1
+        };
+        for (x, label) in [
+            (61.0, "Item"),
+            (522.09, "Method"),
+            (702.89, "Change on destination"),
+            (987.17, "Risk"),
+            (1073.5, "Conflicts"),
+        ] {
+            assert!(
+                (at(label, 315.0).min.x - x).abs() < 0.05,
+                "{label} {:?}",
+                at(label, 315.0)
+            );
+        }
+        assert_eq!(at("Steps on the destination", 398.0).min.x, 61.0);
+        for (i, y) in [418.0, 442.0, 466.0, 490.0].into_iter().enumerate() {
+            assert_eq!(at(Method::Reinstall.steps()[i], y).min.x, 87.0);
+        }
+        assert_eq!(
+            at(
+                &(1..=4).map(|n| n.to_string()).collect::<Vec<_>>()[0],
+                420.0
+            )
+            .min
+            .x,
+            61.0
+        );
+        let vscode = &ws.state().items[0];
+        let note = at(&vscode.note, 518.0);
+        assert_eq!(note.height(), 32.0);
+        let dump = at(Method::Dump.steps()[0], 942.0);
+        assert!((dump.min.x - 85.64).abs() < 0.05, "{dump:?}");
+        assert_eq!(dump.height(), 40.0);
+        assert_eq!(at("1", 954.0).min.x, 61.0);
+        assert_eq!(at(Method::Dump.steps()[1], 986.0).min.x, 87.0);
+        // Two lines centered on the 198 of content: Edge's glyphs at 435, the line at 433.
+        assert!((at("Reinstall + restore settings", 433.0).min.x - 522.09).abs() < 0.05);
+        // The open rows are 219 and 239: the rows below follow (PostgreSQL is the 7th).
+        text(&s, "18.0 GB");
+        assert_eq!(at("PostgreSQL 16", 878.0).min.x, 61.0);
+        assert_eq!(at("Docker Desktop", 819.0).min.x, 61.0);
+        // `.hl`: the open rows are `surface2`.
+        let light = crate::ui::theme::colors::LIGHT;
+        let hl = rects(&s)
+            .into_iter()
+            .filter(|r| r.fill == light.surface2 && r.rect.width() == 1150.0)
+            .count();
+        assert_eq!(hl, 2);
+    }
+
+    /// Edge at 984: the badge under the title, the stats three and one, the names and
+    /// methods wrapping in narrower columns, the bottom cards 328 wide and 264 tall.
+    #[test]
+    fn preview_matches_edge_at_672() {
+        let ws = preview_ws();
+        let s = preview_shapes(&mut approved(), ws.state(), NARROW);
+        assert_rect_within(&s, [0.0, 174.0, 140.33, 20.0], 0.02);
+        for x in [0.0, 229.33, 458.66] {
+            assert_rect_within(&s, [x, 214.0, 213.33, 74.0], 0.02);
+        }
+        assert_rect_within(&s, [0.0, 304.0, 213.33, 74.0], 0.02);
+        assert_rect(&s, [0.0, 398.0, 260.0, 32.0]);
+        assert_rect(&s, [0.0, 450.0, 672.0, 1072.0]);
+        for (x, label) in [
+            (204.08, "Method"),
+            (329.67, "Change on destination"),
+            (517.63, "Risk"),
+            (603.95, "Conflicts"),
+        ] {
+            let th = texts(&s)
+                .into_iter()
+                .find(|t| t.0 == label && t.1.min.y == 459.0)
+                .expect(label);
+            assert!((th.1.min.x - x).abs() < 0.05, "{label}");
+        }
+        let name = text(&s, "Visual Studio Code");
+        assert_eq!((name.min, name.height()), (pos2(61.0, 498.0), 40.0));
+        assert_eq!(text(&s, "412 MB").min.y, 538.0);
+        for r in [[0.0, 1542.0, 328.0, 264.0], [344.0, 1542.0, 328.0, 264.0]] {
+            assert_rect(&s, r);
+        }
+        for (x, y) in [
+            (17.0, 1593.0),
+            (17.0, 1625.0),
+            (17.0, 1673.0),
+            (17.0, 1741.0),
+            (361.0, 1593.0),
+            (361.0, 1681.0),
+            (361.0, 1749.0),
+        ] {
+            assert_rect(&s, [x, y, 24.0, 24.0]);
+        }
+    }
+
+    /// The risk chips and the filter (names only) pick the rows; a filter matching none
+    /// shows the empty state, whose Clear filters brings them back; a chevron opens and
+    /// closes a row's steps; the effects follow the backups, WSL 2 and the guided items;
+    /// the footer goes on to Conflicts, and the view starts over off the step.
+    #[test]
+    fn preview_controls() {
+        use crate::application::services::workspace::{Decision, Risk};
+        let ctx = ctx();
+        let mut page = approved();
+        let mut ws = preview_ws();
+        let click = |page: &mut MigrationPage, ws: &WorkspaceState, at: Pos2| {
+            for e in press(at) {
+                run_on(&ctx, route("preview"), page, PAGE, e, ws);
+            }
+        };
+        click(&mut page, ws.state(), pos2(360.0, 270.0));
+        assert_eq!(page.preview.risk, Some(Risk::High));
+        page.preview.query = "code".into();
+        let s = preview_shapes(&mut page, ws.state(), PAGE);
+        text(&s, preview::NO_MATCH);
+        let clear = text(&s, "Clear filters").center();
+        click(&mut page, ws.state(), clear);
+        assert_eq!(page.preview, preview::PreviewView::default());
+        click(&mut page, ws.state(), pos2(440.0, 270.0));
+        assert_eq!(page.preview.risk, Some(Risk::Medium));
+        let names = |page: &MigrationPage, ws: &WorkspaceState| {
+            preview::visible(&ws.items, &page.preview)
+                .iter()
+                .map(|i| i.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&page, ws.state()),
+            ["docker", "pg", "docs", "projects"]
+        );
+        let s = preview_shapes(&mut page, ws.state(), PAGE);
+        text(&s, "Docker Desktop");
+        assert!(texts(&s).iter().all(|t| t.0 != "Visual Studio Code"));
+        click(&mut page, ws.state(), pos2(290.0, 270.0));
+        assert_eq!(page.preview.risk, None);
+        page.preview.query = " Post".into();
+        assert_eq!(names(&page, ws.state()), ["pg"]);
+        // Names only: Visual Studio Code's publisher is Microsoft.
+        page.preview.query = "microsoft".into();
+        assert_eq!(names(&page, ws.state()), ["office"]);
+        page.preview.query.clear();
+        let chevron = |page: &mut MigrationPage, ws: &WorkspaceState| {
+            let s = preview_shapes(page, ws, PAGE);
+            let mut boxes: Vec<_> = rects(&s)
+                .into_iter()
+                .filter(|r| r.rect.min.x == 13.0 && r.rect.size() == vec2(24.0, 24.0))
+                .map(|r| r.rect)
+                .collect();
+            boxes.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+            boxes[0].center()
+        };
+        let first = chevron(&mut page, ws.state());
+        assert_eq!(first, pos2(25.0, 372.0));
+        click(&mut page, ws.state(), first);
+        assert!(page.preview.open.contains("vscode"));
+        let s = preview_shapes(&mut page, ws.state(), PAGE);
+        text(&s, "Steps on the destination");
+        text(&s, &ws.state().items[0].note);
+        let open = chevron(&mut page, ws.state());
+        click(&mut page, ws.state(), open);
+        assert!(page.preview.open.is_empty());
+        assert_eq!(preview::chevron(true), crate::ui::theme::icons::Icon::ChevD);
+        assert_eq!(
+            preview::chevron(false),
+            crate::ui::theme::icons::Icon::ChevR
+        );
+        // Medium is `b-warn`; the change is `text2`; an item without a method reads
+        // "Not chosen" and "—".
+        let light = crate::ui::theme::colors::LIGHT;
+        let s = preview_shapes(&mut page, ws.state(), PAGE);
+        // The first Medium under the header row (the chip reads Medium too).
+        let medium = texts(&s)
+            .into_iter()
+            .find(|t| t.0 == "Medium" && t.1.min.y > 340.0)
+            .expect("Medium cell")
+            .1;
+        let badge = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.contains(medium.center()) && r.rect.height() == 20.0)
+            .expect("Medium badge");
+        assert_eq!(badge.fill, Tone::Warn.colors(&light).1);
+        let color = |s: &[Shape], label: &str| {
+            fn walk(s: &Shape, label: &str) -> Option<eframe::egui::Color32> {
+                match s {
+                    Shape::Text(t) if t.galley.text() == label => Some(
+                        t.override_text_color
+                            .unwrap_or(t.galley.job.sections[0].format.color),
+                    ),
+                    Shape::Vec(v) => v.iter().find_map(|s| walk(s, label)),
+                    _ => None,
+                }
+            }
+            s.iter().find_map(|x| walk(x, label))
+        };
+        assert_eq!(color(&s, Method::Reinstall.change()), Some(light.text2));
+        ws.set_method("vscode", None);
+        let s = preview_shapes(&mut page, ws.state(), PAGE);
+        text(&s, "Not chosen");
+        text(&s, "—");
+        ws.set_method("vscode", Some(Method::Reinstall));
+        // The effects.
+        let effects = |page: &mut MigrationPage, ws: &WorkspaceState| {
+            let s = preview_shapes(page, ws, PAGE);
+            [
+                preview::BACKED_UP,
+                preview::NOT_BACKED_UP,
+                preview::RESTART,
+                preview::GUIDED,
+            ]
+            .map(|line| texts(&s).iter().any(|t| t.0 == line))
+        };
+        assert_eq!(effects(&mut page, ws.state()), [true, false, false, true]);
+        page.backup.overwrite = false;
+        ws.set_dependency("wsl2", Decision::Install);
+        ws.set_method("ps", Some(Method::Skip));
+        ws.set_method("office", Some(Method::Skip));
+        assert_eq!(effects(&mut page, ws.state()), [false, true, true, false]);
+        // The footer.
+        assert_eq!(blocked("preview", &page, ws.state()), None);
+        let [a, b, c] = press(pos2(1070.0, 872.0));
+        foot_on(
+            &ctx,
+            route("preview"),
+            &mut page,
+            PAGE + 48.0,
+            a,
+            ws.state(),
+        );
+        foot_on(
+            &ctx,
+            route("preview"),
+            &mut page,
+            PAGE + 48.0,
+            b,
+            ws.state(),
+        );
+        let (s, _, go) = foot_on(
+            &ctx,
+            route("preview"),
+            &mut page,
+            PAGE + 48.0,
+            c,
+            ws.state(),
+        );
+        text(&s, "Continue to Conflicts");
+        assert_eq!(go, Some(Intent::Go(route("conflicts"))));
+        page.preview.risk = Some(Risk::Low);
+        page.sync(route("validate"), ws.state());
+        assert_eq!(page.preview, preview::PreviewView::default());
+    }
+
+    /// The Validation probe's seed with the decisions the app capture makes on
+    /// Dependencies: WSL 2 skipped, the rest installed.
+    fn preview_ws() -> SimulatedWorkspace {
+        use crate::application::services::workspace::Decision;
+        let mut ws = validate_ws(true);
+        ws.set_dependency("wsl2", Decision::Skip);
+        for id in ["vsbuild", "vcredist", "pgext"] {
+            ws.set_dependency(id, Decision::Install);
+        }
+        ws
+    }
+
+    fn preview_shapes(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        run_on(&ctx, route("preview"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("preview"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Migration Preview, seeded as
+    /// `preview_ws`: the badge, four 276 stats, the search and risk chips, fourteen 57px
+    /// rows in auto-width columns, and the two bottom cards stretched to 204.
+    #[test]
+    fn preview_matches_edge_at_1152() {
+        let ws = preview_ws();
+        let s = preview_shapes(&mut approved(), ws.state(), PAGE);
+        assert_rect_within(&s, [1011.67, 86.0, 140.33, 20.0], 0.02);
+        for x in [0.0, 292.0, 584.0, 876.0] {
+            assert_rect(&s, [x, 160.0, 276.0, 74.0]);
+        }
+        for (x, value) in [
+            (13.0, "14"),
+            (305.0, "182.3 GB"),
+            (597.0, "5"),
+            (889.0, "17"),
+        ] {
+            let at = pos2(x, 191.0);
+            assert!(
+                texts(&s).iter().any(|t| t.0 == value && t.1.min == at),
+                "{value}"
+            );
+        }
+        assert_rect(&s, [0.0, 254.0, 260.0, 32.0]);
+        for r in [
+            [268.0, 257.0, 55.72, 26.0],
+            [329.72, 257.0, 63.25, 26.0],
+            [398.97, 257.0, 84.72, 26.0],
+            [489.69, 257.0, 65.56, 26.0],
+        ] {
+            // Text widths agree within 0.05 (egui keeps advances in 1/64 px).
+            assert_rect_within(&s, r, 0.05);
+        }
+        assert_rect(&s, [0.0, 306.0, 1152.0, 836.0]);
+        for (x, label) in [
+            (61.0, "Item"),
+            (386.53, "Method"),
+            (609.41, "Change on destination"),
+            (963.72, "Risk"),
+            (1059.48, "Conflicts"),
+        ] {
+            // The header row's labels (the stepper has a "Conflicts" too).
+            let th = texts(&s)
+                .into_iter()
+                .find(|t| t.0 == label && t.1.min.y == 315.0)
+                .expect(label);
+            assert!((th.1.min.x - x).abs() < 0.05, "{label}");
+        }
+        for r in 0..14 {
+            let y = 343.5 + 57.0 * r as f32;
+            assert_rect(&s, [13.0, y + 16.5, 24.0, 24.0]);
+        }
+        assert_rect_within(&s, [963.72, 362.5, 39.8, 20.0], 0.05);
+        // The 36px name and size sit 0.5 down in the 37px cell (`vertical-align:middle`).
+        assert_eq!(text(&s, "Visual Studio Code").min, pos2(61.0, 354.0));
+        assert_eq!(text(&s, "412 MB").min, pos2(61.0, 374.0));
+        for r in [[0.0, 1162.0, 568.0, 204.0], [584.0, 1162.0, 568.0, 204.0]] {
+            assert_rect(&s, r);
+        }
+        for (x, y) in [
+            (17.0, 1213.0),
+            (17.0, 1245.0),
+            (17.0, 1277.0),
+            (17.0, 1325.0),
+            (601.0, 1213.0),
+            (601.0, 1261.0),
+            (601.0, 1309.0),
+        ] {
+            assert_rect(&s, [x, y, 24.0, 24.0]);
+        }
+        text(&s, preview::NO_RESTART);
+        text(&s, preview::BACKED_UP);
+        text(&s, preview::GUIDED);
     }
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Package Validation, the recommended

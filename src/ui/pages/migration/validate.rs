@@ -12,7 +12,7 @@ use crate::application::services::workspace::{
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
-use crate::ui::components::surface::{self, stretch_row};
+use crate::ui::components::surface;
 use crate::ui::pages::{Intent, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
@@ -229,41 +229,36 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
 /// Package, Passed, Warnings and Result in `minmax(170px,1fr)` columns (four at 1152,
 /// three and one at 672), each row as tall as its tallest.
 fn stats(ui: &mut Ui, name: &str, summary: ValidationSummary, verdict: &Verdict) {
-    let width = ui.available_width();
-    let columns = (((width + STAT_GAP) / (STAT_MIN + STAT_GAP)).floor() as usize).clamp(1, STATS);
-    let cell = (width - (columns - 1) as f32 * STAT_GAP) / columns as f32;
     let passed = summary.passed.to_string();
     let warnings = summary.warnings.to_string();
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, STAT_GAP);
-        for (row, first) in (0..STATS).step_by(columns).enumerate() {
-            let count = columns.min(STATS - first);
-            let cells: Vec<(f32, f32)> = (0..count)
-                .map(|i| (i as f32 * (cell + STAT_GAP), cell))
-                .collect();
-            stretch_row(ui, ("validate-stats", row), &cells, |i, ui, height| {
-                let min_height = height.unwrap_or(0.0);
-                match first + i {
-                    0 => surface::stat_with(ui, "Package", min_height, |ui| {
-                        let p = theme::palette(ui);
-                        let g = NAME_VALUE.truncated(ui, name, p.text, ui.available_width());
-                        let (rect, _) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), g.size().y),
-                            Sense::hover(),
-                        );
-                        ui.painter().galley(rect.min, g, p.text);
-                    }),
-                    1 => surface::stat(ui, "Passed", &passed, min_height, |_| {}),
-                    2 => surface::stat(ui, "Warnings", &warnings, min_height, |_| {}),
-                    _ => surface::stat_with(ui, "Result", min_height, |ui| {
-                        ui.add_space(RESULT_BADGE_GAP);
-                        ui.horizontal(|ui| badge::badge(ui, verdict.tone, None, verdict.label));
-                        ui.add_space(RESULT_BAR_GAP);
-                        // The bar takes the result's color once it is done (`sum.bar`).
-                        surface::bar(ui, summary.percent as f32, verdict.bar, false);
-                    }),
-                };
-            });
-        }
-    });
+    surface::auto_fit(
+        ui,
+        "validate-stats",
+        STATS,
+        STAT_MIN,
+        STAT_GAP,
+        |i, ui, height| {
+            let min_height = height.unwrap_or(0.0);
+            match i {
+                0 => surface::stat_with(ui, "Package", min_height, |ui| {
+                    let p = theme::palette(ui);
+                    let g = NAME_VALUE.truncated(ui, name, p.text, ui.available_width());
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), g.size().y),
+                        Sense::hover(),
+                    );
+                    ui.painter().galley(rect.min, g, p.text);
+                }),
+                1 => surface::stat(ui, "Passed", &passed, min_height, |_| {}),
+                2 => surface::stat(ui, "Warnings", &warnings, min_height, |_| {}),
+                _ => surface::stat_with(ui, "Result", min_height, |ui| {
+                    ui.add_space(RESULT_BADGE_GAP);
+                    ui.horizontal(|ui| badge::badge(ui, verdict.tone, None, verdict.label));
+                    ui.add_space(RESULT_BAR_GAP);
+                    // The bar takes the result's color once it is done (`sum.bar`).
+                    surface::bar(ui, summary.percent as f32, verdict.bar, false);
+                }),
+            };
+        },
+    );
 }
