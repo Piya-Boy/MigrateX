@@ -123,7 +123,7 @@ impl MigrationJob {
 /// - Completed otherwise. Items the user chose to skip do not count against it.
 ///
 /// Partial success is never reported as full success (`SPEC.md` §18).
-fn summarize(outcomes: impl IntoIterator<Item = CompletionState>) -> JobState {
+pub(crate) fn summarize(outcomes: impl IntoIterator<Item = CompletionState>) -> JobState {
     let (mut attempted, mut failed, mut not_full) = (0, 0, false);
     for outcome in outcomes {
         match outcome {
