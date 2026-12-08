@@ -29,18 +29,18 @@ Compared 2026-12-09.
   - A new source keeps the selection (`setSrc`); New Migration clears it (`freshW`).
 - **Filters, sort and the open drawer are page state (`ItemsView`).** They start over whenever the wizard leaves the step, as the component's state does when it unmounts.
 - **Table columns now follow CSS min-content.** `Table` measured min-content by laying text out at width 0, and egui breaks a word that does not fit while a browser lets it overflow. That made every column's min-content a single glyph.
-  - `typography::min_content` lays each unbreakable piece on its own line: words, split after a hyphen. Nowrap labels (no wrap width) stay whole.
+  - Text now wraps by CSS line breaking (`typography::css_breaks`, since `methods.md`): a word wider than the line overflows whole, so text laid out at width 0 is min-content. Nowrap labels (no wrap width) stay whole.
   - This fixes the 672 table, which had overflowed by 58px. `.rowbtn` names wrap in their cell.
 - **`tests/architecture.rs` blanks string literal contents before looking for `unsafe` and crate names.** The fixture note "Copying the data directory is unsafe." is UI text, not code. Char literals `'"'` and `'\"'` do not open a string.
 
 ### Deviations
 
-- PLACEHOLDER: steps 5 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
-- Thai text stays whole at min-content: Edge breaks Thai by dictionary, egui cannot. The one Thai name is narrower than the widest word in its column, so no width changes.
+- PLACEHOLDER: steps 6 to 16 (5 since `methods.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- Thai text has no break opportunities in the app (spaces and hyphens only, since `methods.md`): Edge breaks Thai by dictionary. A Thai run stays whole at min-content and in every wrap, so a run longer than its line overflows. The one Thai name is narrower than the widest word in its column, so no width changes.
 
 ### Approximations
 
-- **Font shaping.** egui lays some lines out a few pixels wider than Edge does (likely GPOS kerning, which egui does not apply): at the callout's 371px width, egui wraps the Adobe Photoshop 2024 note after "sign in" where Edge keeps "to" on the first line. Chips and columns move by fractions of a pixel for the same reason.
+- **Glyph widths.** Chips and columns move by fractions of a pixel: egui's advances differ slightly from Edge's. The drawer callout used to wrap after "sign in" where Edge keeps "to"; the cause was egui's wrapping of a trailing space, not shaping, and since `methods.md` it wraps as Edge does (screenshot 2026-12-09).
 - `<b>` renders in Inter Bold from egui; glyph edges differ from Edge's, as elsewhere.
 
 ### Not Compared

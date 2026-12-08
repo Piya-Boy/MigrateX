@@ -56,6 +56,8 @@ pub enum Width {
 pub struct Col {
     pub width: Width,
     pub min: f32,
+    /// `max-width` on its cells: caps the column's preferred width.
+    pub max: f32,
     pub right: bool,
 }
 
@@ -63,6 +65,7 @@ impl Col {
     pub const AUTO: Self = Self {
         width: Width::Auto,
         min: 0.0,
+        max: f32::INFINITY,
         right: false,
     };
     /// `.num`: right-aligned.
@@ -91,12 +94,17 @@ impl Col {
         self.min = min;
         self
     }
+
+    pub const fn max(mut self, max: f32) -> Self {
+        self.max = max;
+        self
+    }
 }
 
 /// Each column's preferred width: max-content, raised to its `min-width`, its set or
 /// percent width, and its min-content.
 fn max_widths(cols: &[Col], widest: &[f32], narrowest: &[f32], total: f32) -> Vec<f32> {
-    let floor = |i: usize, w: f32| w.max(cols[i].min).max(narrowest[i]);
+    let floor = |i: usize, w: f32| w.min(cols[i].max).max(cols[i].min).max(narrowest[i]);
     cols.iter()
         .enumerate()
         .map(|(i, c)| match c.width {
@@ -215,9 +223,8 @@ impl<'a> Table<'a> {
         let mut min_content = |c: usize, ui: &mut Ui| {
             let mut w = sizes[0][c].x;
             for r in 0..self.rows {
-                let min = typography::min_content(|| {
-                    measure(ui, ("min", r, c), 0.0, |ui| cell(ui, r, c))
-                });
+                // Laid out at 0, text wraps at every opportunity (min-content).
+                let min = measure(ui, ("min", r, c), 0.0, |ui| cell(ui, r, c));
                 w = w.max(min.x);
             }
             w + 2.0 * PAD_X
@@ -346,6 +353,14 @@ fn measure(
     child.spacing_mut().item_spacing = Vec2::ZERO;
     add(&mut child);
     child.min_rect().size()
+}
+
+/// The width of a `width:100%` control in a cell (`.select.w-full`): its intrinsic
+/// width while the table measures max-content, none at min-content (a form control
+/// with a percentage width is compressible), and the cell's width when drawn.
+pub fn fill_width(ui: &Ui, intrinsic: f32) -> f32 {
+    let avail = ui.available_width();
+    if avail >= UNBOUNDED { intrinsic } else { avail }
 }
 
 /// A header label: 12px 500 `text3`, one line.

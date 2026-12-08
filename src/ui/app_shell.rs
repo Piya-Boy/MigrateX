@@ -167,6 +167,14 @@ impl Shell {
                 });
             }
             Intent::ClearSelection => ws.clear_selection(),
+            Intent::SetMethod(id, method) => ws.set_method(&id, method),
+            Intent::ApplyRecommendedMethods => {
+                let notice = ws.apply_recommended_methods();
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
             Intent::RevalidateScan => {
                 let notice = ws.revalidate_scan();
                 self.toasts.push(Toast {
@@ -814,7 +822,7 @@ mod tests {
         fn walk(s: &Shape, out: &mut Vec<(String, Rect)>) {
             match s {
                 Shape::Text(t) => out.push((
-                    t.galley.text().to_owned(),
+                    crate::ui::pages::test_support::unwrapped(t.galley.text()),
                     Rect::from_min_size(t.pos, t.galley.size()),
                 )),
                 Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -1461,6 +1469,33 @@ mod tests {
             shell.toasts.last().map(|t| t.notice.text.as_str()),
             Some("Recommended items selected. Secrets stay unselected on purpose.")
         );
+        shell.apply(
+            Intent::SetMethod(
+                "git".into(),
+                Some(crate::application::services::workspace::Method::Export),
+            ),
+            &mut ws,
+        );
+        shell.apply(Intent::ApplyRecommendedMethods, &mut ws);
+        assert_eq!(
+            shell.toasts.last().map(|t| t.notice.text.as_str()),
+            Some("Recommended methods applied to unset items. Review each row before continuing.")
+        );
+        let method = |ws: &SimulatedWorkspace, id: &str| {
+            ws.state()
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .and_then(|i| i.method)
+        };
+        assert_eq!(
+            method(&ws, "git"),
+            Some(crate::application::services::workspace::Method::Export)
+        );
+        assert_eq!(
+            method(&ws, "pg"),
+            Some(crate::application::services::workspace::Method::Dump)
+        );
         shell.apply(Intent::NewMigration, &mut ws);
         assert_eq!(selected(&ws), 0);
     }
@@ -1556,7 +1591,10 @@ mod tests {
             .shapes
             .iter()
             .find_map(|c| match &c.shape {
-                Shape::Text(t) if t.galley.text() == "5 online · 1 offline" => {
+                Shape::Text(t)
+                    if crate::ui::pages::test_support::unwrapped(t.galley.text())
+                        == "5 online · 1 offline" =>
+                {
                     Some((t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
                 }
                 _ => None,

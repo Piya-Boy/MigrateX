@@ -5,12 +5,17 @@
 
 mod diagnostics;
 mod items;
+mod methods;
 mod scanner;
 mod start;
 
 use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::application::services::workspace::{DeviceRole, RunStatus, WorkspaceState};
+use std::borrow::Cow;
+
+use crate::application::services::workspace::{
+    DeviceRole, RunStatus, WorkspaceState, unset_methods,
+};
 use crate::application::use_cases::choose_devices::{DeviceChoice, SetupBlocker};
 use crate::ui::components::badge::Tone;
 use crate::ui::components::button::{self, Button, Kind};
@@ -177,6 +182,7 @@ pub fn show(
         "diagnostics" => diagnostics::show(ui, page, ws),
         "scan" => scanner::show(ui, page, ws),
         "items" => items::show(ui, page, ws),
+        "methods" => methods::show(ui, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -250,7 +256,22 @@ fn placeholder(ui: &mut Ui, route: Route) {
 }
 
 /// Why Continue is disabled on `key`, if it is (`gate`).
-fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<&'static str> {
+fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<Cow<'static, str>> {
+    if key == "methods" {
+        // `stepGate`, word for word: "1 selected item still need…" as in the mockup.
+        let unset = unset_methods(&ws.items);
+        let plural = if unset == 1 { "" } else { "s" };
+        return (unset > 0).then(|| {
+            Cow::Owned(format!(
+                "{unset} selected item{plural} still need a migration method."
+            ))
+        });
+    }
+    fixed_blocker(key, page, ws).map(Cow::Borrowed)
+}
+
+/// The steps whose reason is fixed text.
+fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<&'static str> {
     match key {
         "start" => page.choice.blocker(&ws.devices).map(|b| match b {
             SetupBlocker::NotChosen => "Choose a source and a destination.",
@@ -309,7 +330,9 @@ pub fn footer(
     let Some(next) = STEPS.get(index + 1) else {
         return (0.0, None);
     };
-    let text = reason.map_or_else(|| format!("Ready. Next: {}", next.title), str::to_owned);
+    let text = reason
+        .as_deref()
+        .map_or_else(|| format!("Ready. Next: {}", next.title), str::to_owned);
     let next_label = format!("Continue to {}", next.label);
     // The buttons keep their width; the reason takes the rest and wraps in it.
     let inner = area.width() - 2.0 * FOOT_PAD_X;
@@ -419,10 +442,11 @@ mod tests {
 
     use super::diagnostics::{BLOCKED_DETAIL, COPIED};
     use super::items::{CLEAR, ItemsView, NO_MATCH, RECOMMENDED, Sort, SortKey, visible};
+    use super::methods::{self, method_note};
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
-    use crate::application::services::workspace::Workspace;
+    use crate::application::services::workspace::{Method, Workspace};
     use crate::ui::pages::test_support::{assert_near, rects, text, texts};
 
     /// The 1152px page at the 1440 window (Edge: `board_probe.py Main.dc.html … 1464`).
@@ -781,19 +805,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 4;
-        let (s, _, _) = foot(&ctx, route("methods"), &mut page, vec![]);
+        page.max_step = 5;
+        let (s, _, _) = foot(&ctx, route("deps"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Dependencies");
+        text(&s, "Continue to Package");
         assert_eq!(
-            click_foot(&ctx, route("methods"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("deps"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("methods"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("items")))
+            click_foot(&ctx, route("deps"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("methods")))
         );
-        assert_eq!(page.max_step, 4);
+        assert_eq!(page.max_step, 5);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -804,21 +828,21 @@ mod tests {
     fn blocked_reasons_follow_the_choice() {
         let ws = SimulatedWorkspace::new(1);
         let mut page = approved();
-        assert_eq!(blocked("start", &page, ws.state()), None);
+        assert_eq!(blocked("start", &page, ws.state()).as_deref(), None);
         page.choice.destination = Some("d1".into());
         assert_eq!(
-            blocked("start", &page, ws.state()),
+            blocked("start", &page, ws.state()).as_deref(),
             Some("Source and destination must be different devices.")
         );
         page.choice.source = Some("d2".into());
         page.choice.destination = Some("d3".into());
         assert_eq!(
-            blocked("start", &page, ws.state()),
+            blocked("start", &page, ws.state()).as_deref(),
             Some("The source device is offline. Reconnect it to continue.")
         );
         page.choice.source = None;
         assert_eq!(
-            blocked("start", &page, ws.state()),
+            blocked("start", &page, ws.state()).as_deref(),
             Some("Choose a source and a destination.")
         );
     }
@@ -1404,6 +1428,263 @@ mod tests {
         rows.into_iter().map(|r| r.1).collect()
     }
 
+    /// The mockup's recommended selection, Visual Studio Code reinstalled and
+    /// PostgreSQL skipped: the state the Methods probe seeds.
+    fn methods_ws() -> SimulatedWorkspace {
+        let ids = [
+            "vscode",
+            "git",
+            "node",
+            "rust",
+            "python",
+            "docker",
+            "pg",
+            "ps",
+            "office",
+            "chrome",
+            "terminal",
+            "psprofile",
+            "docs",
+            "projects",
+        ]
+        .map(String::from);
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.set_selected(&ids, true);
+        ws.set_method("vscode", Some(Method::Reinstall));
+        ws.set_method("pg", Some(Method::Skip));
+        ws
+    }
+
+    /// Two frames of Migration Methods over `ws`.
+    fn methods_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        run_on(&ctx, route("methods"), &mut page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("methods"), &mut page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Clicks each point in turn on Migration Methods (one idle frame after each, so a
+    /// popup opens); returns the intents asked for.
+    fn click_methods(ws: &WorkspaceState, clicks: &[Pos2]) -> Vec<Intent> {
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        let route = route("methods");
+        run_on(&ctx, route, &mut page, PAGE, vec![], ws);
+        let mut intents = Vec::new();
+        for &at in clicks {
+            let [a, b, c] = press(at);
+            for events in [a, b, c, vec![]] {
+                intents.extend(run_on(&ctx, route, &mut page, PAGE, events, ws).1);
+            }
+        }
+        intents
+    }
+
+    /// Edge, `Main.dc.html` in the wizard at 1464 on Methods with the recommended items
+    /// selected, Visual Studio Code reinstalled and PostgreSQL skipped.
+    #[test]
+    fn methods_match_edge_at_1152() {
+        let ws = methods_ws();
+        let s = methods_shapes(ws.state(), PAGE);
+        assert_rect_within(&s, [888.92, 86.0, 263.08, 32.0], 0.05);
+        assert_rect(&s, [0.0, 160.0, 1152.0, 62.0]);
+        assert_rect(&s, [0.0, 242.0, 1152.0, 903.0]);
+        // Columns from max-content: egui's glyph widths move them by a fraction.
+        for (label, x) in [
+            ("Item", 13.0),
+            ("Recommended", 270.2),
+            ("Method", 475.67),
+            ("What will happen", 799.58),
+        ] {
+            let found = texts(&s)
+                .into_iter()
+                .any(|t| t.0 == label && (t.1.min.x - x).abs() <= 0.15 && t.1.min.y == 251.0);
+            assert!(found, "{label} at {x}");
+        }
+        for y in [
+            294.0, 353.0, 410.0, 467.0, 524.0, 581.0, 640.0, 699.0, 756.0, 813.0, 870.0, 937.0,
+            1004.0, 1061.0,
+        ] {
+            assert_rect_within(&s, [475.67, y, 299.91, 32.0], 0.25);
+        }
+        let name = text(&s, "Visual Studio Code");
+        assert_near(&[name.min.x, name.min.y], &[13.0, 292.0], 0.1);
+        text(&s, "Application · 412 MB");
+        let note = text(&s, method_note(Method::Reinstall));
+        assert_near(&[note.min.y, note.width()], &[290.0, 308.38], 0.1);
+        text(&s, method_note(Method::Skip));
+        assert_eq!(
+            texts(&s)
+                .iter()
+                .filter(|t| t.0 == "Choose a method to see what will happen.")
+                .count(),
+            12
+        );
+        let footer = text(&s, "2 of 14 methods chosen");
+        assert_near(&[footer.min.x, footer.min.y], &[17.0, 1116.0], 0.1);
+        let hint = text(
+            &s,
+            "Items set to “Skip this item” are kept in the report as Skipped.",
+        );
+        assert_near(&[hint.max.x, hint.min.y], &[1135.0, 1117.0], 0.1);
+    }
+
+    /// Edge at 984: the columns shrink, names, captions and notes wrap, and each row's
+    /// height follows its tallest cell, the select centered in it.
+    #[test]
+    fn methods_match_edge_at_672() {
+        let ws = methods_ws();
+        let s = methods_shapes(ws.state(), NARROW);
+        assert_rect_within(&s, [0.0, 174.0, 263.08, 32.0], 0.05);
+        assert_rect(&s, [0.0, 226.0, 672.0, 80.0]);
+        assert_rect(&s, [0.0, 326.0, 672.0, 1703.0]);
+        for y in [
+            418.0, 539.0, 654.0, 783.0, 912.0, 1027.0, 1138.0, 1255.0, 1362.0, 1469.0, 1582.0,
+            1705.0, 1822.0, 1923.0,
+        ] {
+            assert_rect_within(&s, [324.33, y, 207.66, 32.0], 0.05);
+        }
+        assert_rect_within(&s, [118.86, 424.5, 168.36, 20.0], 0.05);
+        // The note wraps where Edge wraps it: six lines in the 103px column.
+        let note = text(&s, method_note(Method::Reinstall));
+        assert_near(
+            &[note.min.x, note.min.y, note.height()],
+            &[555.98, 374.0, 120.0],
+            0.05,
+        );
+        let python = text(&s, "Python 3.12 + virtualenvs");
+        assert_near(&[python.height()], &[60.0], 0.0);
+        let footer = text(&s, "2 of 14 methods chosen");
+        assert_near(&[footer.min.y], &[2000.0], 0.1);
+        let hint = text(
+            &s,
+            "Items set to “Skip this item” are kept in the report as Skipped.",
+        );
+        assert_near(&[hint.min.x, hint.min.y], &[307.92, 2001.0], 0.05);
+    }
+
+    /// Each row offers its own methods, the recommended one marked; the last column
+    /// says what the chosen one does.
+    #[test]
+    fn methods_offer_only_what_works() {
+        let ws = methods_ws();
+        let item = |id: &str| {
+            ws.state()
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .expect("in the catalog")
+        };
+        assert_eq!(
+            methods::options(item("git")),
+            [
+                "Choose a method…",
+                "Reinstall + restore settings (recommended)",
+                "Export / import configuration",
+                "Skip this item",
+            ]
+        );
+        assert_eq!(
+            methods::options(item("pg"))[1..2],
+            ["Dump & restore data (recommended)"]
+        );
+        for (m, start) in [
+            (Method::Export, "Exports configuration"),
+            (Method::Copy, "Copies files"),
+            (Method::Dump, "Creates a consistent dump"),
+            (Method::Guided, "MigrateX gives a step-by-step"),
+            (Method::Skip, "Nothing is done"),
+            (Method::Reinstall, "Installs the current version"),
+        ] {
+            assert!(method_note(m).starts_with(start), "{m:?}");
+        }
+    }
+
+    /// Apply asks once, only while a row is unset; picking from a row's menu sets that
+    /// row's method, and "Choose a method…" clears it.
+    #[test]
+    fn methods_controls_ask_once() {
+        let ws = methods_ws();
+        let apply = pos2(1020.0, 102.0);
+        assert_eq!(
+            click_methods(ws.state(), &[apply]),
+            [Intent::ApplyRecommendedMethods]
+        );
+        let mut all = methods_ws();
+        all.apply_recommended_methods();
+        assert!(click_methods(all.state(), &[apply]).is_empty());
+        // Git's select (second row), then the entry in its menu.
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        let route = route("methods");
+        run_on(&ctx, route, &mut page, PAGE, vec![], ws.state());
+        for events in press(pos2(600.0, 369.0)) {
+            run_on(&ctx, route, &mut page, PAGE, events, ws.state());
+        }
+        let (out, _) = run_on(&ctx, route, &mut page, PAGE, vec![], ws.state());
+        let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        // The menu, under the select (the same label is also a Recommended badge).
+        let export = texts(&shapes)
+            .into_iter()
+            .find(|t| t.0 == "Export / import configuration" && t.1.min.x > 475.0)
+            .expect("menu entry");
+        let mut intents = Vec::new();
+        for events in press(export.1.center()) {
+            intents.extend(run_on(&ctx, route, &mut page, PAGE, events, ws.state()).1);
+        }
+        assert_eq!(
+            intents,
+            [Intent::SetMethod("git".into(), Some(Method::Export))]
+        );
+        // Visual Studio Code is set; its menu's first entry unsets it.
+        for events in press(pos2(600.0, 310.0)) {
+            run_on(&ctx, route, &mut page, PAGE, events, ws.state());
+        }
+        let (out, _) = run_on(&ctx, route, &mut page, PAGE, vec![], ws.state());
+        let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let choose = texts(&shapes)
+            .into_iter()
+            // The menu's first entry, between the select (to 326) and Git's row label.
+            .find(|t| t.0 == "Choose a method…" && t.1.min.y > 326.0 && t.1.min.y < 352.0)
+            .expect("menu entry");
+        let mut intents = Vec::new();
+        for events in press(choose.1.center()) {
+            intents.extend(run_on(&ctx, route, &mut page, PAGE, events, ws.state()).1);
+        }
+        assert_eq!(intents, [Intent::SetMethod("vscode".into(), None)]);
+    }
+
+    /// Nothing selected: the empty state's button goes back to Item Selection, and the
+    /// footer counts the rows still unset.
+    #[test]
+    fn methods_without_items_and_the_gate() {
+        let none = SimulatedWorkspace::new(1);
+        let s = methods_shapes(none.state(), PAGE);
+        text(&s, "No items selected");
+        text(&s, "Go back and select the items to migrate.");
+        let back = text(&s, methods::BACK_TO_ITEMS);
+        assert_eq!(
+            click_methods(none.state(), &[back.center()]),
+            [Intent::Go(route("items"))]
+        );
+        assert!(texts(&s).iter().all(|t| t.0 != "Item"));
+        let page = MigrationPage::default();
+        assert_eq!(blocked("methods", &page, none.state()), None);
+        let mut ws = methods_ws();
+        assert_eq!(
+            blocked("methods", &page, ws.state()).as_deref(),
+            Some("12 selected items still need a migration method.")
+        );
+        ws.apply_recommended_methods();
+        assert_eq!(blocked("methods", &page, ws.state()), None);
+        ws.set_method("git", None);
+        assert_eq!(
+            blocked("methods", &page, ws.state()).as_deref(),
+            Some("1 selected item still need a migration method.")
+        );
+    }
+
     /// Edge, `Main.dc.html` in the wizard at 1464 on Items, nothing selected: the header
     /// actions under the subtitle, the toolbar on three lines, and the table by name.
     #[test]
@@ -1737,10 +2018,13 @@ mod tests {
         let ws = SimulatedWorkspace::new(1);
         let page = MigrationPage::default();
         assert_eq!(
-            blocked("items", &page, ws.state()),
+            blocked("items", &page, ws.state()).as_deref(),
             Some("Select at least one item to migrate.")
         );
-        assert_eq!(blocked("items", &page, picked(&["git"]).state()), None);
+        assert_eq!(
+            blocked("items", &page, picked(&["git"]).state()).as_deref(),
+            None
+        );
         let ctx = ctx();
         let mut page = MigrationPage {
             items: ItemsView {

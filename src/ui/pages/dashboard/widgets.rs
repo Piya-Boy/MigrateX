@@ -42,8 +42,6 @@ const HAIRLINE: f32 = 1.0;
 const ICO: f32 = 32.0;
 const ICO_GLYPH: f32 = 16.0;
 const ATTENTION_GLYPH: f32 = 15.0;
-/// How far inside its flex width a shrunk caption item wraps (`icon_caption`).
-pub(super) const SHRUNK_WRAP_INSET: f32 = 1.0;
 /// The device status column, `width:72px`.
 const STATUS_WIDTH: f32 = 72.0;
 /// Icons in `.btn-s`, the overview tiles, and the timeline: `size="13"`.
@@ -242,12 +240,11 @@ fn icon_caption(ui: &mut Ui, icon: Icon, size: f32, parts: &[&str]) {
         .collect();
     let room = width - size - SPACE_1_5 * parts.len() as f32;
     let sizes = flex_shrink(&basis, &min, room);
-    // Unshrunk text keeps its line. Shrunk text must break, as it does in the browser,
-    // but egui wraps only past `width + 0.5` and its glyphs run a little narrower than
-    // Edge's: wrap a pixel inside, never below the longest word.
+    // Unshrunk text keeps its line; shrunk text wraps at its flex width, never below
+    // its longest word.
     let galleys: Vec<_> = (0..parts.len())
         .map(|i| {
-            let wrap = (sizes[i] < basis[i]).then(|| (sizes[i] - SHRUNK_WRAP_INSET).max(min[i]));
+            let wrap = (sizes[i] < basis[i]).then(|| sizes[i].max(min[i]));
             T_CAP.galley(ui, parts[i], color, wrap)
         })
         .collect();

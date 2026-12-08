@@ -34,8 +34,6 @@ const ADD_MENU_WIDTH: f32 = 240.0;
 const WIDGET_ICON: f32 = 16.0;
 const WIDGET_HEADER_HEIGHT: f32 = 20.0;
 pub(super) const EDIT_HEADER_HEIGHT: f32 = 32.0;
-/// How far past its wrap width egui keeps text on one row.
-const EGUI_WRAP_SLACK: f32 = 1.0;
 /// `.card-h{gap:8px}`.
 const HEADER_ITEM_GAP: f32 = SPACE_2;
 /// `section.card` border, inside its rect.
@@ -312,17 +310,8 @@ impl HeaderLayout {
             .map(|w| measure(w).x)
             .fold(0.0, f32::max);
         let title = room.clamp(longest_word, natural.x.max(longest_word));
-        // A line's trailing space hangs past the browser's line end, but egui wraps a
-        // space that does not fit onto a row of its own: give it room for one. A title
-        // shrunk by less than a space must still break, and egui keeps a row up to a
-        // pixel past its wrap width: stay a pixel inside that, never below the longest
-        // word.
-        let space = measure("x x").x - measure("xx").x;
-        let wrap = (title < natural.x).then(|| {
-            (title + space)
-                .min(natural.x - EGUI_WRAP_SLACK - widgets::SHRUNK_WRAP_INSET)
-                .max(longest_word)
-        });
+        // Shrunk below its natural width, the title wraps there (CSS line breaking).
+        let wrap = (title < natural.x).then_some(title);
         let lines = typography::T_CARD
             .galley(ui, slot.id.title(), p.text, wrap)
             .size()

@@ -16,11 +16,17 @@ pub fn rects(shapes: &[Shape]) -> Vec<eframe::egui::epaint::RectShape> {
     out
 }
 
+/// A wrapped galley's text as written: the line breaks put back as the spaces they
+/// replaced (none after a hyphen).
+pub fn unwrapped(text: &str) -> String {
+    text.replace("-\n", "-").replace('\n', " ")
+}
+
 pub fn texts(shapes: &[Shape]) -> Vec<(String, Rect)> {
     fn walk(s: &Shape, out: &mut Vec<(String, Rect)>) {
         match s {
             Shape::Text(t) => out.push((
-                t.galley.text().to_owned(),
+                unwrapped(t.galley.text()),
                 Rect::from_min_size(t.pos, t.galley.size()),
             )),
             Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
