@@ -69,7 +69,8 @@ pub struct Plugin {
     permissions: Vec<Declared>,
     enabled: bool,
     pinned: bool,
-    /// Versions installed before, oldest first, without the current one.
+    /// Versions installed before, in the order they were replaced, without the
+    /// current one.
     history: Vec<String>,
 }
 
@@ -201,7 +202,8 @@ impl Plugin {
         self.pinned
     }
 
-    /// Versions installed before, oldest first, without the current one.
+    /// Versions installed before, in the order they were replaced, without the
+    /// current one.
     pub fn history(&self) -> &[String] {
         &self.history
     }

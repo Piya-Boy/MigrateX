@@ -143,3 +143,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-08 | 13 Restore: engine core for user environment variables (ADR 0005); 15 Blocked on Q-004 (plugin runtime) | In Progress | merge of feature/restore-variables
 2026-12-08 | 13 Restore: review fix | In Progress | restore runs once per job (a second call wrote, then lost the rollback value); payloads must be listed in the package and name the approved variable; 15 split: permission model Pending, runtime host Blocked (Q-004).
 2026-12-08 | 15 Plugins: version pinning, rollback, safe plugin ids; permission model found Completed by item 2 | In Progress | merge of feature/plugin-versions
+
+2026-12-08 | 15 Plugins: review docs fix | In Progress | history order wording; channels and resource limits tracked; item 2 row points to update/roll_back.
