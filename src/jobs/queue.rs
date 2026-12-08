@@ -191,10 +191,15 @@ impl JobQueue {
             .count()
     }
 
-    /// A worker started for the job: it keeps the job's slot until [`Self::release`].
+    /// A worker started for the job, which must be preparing or running: it keeps the
+    /// job's slot until [`Self::release`].
     pub fn hold(&mut self, id: &JobId) -> Result<(), QueueError> {
-        self.find(id)
+        let job = self
+            .job(id)
             .ok_or_else(|| QueueError::UnknownJob(id.clone()))?;
+        if !matches!(job.state(), JobState::Preparing | JobState::Running) {
+            return Err(QueueError::WrongState(id.clone(), job.state()));
+        }
         if !self.held.contains(id) {
             self.held.push(id.clone());
         }
@@ -617,6 +622,11 @@ mod tests {
     #[test]
     fn a_worker_keeps_its_slot_until_it_stops() {
         let mut queue = queue(1, &["a", "b"]);
+        assert_eq!(
+            queue.hold(&id("a")),
+            Err(QueueError::WrongState(id("a"), JobState::Pending)),
+            "a queued job has no worker"
+        );
         queue.start_next(&devices(), UNIX_EPOCH).expect("started");
         queue
             .run(&id("a"), &destination(), UNIX_EPOCH)
@@ -655,8 +665,11 @@ mod tests {
     #[test]
     fn a_failed_job_is_retried_only_once_its_worker_stopped() {
         let mut queue = queue(2, &["a"]);
-        failed(&mut queue, "a");
+        queue
+            .start(&id("a"), &destination(), UNIX_EPOCH)
+            .expect("started");
         queue.hold(&id("a")).expect("held");
+        queue.fail(&id("a"), UNIX_EPOCH).expect("failed");
         let retry = |queue: &mut JobQueue| {
             queue.retry(&id("a"), id("a2"), &source(), &destination(), &snapshot())
         };
