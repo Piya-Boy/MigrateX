@@ -445,6 +445,9 @@ mod tests {
         p.update("2.2.0", vec![]).expect("updated");
         assert_eq!(p.limits(), wider);
         assert_eq!(p.channel(), &ReleaseChannel::Stable);
+        p.roll_back("2.1.0", vec![]).expect("rolled back");
+        assert_eq!(p.limits(), wider);
+        assert_eq!(p.channel(), &ReleaseChannel::Stable);
         assert_eq!(ChannelName::new(" "), None);
         let team = ChannelName::new("team-qa").expect("named");
         assert_eq!(team.as_str(), "team-qa");
