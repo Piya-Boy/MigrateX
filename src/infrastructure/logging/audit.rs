@@ -7,9 +7,11 @@
 //! inserted, deleted, or reordered entry. It does not detect lost entries at the end of
 //! the log, or a whole log rewritten by someone who can write to it: the hash has no key.
 //!
-//! Events carry constant codes and ids only, never free text, so no secret can be logged.
-//! A plugin's subject is `<id>:<version>`; plugin ids cannot hold `:`. Subjects are
-//! percent-encoded, so a tab or line break in an id or version cannot forge an entry.
+//! Events carry constant codes, ids and plugin versions only, so no secret can be
+//! logged. A plugin's subject is `<id>:<version>`; plugin ids cannot hold `:`. A version
+//! is untrusted text from the plugin's source: bounded in length (`MAX_VERSION_LEN`) so
+//! its line always fits. Subjects are percent-encoded, so a tab or line break in an id
+//! or version cannot forge an entry.
 
 use std::fmt;
 use std::io::{self, BufRead, Read, Write};
@@ -340,6 +342,30 @@ mod tests {
         assert!(lines[1].starts_with("1\t1001\tentry-open-failed\tsecurity/0.bin\t-\t"));
         assert!(lines[2].starts_with("2\t1002\tintegrity-failed\tenvironments/1.json\t-\t"));
         assert_eq!(verify(log.as_bytes()).expect("valid").entries, 3);
+    }
+
+    /// The longest id and version, every version byte encoded as `%XX`, still fit a line.
+    #[test]
+    fn the_longest_plugin_event_fits_a_line() {
+        use crate::domain::entities::plugin::{MAX_ID_LEN, MAX_VERSION_LEN};
+        let event = SecurityEvent::Plugin {
+            action: PluginAction::RolledBack,
+            id: "a".repeat(MAX_ID_LEN),
+            version: "~".repeat(MAX_VERSION_LEN),
+            trust: PluginTrust::Unverified,
+        };
+        let mut log = AuditLog::new(
+            Vec::new(),
+            ChainEnd {
+                entries: u64::MAX - 1,
+                last_hash: [0; 32],
+            },
+        );
+        log.record(
+            UNIX_EPOCH + Duration::from_millis(253_402_300_799_999),
+            &event,
+        )
+        .expect("fits");
     }
 
     #[test]
