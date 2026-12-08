@@ -111,10 +111,13 @@ impl std::error::Error for RestoreError {}
 pub enum ItemResult {
     /// The user skipped the item in the plan.
     SkippedByUser,
-    /// Written. `previous` is the destination's value before, `None` if it was not set,
-    /// kept for rollback (`SPEC.md` §11, `SECURITY.md` §14).
+    /// Written. `previous` is the destination's value before, `None` if it was not set;
+    /// with `name` and `written` it is what [`roll_back`] needs (`SPEC.md` §11,
+    /// `SECURITY.md` §14).
     Written {
+        name: String,
         previous: Option<ComponentValue>,
+        written: ComponentValue,
     },
     /// The destination already holds the value, or every PATH entry.
     AlreadyPresent,
@@ -274,6 +277,73 @@ pub fn restore(
     })
 }
 
+/// What rolling one written variable back did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RollbackResult {
+    /// The value from before the restore is back.
+    Restored,
+    /// The variable did not exist before the restore and is removed again.
+    Removed,
+    /// The destination already holds what it held before the restore.
+    AlreadyAsBefore,
+    /// The value changed after the restore. It is left as it is: a later change is
+    /// never overwritten (`SPEC.md` §12).
+    ChangedSinceRestore,
+    ReadFailed(StoreError),
+    WriteFailed(StoreError),
+}
+
+/// Rolls back every variable `report` says was written, newest first. Each value is
+/// read first and put back only while it still holds what the restore wrote. The job's
+/// outcomes are not changed: the report of the rollback says what was undone.
+pub fn roll_back(
+    report: &RestoreReport,
+    store: &mut dyn VariableStore,
+) -> Vec<(ItemId, RollbackResult)> {
+    report
+        .items
+        .iter()
+        .rev()
+        .filter_map(|item| match &item.result {
+            ItemResult::Written {
+                name,
+                previous,
+                written,
+            } => Some((
+                item.item.clone(),
+                roll_back_variable(name, previous.as_ref(), written, store),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn roll_back_variable(
+    name: &str,
+    previous: Option<&ComponentValue>,
+    written: &ComponentValue,
+    store: &mut dyn VariableStore,
+) -> RollbackResult {
+    let current = match store.read_variable(name) {
+        Ok(current) => current,
+        Err(e) => return RollbackResult::ReadFailed(e),
+    };
+    if current.as_ref() == previous {
+        return RollbackResult::AlreadyAsBefore;
+    }
+    if current.as_ref() != Some(written) {
+        return RollbackResult::ChangedSinceRestore;
+    }
+    let (result, done) = match previous {
+        Some(value) => (store.write_variable(name, value), RollbackResult::Restored),
+        None => (store.remove_variable(name), RollbackResult::Removed),
+    };
+    match result {
+        Ok(()) => done,
+        Err(e) => RollbackResult::WriteFailed(e),
+    }
+}
+
 /// The user's answer after a guided manual step (`Manual` method).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManualStep {
@@ -339,7 +409,11 @@ fn restore_variable(
         }
     };
     match store.write_variable(&payload.name, &next) {
-        Ok(()) => ItemResult::Written { previous: current },
+        Ok(()) => ItemResult::Written {
+            name: payload.name.clone(),
+            previous: current,
+            written: next,
+        },
         Err(e) => ItemResult::WriteFailed(e),
     }
 }
@@ -430,6 +504,14 @@ pub(crate) mod tests {
             }
             self.values.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             self.values.push((name.to_owned(), value.clone()));
+            Ok(())
+        }
+
+        fn remove_variable(&mut self, name: &str) -> Result<(), StoreError> {
+            if self.fail_write {
+                return Err(StoreError("remove refused".to_owned()));
+            }
+            self.values.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
             Ok(())
         }
     }
@@ -672,7 +754,11 @@ pub(crate) mod tests {
         assert_eq!(
             result(&report, "var:editor"),
             (
-                ItemResult::Written { previous: None },
+                ItemResult::Written {
+                    name: "EDITOR".to_owned(),
+                    previous: None,
+                    written: Text("code".to_owned()),
+                },
                 Some(CompletionState::Completed)
             )
         );
@@ -699,7 +785,9 @@ pub(crate) mod tests {
             result(&report, "var:path"),
             (
                 ItemResult::Written {
-                    previous: Some(Text(r"C:\Windows;c:\TOOLS;".to_owned()))
+                    name: "PATH".to_owned(),
+                    previous: Some(Text(r"C:\Windows;c:\TOOLS;".to_owned())),
+                    written: merged.clone(),
                 },
                 Some(CompletionState::Completed)
             )
@@ -784,7 +872,9 @@ pub(crate) mod tests {
                 ConflictResolution::Overwrite,
                 (
                     ItemResult::Written {
+                        name: "EDITOR".to_owned(),
                         previous: Some(Text("vim".to_owned())),
+                        written: Text("code".to_owned()),
                     },
                     Some(CompletionState::Completed),
                 ),
@@ -896,6 +986,89 @@ pub(crate) mod tests {
             (ItemResult::Waiting(MigrationMethod::Manual), None)
         );
         assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn rollback_undoes_each_write_unless_changed_since() {
+        let mut store = FakeStore::with(&[
+            ("PATH", Text(r"C:\Windows".to_owned())),
+            ("LANG", Text("th_TH".to_owned())),
+        ]);
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        // LANG was already equal, so only PATH and EDITOR were written.
+        let undone = roll_back(&report, &mut store);
+        assert_eq!(
+            undone,
+            [
+                (id("var:editor"), RollbackResult::Removed),
+                (id("var:path"), RollbackResult::Restored),
+            ]
+        );
+        assert_eq!(store.get("EDITOR"), None);
+        assert_eq!(store.get("PATH"), Some(&Text(r"C:\Windows".to_owned())));
+        assert_eq!(store.get("LANG"), Some(&Text("th_TH".to_owned())));
+        // A second rollback finds everything as before and writes nothing.
+        store.fail_write = true;
+        assert_eq!(
+            roll_back(&report, &mut store),
+            [
+                (id("var:editor"), RollbackResult::AlreadyAsBefore),
+                (id("var:path"), RollbackResult::AlreadyAsBefore),
+            ]
+        );
+    }
+
+    #[test]
+    fn rollback_never_overwrites_a_later_change() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        store.values.retain(|(n, _)| n != "EDITOR");
+        store
+            .values
+            .push(("EDITOR".to_owned(), Text("nano".to_owned())));
+        let undone = roll_back(&report, &mut store);
+        assert!(undone.contains(&(id("var:editor"), RollbackResult::ChangedSinceRestore)));
+        assert_eq!(store.get("EDITOR"), Some(&Text("nano".to_owned())));
+        assert!(undone.contains(&(id("var:lang"), RollbackResult::Removed)));
+    }
+
+    #[test]
+    fn rollback_reports_store_failures() {
+        let mut store = FakeStore::with(&[("EDITOR", Text("vim".to_owned()))]);
+        let mut plan = plan();
+        let mut overwrite = Conflict::new(
+            "c1",
+            id("var:editor"),
+            ConflictKind::ExistingConfiguration,
+            vec![ConflictResolution::Overwrite],
+        )
+        .expect("conflict");
+        overwrite
+            .resolve(ConflictResolution::Overwrite)
+            .expect("offered");
+        plan.conflicts.push(overwrite);
+        let mut job = running(plan);
+        let report =
+            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        store.fail_write = true;
+        let undone = roll_back(&report, &mut store);
+        assert!(undone.contains(&(
+            id("var:editor"),
+            RollbackResult::WriteFailed(StoreError("write refused".to_owned()))
+        )));
+        assert!(undone.contains(&(
+            id("var:lang"),
+            RollbackResult::WriteFailed(StoreError("remove refused".to_owned()))
+        )));
+        store.fail_read = true;
+        assert!(roll_back(&report, &mut store).contains(&(
+            id("var:path"),
+            RollbackResult::ReadFailed(StoreError("read refused".to_owned()))
+        )));
     }
 
     #[test]

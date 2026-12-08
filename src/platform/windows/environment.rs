@@ -138,6 +138,12 @@ impl VariableStore for UserEnvironment {
             .set(name, kind, &bytes)
             .map_err(|e| store_error("write the variable", e))
     }
+
+    fn remove_variable(&mut self, name: &str) -> Result<(), StoreError> {
+        self.key
+            .delete(name)
+            .map_err(|e| store_error("remove the variable", e))
+    }
 }
 
 /// A message naming the action and the cause, never the value (`SECURITY.md` §15).
@@ -145,7 +151,7 @@ fn store_error(action: &str, e: RegistryError) -> StoreError {
     let cause = match e {
         RegistryError::Win32(code) => format!("Windows error {code}"),
         RegistryError::TooLarge => "the value is too large".to_owned(),
-        RegistryError::InvalidName => "the name contains a NUL character".to_owned(),
+        RegistryError::InvalidName => "the name is empty or contains a NUL character".to_owned(),
     };
     StoreError(format!("could not {action}: {cause}"))
 }
@@ -258,6 +264,26 @@ mod tests {
             .write_variable("editor", &text("vim"))
             .expect("written");
         assert_eq!(store.read_variable("EDITOR"), Ok(Some(text("vim"))));
+    }
+
+    #[test]
+    fn variables_are_removed_for_rollback() {
+        let mut fixture = fixture_store();
+        let store = &mut fixture.store;
+        store
+            .write_variable("EDITOR", &text("code"))
+            .expect("written");
+        store.write_variable("LANG", &text("th")).expect("written");
+        store.remove_variable("editor").expect("removed");
+        assert_eq!(store.read_variable("EDITOR"), Ok(None));
+        assert_eq!(store.read_variable("LANG"), Ok(Some(text("th"))));
+        // Removing a variable that is not set is not an error.
+        store.remove_variable("EDITOR").expect("already absent");
+        let error = store.remove_variable("").expect_err("default value");
+        assert_eq!(
+            error.0,
+            "could not remove the variable: the name is empty or contains a NUL character"
+        );
     }
 
     #[test]

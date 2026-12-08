@@ -49,3 +49,9 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 - `registry.rs` may now set registry values, for the restore engine only (ADR 0005). `WriteKey` opens an existing key with `KEY_QUERY_VALUE | KEY_SET_VALUE` and calls `RegSetValueExW`. It cannot create or delete keys or delete values. The read-only `Key` is unchanged, and scanning never gets a `WriteKey`.
 - Tests load a private hive file from a temporary folder with `RegLoadAppKeyW`. That code is compiled only for tests and never touches the user's registry.
 - The other rules still apply: a `// SAFETY:` comment on every block, untrusted-data limits (writes are capped at 64 KiB, like reads), and a `SECURITY.md` §17 review before merge.
+
+## Amendment (2026-12-08): value deletes for rollback
+
+- `WriteKey::delete` calls `RegDeleteValueW` so a restore can be rolled back: a variable that did not exist before the restore is removed again (ADR 0005). It uses the same `KEY_SET_VALUE` right, so the key's rights do not change. It still cannot create or delete keys.
+- An empty name is refused before the call: Windows would delete the key's default value. A value that does not exist is not an error (`ERROR_FILE_NOT_FOUND`, observed on a private hive; the API page does not document it).
+- Tests also load a private hive without `KEY_SET_VALUE`, to check that Windows errors are reported (`ERROR_ACCESS_DENIED`). That code is compiled only for tests.
