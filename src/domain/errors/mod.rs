@@ -116,6 +116,8 @@ pub enum JobError {
     OutcomeAlreadyRecorded(ItemId),
     /// Items that have no outcome yet.
     OutcomesMissing(usize),
+    /// Only a running or paused job has progress to keep in a checkpoint.
+    NoCheckpoint(JobState),
 }
 
 impl fmt::Display for JobError {
@@ -133,6 +135,12 @@ impl fmt::Display for JobError {
             Self::InvalidOutcome(o) => write!(f, "{o:?} is not a valid item outcome in a job"),
             Self::OutcomeAlreadyRecorded(i) => write!(f, "item {i:?} already has an outcome"),
             Self::OutcomesMissing(n) => write!(f, "{n} items have no outcome yet"),
+            Self::NoCheckpoint(s) => {
+                write!(
+                    f,
+                    "job is {s:?}; only a running or paused job has a checkpoint"
+                )
+            }
         }
     }
 }

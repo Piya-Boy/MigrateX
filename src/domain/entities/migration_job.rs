@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
+use super::checkpoint::Checkpoint;
 use super::migration_item::ItemId;
 use super::migration_plan::MigrationPlan;
 use super::scan_snapshot::ScanSnapshot;
@@ -119,6 +120,27 @@ impl MigrationJob {
         Ok(self.state)
     }
 
+    /// The job's progress now, kept for resuming after an interruption. Only a running
+    /// or paused job has one.
+    pub fn checkpoint(&self, at: SystemTime) -> Result<Checkpoint, JobError> {
+        if !matches!(self.state, JobState::Running | JobState::Paused) {
+            return Err(JobError::NoCheckpoint(self.state));
+        }
+        let outcomes = self
+            .plan
+            .items
+            .iter()
+            .filter_map(|i| Some((i.id().clone(), self.outcome(i.id())?)))
+            .collect();
+        Ok(Checkpoint::new(
+            self.id.clone(),
+            self.plan.destination.id.clone(),
+            self.state,
+            outcomes,
+            at,
+        ))
+    }
+
     pub fn id(&self) -> &JobId {
         &self.id
     }
@@ -176,7 +198,7 @@ pub(crate) fn summarize(outcomes: impl IntoIterator<Item = CompletionState>) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::domain::entities::device::{
         ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
@@ -204,12 +226,12 @@ mod tests {
     }
 
     /// The source's snapshot, with every item of the fixtures found current.
-    fn snapshot() -> ScanSnapshot {
+    pub(crate) fn snapshot() -> ScanSnapshot {
         snapshot_of_apps("old-pc", &["a", "b"])
     }
 
     /// A ready plan with the given items, each set to copy files.
-    fn plan(ids: &[&str]) -> MigrationPlan {
+    pub(crate) fn plan(ids: &[&str]) -> MigrationPlan {
         let items = ids
             .iter()
             .map(|id| {
@@ -237,7 +259,7 @@ mod tests {
         }
     }
 
-    fn running_job(ids: &[&str]) -> MigrationJob {
+    pub(crate) fn running_job(ids: &[&str]) -> MigrationJob {
         let mut job = MigrationJob::new(
             JobId::new("MX-1").expect("valid id"),
             plan(ids),
@@ -248,6 +270,48 @@ mod tests {
             .expect("allowed");
         job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");
         job
+    }
+
+    #[test]
+    fn a_checkpoint_keeps_the_progress_in_plan_order() {
+        let mut job = running_job(&["a", "b"]);
+        job.record(&item_id("b"), Failed).expect("recorded");
+        let at = UNIX_EPOCH + Duration::from_secs(9);
+        let checkpoint = job.checkpoint(at).expect("running");
+        assert_eq!(checkpoint.job(), job.id());
+        assert_eq!(checkpoint.destination().as_str(), "new-pc");
+        assert_eq!(checkpoint.state(), JobState::Running);
+        assert_eq!(checkpoint.outcomes(), [(item_id("b"), Failed)]);
+        assert_eq!(checkpoint.taken_at(), at);
+        job.record(&item_id("a"), Completed).expect("recorded");
+        job.advance(JobState::Paused, at).expect("allowed");
+        let checkpoint = job.checkpoint(at).expect("paused");
+        assert_eq!(checkpoint.state(), JobState::Paused);
+        assert_eq!(
+            checkpoint.outcomes(),
+            [(item_id("a"), Completed), (item_id("b"), Failed)]
+        );
+    }
+
+    #[test]
+    fn only_a_running_or_paused_job_has_a_checkpoint() {
+        let job = MigrationJob::new(
+            JobId::new("MX-1").expect("valid id"),
+            plan(&["a"]),
+            &snapshot(),
+        )
+        .expect("ready");
+        assert_eq!(
+            job.checkpoint(UNIX_EPOCH),
+            Err(JobError::NoCheckpoint(JobState::Pending))
+        );
+        let mut job = running_job(&["a"]);
+        job.record(&item_id("a"), Completed).expect("recorded");
+        job.finish(UNIX_EPOCH).expect("finished");
+        assert_eq!(
+            job.checkpoint(UNIX_EPOCH),
+            Err(JobError::NoCheckpoint(JobState::Completed))
+        );
     }
 
     #[test]

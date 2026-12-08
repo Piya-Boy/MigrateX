@@ -1,6 +1,7 @@
 //! Entities with identity.
 
 pub mod backup;
+pub mod checkpoint;
 pub mod conflict;
 pub mod dependency;
 pub mod device;
