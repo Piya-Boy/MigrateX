@@ -58,20 +58,23 @@ impl PluginStorage {
 mod tests {
     use super::*;
     use crate::domain::entities::plugin::{
-        PluginOrigin, PluginRuntime, PluginSettings, PluginSource, ReleaseChannel, ResourceLimits,
+        PluginOrigin, PluginRelease, PluginRuntime, PluginSettings, PluginSource, ReleaseChannel,
+        ResourceLimits,
     };
 
     fn plugin(id: &str) -> Plugin {
         Plugin::new(
             id,
             "Fixture",
-            "1.0.0",
             PluginRuntime::WebAssembly,
-            PluginOrigin {
-                source: PluginSource::LocalFile,
-                signature_valid: false,
+            PluginRelease {
+                version: "1.0.0".to_owned(),
+                permissions: vec![],
+                origin: PluginOrigin {
+                    source: PluginSource::LocalFile,
+                    signature_valid: false,
+                },
             },
-            vec![],
             PluginSettings {
                 channel: ReleaseChannel::Stable,
                 limits: ResourceLimits::new(10, 64).expect("in range"),
