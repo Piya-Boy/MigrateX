@@ -567,6 +567,7 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
                         border: super::Border::None,
                         lead: item.icon.map(|icon| super::Lead::Icon(icon, 14.0)),
                         label: item.label,
+                        note: None,
                         trail: None,
                         sense: Sense::click(),
                         square: false,

@@ -105,6 +105,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
+### Q-010 — String literals in the architecture guard
+
+- Raised: 2026-12-09
+- Trigger: §4 ("Never weaken a security rule"): `tests/architecture.rs` enforces "no `unsafe` outside `src/platform/windows`" and the layer and crate boundaries; commit 3e89019 changed how it reads lines.
+- Blocks: nothing. The change is merged; this asks the owner to confirm or revert it.
+- Context: the Item Selection fixture holds the mockup's note "Copying the data directory is unsafe. Uses pg_dump / pg_restore…", and the guard flagged the word inside the string. The guard now blanks the contents of string literals on each line before matching (`without_strings`); char literals `'"'` and `'\"'` do not open a string. A unit test (`string_contents_are_not_code`) pins that `unsafe` in code after a string, or after those char literals, is still found. Known gaps of a line-based scan: a multi-line string's closing line is read as code (stricter, not weaker), and a raw string ending in a backslash, such as `r"C:\"`, hides the rest of its line. No such string exists in `src` today.
+- Question: Keep the string-aware guard, or revert it and reword the fixture note (it would then differ from the mockup's text)?
+- Recommendation: Keep it. A word in UI text is not unsafe code; the gaps need a raw string ending in a backslash followed by `unsafe` on the same line, which review would catch.
+- Answer:
+
 ## Resolved
 
 ### Q-002 — Use the recovered mockup stylesheet for values DESIGN.md does not define?

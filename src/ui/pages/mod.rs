@@ -40,6 +40,14 @@ pub enum Intent {
     SimulateSourceChange,
     /// Re-read what changed since the snapshot (`revalidate`).
     RevalidateScan,
+    /// Select an item, or deselect it (`selectItem`).
+    ToggleItem(String),
+    /// Select or deselect these items (`selectMany`).
+    SetSelected(Vec<String>, bool),
+    /// Select what the scan recommends (`selRec`).
+    SelectRecommended,
+    /// Deselect every item (Clear selection).
+    ClearSelection,
     /// Grant administrator rights for the session (`elevate`).
     GrantElevation,
 }

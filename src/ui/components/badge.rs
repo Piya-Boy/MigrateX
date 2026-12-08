@@ -86,6 +86,7 @@ fn badge_box<'a>(icon: Option<Lead>, label: &'a str, border: Border) -> Inline<'
         border,
         lead: icon,
         label,
+        note: None,
         trail: None,
         sense: Sense::hover(),
         square: false,
@@ -128,6 +129,7 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
         border: Border::None,
         lead: None,
         label,
+        note: None,
         trail: None,
         sense: Sense::hover(),
         square: false,
@@ -148,6 +150,23 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
 /// Like every button, its label is 13px in `text` (`:is(.mx,.page) button` outranks
 /// `.chip`'s 12px `text2`); `.chip.on` is more specific and keeps `surface`.
 pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response {
+    chip_with(ui, label, icon, None, on)
+}
+
+/// A `.chip` with a count after its label in `.faint` (`text3`), as the category chips
+/// of Item Selection have.
+pub fn chip_count(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
+    let faint = theme::palette(ui).text3;
+    chip_with(ui, label, None, Some((count, faint)), on)
+}
+
+fn chip_with(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<Lead>,
+    note: Option<(&str, Color32)>,
+    on: bool,
+) -> Response {
     let p = theme::palette(ui);
     Inline {
         height: 26.0,
@@ -159,6 +178,7 @@ pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response 
         border: Border::Solid,
         lead: icon,
         label,
+        note,
         trail: None,
         sense: Sense::click(),
         square: false,
@@ -198,6 +218,7 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
         border: Border::Solid,
         lead: icon,
         label,
+        note: None,
         trail: None,
         sense: Sense::click(),
         square: false,

@@ -3,10 +3,34 @@
 //! Font faces come from `fonts.rs`. Monospace keeps egui's default size: `DESIGN.md` §4.2
 //! gives no size for it.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use eframe::egui::epaint::text::{LayoutJob, TextFormat, VariationCoords};
 use eframe::egui::{Color32, FontFamily, FontId, Galley, Style, TextStyle, Ui};
+
+thread_local! {
+    /// Set while [`min_content`] runs.
+    static MIN_CONTENT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `add` with text laid out as CSS min-content does: wrapped at every break the
+/// text allows, but no narrower than its widest word. egui alone breaks a word that
+/// does not fit; a browser lets it overflow, so a table column never gets narrower.
+pub fn min_content<R>(add: impl FnOnce() -> R) -> R {
+    let before = MIN_CONTENT.replace(true);
+    let result = add();
+    MIN_CONTENT.set(before);
+    result
+}
+
+/// The pieces of `text` a line break may not split: words, with a break after a hyphen
+/// as browsers make it. Thai has no spaces and stays whole (browsers break it by
+/// dictionary).
+fn unbreakable(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
+        .flat_map(|word| word.split_inclusive('-'))
+}
 
 pub const PAGE_TITLE: f32 = 24.0;
 pub const SECTION_TITLE: f32 = 18.0;
@@ -111,11 +135,25 @@ impl TextSpec {
         wrap_width: Option<f32>,
     ) -> Arc<Galley> {
         let mut job = LayoutJob::default();
+        // Text laid out without a wrap width never wraps (`white-space:nowrap`).
+        let min_content = wrap_width.is_some() && MIN_CONTENT.get();
         for run in runs {
             let weight = if run.bold { BOLD } else { self.weight };
-            job.append(run.text, 0.0, self.format(color, weight));
+            if min_content {
+                // Every piece on its own line: as wide as the widest, none split.
+                for piece in unbreakable(run.text) {
+                    job.append(piece, 0.0, self.format(color, weight));
+                    job.append("\n", 0.0, self.format(color, weight));
+                }
+            } else {
+                job.append(run.text, 0.0, self.format(color, weight));
+            }
         }
-        job.wrap.max_width = wrap_width.unwrap_or(f32::INFINITY);
+        job.wrap.max_width = if min_content {
+            f32::INFINITY
+        } else {
+            wrap_width.unwrap_or(f32::INFINITY)
+        };
         ui.painter().layout_job(job)
     }
 }
@@ -230,6 +268,29 @@ pub fn apply(style: &mut Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At min-content a paragraph wraps at its spaces and after hyphens, never inside a
+    /// word: it is as wide as its widest piece. Outside it, egui splits the word.
+    #[test]
+    fn min_content_keeps_words_whole() {
+        let ctx = eframe::egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let width = |text: &str, wrap| T_BODY13.galley(ui, text, Color32::BLACK, wrap).size().x;
+            let word = width("windows)", None);
+            assert!(width("(nvm-", None) < word);
+            let min = min_content(|| width("Node.js (nvm-windows)", Some(0.0)));
+            assert_eq!(min, word);
+            assert!(
+                width("Node.js (nvm-windows)", Some(0.0)) < word,
+                "only inside min_content"
+            );
+            let runs = [Run::bold("selected"), Run::plain(" a")];
+            let bold = T_BODY13.rich(ui, &runs[..1], Color32::BLACK, None).size().x;
+            let min = min_content(|| T_BODY13.rich(ui, &runs, Color32::BLACK, Some(0.0)).size().x);
+            assert_eq!(min, bold);
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn apply_sets_design_sizes() {
