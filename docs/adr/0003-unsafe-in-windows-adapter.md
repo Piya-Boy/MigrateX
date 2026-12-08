@@ -55,3 +55,11 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 - `WriteKey::delete` calls `RegDeleteValueW` so a restore can be rolled back: a variable that did not exist before the restore is removed again (ADR 0005). It uses the same `KEY_SET_VALUE` right, so the key's rights do not change. It still cannot create or delete keys.
 - An empty name is refused before the call: Windows would delete the key's default value. A value that does not exist is not an error (`ERROR_FILE_NOT_FOUND`, observed on a private hive; the API page does not document it).
 - Tests also load a private hive without `KEY_SET_VALUE`, to check that Windows errors are reported (`ERROR_ACCESS_DENIED`). That code is compiled only for tests.
+
+## Amendment (2026-12-08): environment change broadcast
+
+- `system.rs` is no longer query-only. It also sends one broadcast after a restore or rollback changed variables: `SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", SMTO_ABORTIFHUNG, 5000 ms)`, as Microsoft documents for environment changes. It changes no value; it tells running programs, such as Explorer, to read the environment again.
+- lParam is NUL-terminated UTF-16 that outlives the call; the result pointer is a live local. A return of 0 is reported as one fixed failure message (`GetLastError` can be `ERROR_SUCCESS` on failure, per the API page). Windows gives no result per window.
+- The call waits for each top-level window in turn, up to the timeout, so the worst case is 5 s times the number of top-level windows. It runs on the restore thread, never the UI thread, and cannot be cancelled once started.
+- Unit tests never broadcast: the test store uses a stand-in. An ignored host test sends the real broadcast and is run by hand.
+- Added `windows-sys` feature: `Win32_UI_WindowsAndMessaging`.

@@ -99,6 +99,9 @@ pub fn from_value(value: &ComponentValue) -> Result<(REG_VALUE_TYPE, Vec<u8>), &
 /// The destination's persisted user variables in `HKEY_CURRENT_USER\Environment`.
 pub struct UserEnvironment {
     key: WriteKey,
+    /// Tells running programs about a change: the real broadcast, or a stand-in in
+    /// tests, which must never reach the user's desktop.
+    notify: fn() -> bool,
 }
 
 impl UserEnvironment {
@@ -109,7 +112,10 @@ impl UserEnvironment {
     )]
     pub fn open() -> Result<Self, StoreError> {
         match WriteKey::open_current_user(USER_ENVIRONMENT) {
-            Ok(Some(key)) => Ok(Self { key }),
+            Ok(Some(key)) => Ok(Self {
+                key,
+                notify: super::system::broadcast_environment_change,
+            }),
             Ok(None) => Err(StoreError(
                 "the user environment key does not exist".to_owned(),
             )),
@@ -118,8 +124,8 @@ impl UserEnvironment {
     }
 
     #[cfg(test)]
-    fn on(key: WriteKey) -> Self {
-        Self { key }
+    fn on(key: WriteKey, notify: fn() -> bool) -> Self {
+        Self { key, notify }
     }
 }
 
@@ -143,6 +149,16 @@ impl VariableStore for UserEnvironment {
         self.key
             .delete(name)
             .map_err(|e| store_error("remove the variable", e))
+    }
+
+    fn announce_changes(&mut self) -> Result<(), StoreError> {
+        if (self.notify)() {
+            Ok(())
+        } else {
+            Err(StoreError(
+                "running programs were not told about the change".to_owned(),
+            ))
+        }
     }
 }
 
@@ -239,7 +255,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let key = WriteKey::private_hive(&dir.path().join("environment.hive")).expect("hive");
         Fixture {
-            store: UserEnvironment::on(key),
+            store: UserEnvironment::on(key, || true),
             _dir: dir,
         }
     }
@@ -327,6 +343,30 @@ mod tests {
     fn host_user_environment_opens_without_elevation() {
         let store = UserEnvironment::open().expect("opened with query and set-value rights");
         store.read_variable("PATH").expect("readable");
+    }
+
+    #[test]
+    fn a_failed_broadcast_is_reported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let key = WriteKey::private_hive(&dir.path().join("environment.hive")).expect("hive");
+        let mut store = UserEnvironment::on(key, || false);
+        assert_eq!(
+            store.announce_changes(),
+            Err(StoreError(
+                "running programs were not told about the change".to_owned()
+            ))
+        );
+        drop(store);
+        let mut fixture = fixture_store();
+        assert_eq!(fixture.store.announce_changes(), Ok(()));
+    }
+
+    /// Sends the real `WM_SETTINGCHANGE` broadcast, as the Environment Variables
+    /// dialog does on OK. It changes no value. Run by hand with `--ignored`.
+    #[test]
+    #[ignore = "broadcasts to the host desktop"]
+    fn host_environment_change_is_broadcast() {
+        assert!(super::super::system::broadcast_environment_change());
     }
 
     #[test]
