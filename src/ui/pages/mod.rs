@@ -1,6 +1,7 @@
 //! One module per application page.
 
 pub mod dashboard;
+pub mod jobs;
 pub mod migration;
 #[cfg(test)]
 pub mod test_support;
@@ -43,6 +44,17 @@ pub enum Intent {
     },
     /// Validate the last checkpoint of this recoverable job (`run('rec')`).
     ValidateCheckpoint(String),
+    /// Start a queued job ahead of its turn (Job Center's Start now).
+    StartQueued(String),
+    /// Run a failed job again from its last checkpoint (Job Center's Retry).
+    RetryJob(String),
+    /// Move a queued job one place earlier or later.
+    MoveQueued {
+        job: String,
+        later: bool,
+    },
+    /// Allow this many jobs to run at once (Parallel jobs).
+    SetParallel(u8),
     /// Retry a failed item of a job from the local package cache (`retryItem`).
     RetryItem {
         job: String,
@@ -116,6 +128,8 @@ pub enum Confirmation {
     CancelJob,
     /// Discard this job's partial data and cancel it (Recovery's `rollback`).
     DiscardJob(String),
+    /// Cancel the job a Job Center row names.
+    CancelListed(String),
     /// Roll back what the followed job changed on the destination (Results' `rollback`).
     RollBack,
 }
@@ -125,13 +139,18 @@ pub enum Confirmation {
 pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
     pub migration: migration::MigrationPage,
+    pub jobs: jobs::JobsView,
 }
 
 /// Draws the page for `route` in the shell's `.page` column.
 pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -> Option<Intent> {
+    if route.page != Page::Jobs {
+        pages.jobs.leave();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
+        Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
         _ => {
             placeholder(ui, route);
             None

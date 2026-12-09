@@ -44,6 +44,11 @@ impl JobStatus {
 pub struct JobSummary {
     pub id: String,
     pub title: String,
+    /// Device ids it moves between (`src`, `dst`).
+    pub source: String,
+    pub destination: String,
+    /// When it started, or was queued, as the mockup words it (`started`).
+    pub started: String,
     pub status: JobStatus,
     /// Progress, 0 to 100.
     pub pct: f32,
@@ -1204,6 +1209,8 @@ pub struct WorkspaceState {
     pub focus_job: String,
     /// The simulation's speed, 1 or 4 (`speed`).
     pub speed: u32,
+    /// How many jobs may run at once, 1 to 3 (`settings.parallel`).
+    pub parallel_jobs: u8,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -1216,6 +1223,15 @@ pub struct WorkspaceState {
 }
 
 impl WorkspaceState {
+    /// Jobs in the Running state, which hold the parallel slots (`runningN`; a paused
+    /// job does not count).
+    pub fn running_jobs(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Running)
+            .count()
+    }
+
     /// Whether item `item` of job `job` was retried.
     pub fn is_retried(&self, job: &str, item: &str) -> bool {
         self.retried.iter().any(|(j, i)| j == job && i == item)
@@ -1286,6 +1302,20 @@ pub trait Workspace {
     /// and starts over when it already has. Read-only; refused for a job still running or
     /// stopped short.
     fn verify_job(&mut self, id: &str);
+
+    /// Starts queued job `id` ahead of its turn (`jobAct` start). Refused when it is not
+    /// queued or every parallel slot is taken.
+    fn start_queued(&mut self, id: &str) -> Option<Notice>;
+
+    /// Runs failed job `id` again from its last checkpoint, without validating it first
+    /// (`jobAct` retry; Recovery's `resume_from` validates).
+    fn retry_job(&mut self, id: &str) -> Option<Notice>;
+
+    /// Swaps queued job `id` with its neighbour, one earlier or one later (`queueMove`).
+    fn move_queued(&mut self, id: &str, later: bool);
+
+    /// Sets how many jobs may run at once; anything outside 1 to 3 is ignored.
+    fn set_parallel(&mut self, jobs: u8);
 
     /// Retries failed item `item` of job `job` from the local package cache (`retryItem`);
     /// it succeeds in the simulation. Refused for an item that did not fail.
@@ -1422,6 +1452,9 @@ mod tests {
         JobSummary {
             id: String::new(),
             title: String::new(),
+            source: String::new(),
+            destination: String::new(),
+            started: String::new(),
             status,
             pct: 0.0,
             checkpoint: 0,
@@ -1560,6 +1593,7 @@ mod tests {
             wizard_job: None,
             focus_job: String::new(),
             speed: 1,
+            parallel_jobs: 2,
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],

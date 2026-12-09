@@ -86,6 +86,11 @@ const DISCARD_JOB_BODY: &str = "Partially written files in the staging folder ar
 const ROLL_BACK_BODY: &str = "MigrateX restores backed-up files and removes what this job \
      installed or created, using the restore point and backup copies. Files you changed after \
      the job are listed first and are not removed.\n\n(Simulated)";
+/// Job Center's `cancel` confirmation, by the job's state, word for word.
+const CANCEL_QUEUED_BODY: &str =
+    "The job is removed from the queue. Nothing has been changed on either PC.";
+const CANCEL_LISTED_BODY: &str = "The job stops at its current checkpoint. Data already written \
+     to the destination stays there.";
 const ROLLBACK_PLANNED: &str = "Rollback plan prepared (simulated). Review it in the Job Center.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
@@ -326,6 +331,24 @@ impl Shell {
                     });
                 }
             }
+            Intent::StartQueued(job) => {
+                if let Some(notice) = ws.start_queued(&job) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::RetryJob(job) => {
+                if let Some(notice) = ws.retry_job(&job) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::MoveQueued { job, later } => ws.move_queued(&job, later),
+            Intent::SetParallel(jobs) => ws.set_parallel(jobs),
             Intent::RetryItem { job, item } => {
                 if let Some(notice) = ws.retry_item(&job, &item) {
                     self.toasts.push(Toast {
@@ -918,6 +941,34 @@ impl Shell {
                         }
                     });
                 }
+                Dialog::Confirm(Confirmation::CancelListed(job)) => {
+                    let title = format!("Cancel {job}?");
+                    let queued = state
+                        .jobs
+                        .iter()
+                        .any(|j| &j.id == job && j.status == JobStatus::Queued);
+                    let body = if queued {
+                        CANCEL_QUEUED_BODY
+                    } else {
+                        CANCEL_LISTED_BODY
+                    };
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, body);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Cancel job")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
                 Dialog::Confirm(Confirmation::DiscardJob(job)) => {
                     let title = format!("Discard partial data for {job}?");
                     overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
@@ -1001,6 +1052,9 @@ impl Shell {
                     intent = Some(Intent::CancelJob(state.focus_job.clone()));
                 }
                 Dialog::Confirm(Confirmation::DiscardJob(job)) => {
+                    intent = Some(Intent::CancelJob(job.clone()));
+                }
+                Dialog::Confirm(Confirmation::CancelListed(job)) => {
                     intent = Some(Intent::CancelJob(job.clone()));
                 }
                 Dialog::Confirm(Confirmation::RollBack) => {
@@ -1937,6 +1991,8 @@ mod tests {
         .map(|b| b.reason());
         let texts = [
             CANCEL_JOB_BODY,
+            CANCEL_QUEUED_BODY,
+            CANCEL_LISTED_BODY,
             DISCARD_JOB_BODY,
             INCLUDE_SECRETS_BODY,
             DISABLE_BACKUPS_BODY,
@@ -2435,5 +2491,95 @@ mod tests {
         ] {
             assert!(labels.iter().any(|l| l == name), "{name} in {labels:?}");
         }
+    }
+
+    /// Job Center's cancel asks first, words the body by whether the job ever ran, and
+    /// cancels the row's own job only from the dialog's button.
+    #[test]
+    fn a_listed_job_is_cancelled_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        assert_eq!(
+            CANCEL_QUEUED_BODY,
+            "The job is removed from the queue. Nothing has been changed on either PC."
+        );
+        assert_eq!(
+            CANCEL_LISTED_BODY,
+            "The job stops at its current checkpoint. Data already written to the destination \
+             stays there."
+        );
+        let ask = |job: &str| Intent::Confirm(Confirmation::CancelListed(job.into()));
+        shell.apply(ask("MX-2042"), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Cancel MX-2042?");
+        text_rect(&shapes, CANCEL_QUEUED_BODY);
+        let keep = text_rect(&shapes, "Cancel").center();
+        click(&ctx, &mut shell, keep);
+        assert_eq!(shell.dialog, None);
+        assert!(shell.toasts.is_empty(), "Cancel keeps the job");
+        shell.apply(ask("MX-2042"), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel job").center());
+        assert_eq!(shell.dialog, None);
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.text, "MX-2042 cancelled (simulated).");
+        // A job that ran stops at its checkpoint.
+        shell.apply(ask("MX-2041"), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Cancel MX-2041?");
+        text_rect(&shapes, CANCEL_LISTED_BODY);
+    }
+
+    /// Job Center's intents reach the workspace, and a toast reports the two that start
+    /// a job.
+    #[test]
+    fn job_center_intents_change_the_queue() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let queue = |ws: &SimulatedWorkspace| -> Vec<String> {
+            ws.state()
+                .jobs
+                .iter()
+                .filter(|j| j.status == JobStatus::Queued)
+                .map(|j| j.id.clone())
+                .collect()
+        };
+        shell.apply(
+            Intent::MoveQueued {
+                job: "MX-2042".into(),
+                later: true,
+            },
+            &mut ws,
+        );
+        assert_eq!(queue(&ws), ["MX-2043", "MX-2042"]);
+        assert!(shell.toasts.is_empty(), "moving is silent");
+        shell.apply(Intent::SetParallel(3), &mut ws);
+        assert_eq!(ws.state().parallel_jobs, 3);
+        shell.apply(Intent::StartQueued("MX-2043".into()), &mut ws);
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.text, "MX-2043 started (simulated).");
+        shell.apply(Intent::RetryJob("MX-2036".into()), &mut ws);
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.text, "MX-2036 retry (simulated).");
+        assert_eq!(shell.toasts.len(), 2);
+        shell.apply(Intent::RetryJob("MX-2036".into()), &mut ws);
+        assert_eq!(shell.toasts.len(), 2, "a running job does not retry again");
+    }
+
+    /// Job Center forgets its filter, order and open job when left; its tab stays.
+    #[test]
+    fn job_center_keeps_its_tab_when_left() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        shell.go(Route::page(Page::Jobs));
+        settle(&ctx, &mut shell);
+        shell.pages.jobs = crate::ui::pages::jobs::JobsView::for_test(2, 3, false, Some("MX-2040"));
+        shell.go(Route::page(Page::Dashboard));
+        settle(&ctx, &mut shell);
+        assert_eq!(
+            shell.pages.jobs,
+            crate::ui::pages::jobs::JobsView::for_test(2, 0, true, None)
+        );
     }
 }

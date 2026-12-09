@@ -67,6 +67,10 @@ struct EventFixture {
 struct JobFixture {
     id: &'static str,
     title: &'static str,
+    /// Device ids (`src`, `dst`) and when it started (`started`).
+    source: &'static str,
+    destination: &'static str,
+    started: &'static str,
     status: JobStatus,
     pct: f32,
     checkpoint: u32,
@@ -244,6 +248,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2041",
             title: "Dev workstation to STUDIO-PC",
+            source: "d1",
+            destination: "d4",
+            started: "Today 14:02",
             status: JobStatus::Running,
             pct: 43.0,
             checkpoint: 40,
@@ -261,6 +268,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2042",
             title: "Browser profiles to WORKSTATION-NEW",
+            source: "d2",
+            destination: "d3",
+            started: "Queued 14:20",
             status: JobStatus::Queued,
             pct: 0.0,
             checkpoint: 0,
@@ -272,6 +282,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2043",
             title: "Documents archive to NAS",
+            source: "d1",
+            destination: "d5",
+            started: "Queued 14:22",
             status: JobStatus::Queued,
             pct: 0.0,
             checkpoint: 0,
@@ -283,6 +296,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2040",
             title: "Documents to NAS-DS920",
+            source: "d1",
+            destination: "d5",
+            started: "Today 09:10",
             status: JobStatus::Completed,
             pct: 100.0,
             checkpoint: 100,
@@ -294,6 +310,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2039",
             title: "Laptop baseline to WORKSTATION-NEW",
+            source: "d2",
+            destination: "d3",
+            started: "Yesterday 20:44",
             status: JobStatus::CompletedWithWarnings,
             pct: 100.0,
             checkpoint: 100,
@@ -310,6 +329,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2038",
             title: "Studio PC config restore",
+            source: "d1",
+            destination: "d4",
+            started: "Yesterday 16:30",
             status: JobStatus::Interrupted,
             pct: 61.0,
             checkpoint: 60,
@@ -325,6 +347,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2037",
             title: "Office onboarding",
+            source: "d1",
+            destination: "d3",
+            started: "2 Dec 11:05",
             status: JobStatus::Completed,
             pct: 100.0,
             checkpoint: 100,
@@ -336,6 +361,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2036",
             title: "Rust toolchain retry",
+            source: "d1",
+            destination: "d4",
+            started: "1 Dec 15:48",
             status: JobStatus::Failed,
             pct: 22.0,
             checkpoint: 20,
@@ -347,6 +375,9 @@ const JOBS: [JobFixture; 9] = {
         JobFixture {
             id: "MX-2035",
             title: "Settings only",
+            source: "d2",
+            destination: "d3",
+            started: "30 Nov 10:12",
             status: JobStatus::Cancelled,
             pct: 12.0,
             checkpoint: 10,
@@ -954,6 +985,9 @@ impl SimulatedWorkspace {
                 .map(|j| JobSummary {
                     id: j.id.to_owned(),
                     title: j.title.to_owned(),
+                    source: j.source.to_owned(),
+                    destination: j.destination.to_owned(),
+                    started: j.started.to_owned(),
                     status: j.status,
                     pct: j.pct,
                     checkpoint: j.checkpoint,
@@ -1101,6 +1135,7 @@ impl SimulatedWorkspace {
             wizard_job: None,
             focus_job: FOCUS_JOB.to_owned(),
             speed: 1,
+            parallel_jobs: 2,
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],
@@ -1405,7 +1440,10 @@ impl Workspace for SimulatedWorkspace {
         let job = self.state.jobs.iter_mut().find(|j| {
             j.id == job_id
                 && (j.status.is_active()
-                    || matches!(j.status, JobStatus::Interrupted | JobStatus::Failed))
+                    || matches!(
+                        j.status,
+                        JobStatus::Queued | JobStatus::Interrupted | JobStatus::Failed
+                    ))
         })?;
         job.status = JobStatus::Cancelled;
         let id = job.id.clone();
@@ -1479,6 +1517,78 @@ impl Workspace for SimulatedWorkspace {
             text: RETRY_SUCCEEDED.to_owned(),
             kind: EventKind::Ok,
         })
+    }
+
+    fn start_queued(&mut self, id: &str) -> Option<Notice> {
+        if self.state.running_jobs() >= usize::from(self.state.parallel_jobs) {
+            return None;
+        }
+        let started = format!("Today {}", self.clock());
+        let job = self
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id && j.status == JobStatus::Queued)?;
+        job.status = JobStatus::Running;
+        job.started = started;
+        self.log(format!("{id} started."), EventKind::Info, id);
+        Some(Notice {
+            text: format!("{id} started (simulated)."),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn retry_job(&mut self, id: &str) -> Option<Notice> {
+        let started = format!("Today {}", self.clock());
+        let job = self
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id && j.status == JobStatus::Failed)?;
+        job.status = JobStatus::Running;
+        job.pct = job.checkpoint as f32;
+        job.started = started;
+        if self.state.verification.job == id {
+            self.state.verification = JobRun::default();
+        }
+        // It runs its items again, so an earlier retry says nothing about the new run.
+        self.state.retried.retain(|(job, _)| job != id);
+        self.log(format!("{id} retry."), EventKind::Info, id);
+        Some(Notice {
+            text: format!("{id} retry (simulated)."),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn move_queued(&mut self, id: &str, later: bool) {
+        let queued: Vec<usize> = self
+            .state
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| j.status == JobStatus::Queued)
+            .map(|(i, _)| i)
+            .collect();
+        let Some(at) = queued.iter().position(|&i| self.state.jobs[i].id == id) else {
+            return;
+        };
+        let other = if later {
+            at + 1
+        } else {
+            match at.checked_sub(1) {
+                Some(o) => o,
+                None => return,
+            }
+        };
+        if let Some(&to) = queued.get(other) {
+            self.state.jobs.swap(queued[at], to);
+        }
+    }
+
+    fn set_parallel(&mut self, jobs: u8) {
+        if (1..=3).contains(&jobs) {
+            self.state.parallel_jobs = jobs;
+        }
     }
 
     fn resume_from(&mut self, id: &str) -> Option<Notice> {
@@ -1699,6 +1809,9 @@ impl Workspace for SimulatedWorkspace {
             JobSummary {
                 id: id.clone(),
                 title: title.clone(),
+                source: source.to_owned(),
+                destination: destination.to_owned(),
+                started: format!("Today {}", self.clock()),
                 status: JobStatus::Running,
                 pct: 0.0,
                 checkpoint: 0,
@@ -3042,7 +3155,10 @@ mod tests {
     fn interrupt_and_cancel_follow_the_job_status() {
         let mut ws = SimulatedWorkspace::new(1);
         let before = ws.state().jobs.clone();
-        for id in ["MX-2042", "MX-2040", "MX-2035", "MX-9999"] {
+        // A queued job is cancelled from Job Center (see `a_queued_job_is_cancelled`), but
+        // it never runs, so it cannot be interrupted.
+        assert_eq!(ws.interrupt_job("MX-2042"), None, "queued");
+        for id in ["MX-2040", "MX-2035", "MX-9999"] {
             assert_eq!(ws.interrupt_job(id), None, "{id}");
             assert_eq!(ws.cancel_job(id), None, "{id}");
         }
@@ -3394,5 +3510,140 @@ mod tests {
         a.advance(30);
         b.advance(30);
         assert_eq!(a.state(), b.state());
+    }
+
+    fn status_of(ws: &SimulatedWorkspace, id: &str) -> JobStatus {
+        ws.state()
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .expect("job")
+            .status
+    }
+
+    fn queue(ws: &SimulatedWorkspace) -> Vec<&str> {
+        ws.state()
+            .jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Queued)
+            .map(|j| j.id.as_str())
+            .collect()
+    }
+
+    /// Start now runs a queued job while a slot is free, and only then.
+    #[test]
+    fn a_queued_job_starts_while_a_slot_is_free() {
+        let mut ws = SimulatedWorkspace::new(1);
+        assert!(ws.start_queued("MX-2041").is_none(), "running, not queued");
+        assert!(ws.start_queued("MX-9999").is_none(), "unknown");
+        let notice = ws.start_queued("MX-2042").expect("a slot is free");
+        assert_eq!(notice.text, "MX-2042 started (simulated).");
+        assert_eq!(status_of(&ws, "MX-2042"), JobStatus::Running);
+        let started = &ws
+            .state()
+            .jobs
+            .iter()
+            .find(|j| j.id == "MX-2042")
+            .expect("job")
+            .started;
+        assert!(started.starts_with("Today "), "{started}");
+        assert_eq!(ws.state().running_jobs(), 2);
+        assert!(ws.start_queued("MX-2043").is_none(), "2 of 2 are running");
+        assert_eq!(status_of(&ws, "MX-2043"), JobStatus::Queued);
+        ws.set_parallel(3);
+        assert!(ws.start_queued("MX-2043").is_some(), "the limit was raised");
+    }
+
+    /// A paused job does not hold a slot.
+    #[test]
+    fn a_paused_job_frees_its_slot() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.set_parallel(1);
+        assert!(ws.start_queued("MX-2042").is_none(), "MX-2041 runs");
+        ws.set_paused("MX-2041", true).expect("paused");
+        assert!(ws.start_queued("MX-2042").is_some());
+    }
+
+    /// Retry restarts a failed job at its checkpoint and refuses any other job.
+    #[test]
+    fn a_failed_job_retries_from_its_checkpoint() {
+        let mut ws = SimulatedWorkspace::new(1);
+        assert!(ws.retry_job("MX-2040").is_none(), "completed");
+        let notice = ws.retry_job("MX-2036").expect("failed");
+        assert_eq!(notice.text, "MX-2036 retry (simulated).");
+        let job = ws
+            .state()
+            .jobs
+            .iter()
+            .find(|j| j.id == "MX-2036")
+            .expect("job");
+        assert_eq!(job.status, JobStatus::Running);
+        assert_eq!(job.pct, job.checkpoint as f32);
+        assert!(ws.retry_job("MX-2036").is_none(), "running now");
+        // The new run forgets an earlier retry and verification of the job.
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.state.retried.push(("MX-2036".into(), "node".into()));
+        ws.state.retried.push(("MX-2040".into(), "node".into()));
+        ws.state.verification.job = "MX-2036".into();
+        ws.state.verification.status = RunStatus::Done;
+        ws.retry_job("MX-2036").expect("failed");
+        assert_eq!(
+            ws.state().retried,
+            [("MX-2040".to_owned(), "node".to_owned())]
+        );
+        assert_eq!(ws.state().verification, JobRun::default());
+    }
+
+    /// A queued job swaps with its neighbour in the queue, and stops at either end.
+    #[test]
+    fn the_queue_is_reordered_one_place_at_a_time() {
+        let mut ws = SimulatedWorkspace::new(1);
+        assert_eq!(queue(&ws), ["MX-2042", "MX-2043"]);
+        ws.move_queued("MX-2042", false);
+        ws.move_queued("MX-2043", true);
+        assert_eq!(queue(&ws), ["MX-2042", "MX-2043"], "the ends stay");
+        ws.move_queued("MX-2042", true);
+        assert_eq!(queue(&ws), ["MX-2043", "MX-2042"]);
+        ws.move_queued("MX-2042", false);
+        assert_eq!(queue(&ws), ["MX-2042", "MX-2043"]);
+        ws.move_queued("MX-2041", true);
+        assert_eq!(
+            queue(&ws),
+            ["MX-2042", "MX-2043"],
+            "a running job is not queued"
+        );
+        let before: Vec<String> = ws.state().jobs.iter().map(|j| j.id.clone()).collect();
+        ws.move_queued("MX-2042", true);
+        let after: Vec<String> = ws.state().jobs.iter().map(|j| j.id.clone()).collect();
+        let mut sorted = after.clone();
+        sorted.sort();
+        let mut was = before;
+        was.sort();
+        assert_eq!(sorted, was, "no job is lost or doubled");
+    }
+
+    /// Parallel jobs takes one to three.
+    #[test]
+    fn parallel_jobs_takes_one_to_three() {
+        let mut ws = SimulatedWorkspace::new(1);
+        assert_eq!(ws.state().parallel_jobs, 2);
+        for jobs in [1, 3, 2] {
+            ws.set_parallel(jobs);
+            assert_eq!(ws.state().parallel_jobs, jobs);
+        }
+        for jobs in [0, 4, 255] {
+            ws.set_parallel(jobs);
+            assert_eq!(ws.state().parallel_jobs, 2, "{jobs} is refused");
+        }
+    }
+
+    /// A queued job is cancelled from the queue; a finished one is not.
+    #[test]
+    fn a_queued_job_is_cancelled() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let notice = ws.cancel_job("MX-2042").expect("queued");
+        assert_eq!(notice.text, "MX-2042 cancelled (simulated).");
+        assert_eq!(queue(&ws), ["MX-2043"]);
+        assert!(ws.cancel_job("MX-2040").is_none(), "completed");
     }
 }
