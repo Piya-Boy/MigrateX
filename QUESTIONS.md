@@ -105,6 +105,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
+### Q-014 — Should Migration Progress report skipped items as restored?
+
+- Raised: 2026-12-09
+- Trigger: §4.5 (a change to an approved UI screen): `Progress.dc.html` (`jobItems`) gives an item set to Skip its share of the job, shows "Restoring …" on it, and logs "✓ … restored and hashed.". CLAUDE.md: "Never report partial success as full success."
+- Blocks: nothing. The app keeps a skipped item in the job, for Results to list as Skipped, but leaves it out of Migration Progress's items, progress and log. The capture path skips nothing, so the screens match the mockup.
+- Question: Keep skipped items out of the progress, or follow the mockup?
+- Recommendation: Keep them out. Nothing is restored for them, and Results still lists them as Skipped.
+- Answer:
+
 ### Q-013 — May "Choose the safest option" ever pick Overwrite?
 
 - Raised: 2026-12-09

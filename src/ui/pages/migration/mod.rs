@@ -13,6 +13,7 @@ mod items;
 mod methods;
 mod package;
 mod preview;
+mod progress;
 mod scanner;
 mod start;
 mod transfer;
@@ -313,6 +314,7 @@ pub fn show(
         "preview" => preview::show(ui, page, ws),
         "conflicts" => conflicts::show(ui, page, ws),
         "confirm" => confirm::show(ui, page, ws),
+        "progress" => progress::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -461,6 +463,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         "transfer" => page.transfer.blocker(),
         "validate" => validate::blocker(page, ws),
         "preview" => None,
+        "progress" => progress::blocker(page, ws),
         _ => Some(NOT_BUILT),
     }
 }
@@ -619,10 +622,11 @@ mod tests {
     use super::transfer;
     use super::validate;
     use super::*;
-    use super::{conflicts, preview};
+    use super::{conflicts, preview, progress};
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::{
-        ConflictResolution, Decision, Method, StartBlocker, Workspace, start_blocker,
+        ConflictResolution, Decision, JobStatus, JobSummary, Method, StartBlocker, Workspace,
+        job_items, start_blocker,
     };
     use crate::ui::pages::test_support::{assert_near, rects, text, texts};
 
@@ -1024,23 +1028,56 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 13;
-        let (s, _, _) = foot(&ctx, route("progress"), &mut page, vec![]);
+        page.max_step = PROGRESS + 1;
+        let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Verify");
+        text(&s, "Continue to Results");
         assert_eq!(
-            click_foot(&ctx, route("progress"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("verify"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("progress"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("confirm")))
+            click_foot(&ctx, route("verify"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("progress")))
         );
-        assert_eq!(page.max_step, 13);
-        let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
-        text(&s, "Continue to Results");
+        assert_eq!(page.max_step, PROGRESS + 1);
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
         assert!(!has_footer(route("recovery")) && has_footer(route("verify")));
+    }
+
+    /// `stepGate`'s `progress`: nothing started, then the job the page follows.
+    #[test]
+    fn progress_gate_follows_the_job() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let mut page = approved();
+        let gate = |page: &MigrationPage, ws: &SimulatedWorkspace| {
+            blocked("progress", page, ws.state()).map(|r| r.into_owned())
+        };
+        assert_eq!(
+            gate(&page, &ws).as_deref(),
+            Some("No migration is running. Start one from Final Confirmation.")
+        );
+        page.started = true;
+        let running = Some("The job is running. Continue when it finishes.");
+        assert_eq!(gate(&page, &ws).as_deref(), running);
+        ws.set_paused("MX-2041", true).expect("paused");
+        assert_eq!(
+            gate(&page, &ws).as_deref(),
+            Some("The job is paused. Continue when it finishes.")
+        );
+        ws.cancel_job("MX-2041").expect("cancelled");
+        assert_eq!(gate(&page, &ws).as_deref(), Some("The job was cancelled."));
+        ws.focus_job("MX-2038");
+        assert_eq!(
+            gate(&page, &ws).as_deref(),
+            Some("The job was interrupted. Open Recovery to resume it safely.")
+        );
+        for done in ["MX-2040", "MX-2039", "MX-2036"] {
+            ws.focus_job(done);
+            assert_eq!(gate(&page, &ws), None, "{done}");
+        }
+        ws.focus_job("MX-2042");
+        assert_eq!(gate(&page, &ws), None, "queued: the mockup lets it through");
     }
 
     #[test]
@@ -2316,7 +2353,7 @@ mod tests {
         );
         // Started, Final Confirmation cannot start it over, whatever route shows it.
         let mut ws = confirm_ws();
-        ws.start_job("d1", "d3").expect("starts");
+        ws.start_job("d1", "d3", "LAN").expect("starts");
         assert_eq!(
             confirm::reason(&page, ws.state()),
             (StartBlocker::AlreadyRunning.reason(), false)
@@ -2366,6 +2403,313 @@ mod tests {
         );
         page.reset();
         assert!(!page.started, "a new migration unlocks them");
+    }
+
+    /// The fixture following MX-2038, interrupted at 61%: nothing on the page moves.
+    fn progress_ws() -> SimulatedWorkspace {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.focus_job("MX-2038");
+        ws
+    }
+
+    fn progress_shapes(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        run_on(&ctx, route("progress"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("progress"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge at 1464 on Migration Progress following MX-2038: the interrupted note with
+    /// Open Recovery, the job card's figures in four `auto-fit` columns and the speed
+    /// group stretched across its own, three item rows 51 apart, the log at its 180
+    /// limit, and one other job.
+    #[test]
+    fn progress_matches_edge_at_1152() {
+        let ws = progress_ws();
+        let s = progress_shapes(&mut MigrationPage::default(), ws.state(), PAGE);
+        let subtitle = starting(&s, "MX-2038 · Studio PC config restore · Direct PC-to-PC");
+        assert_near(
+            &[subtitle.min.y, subtitle.width(), subtitle.height()],
+            &[122.0, 322.23, 19.0],
+            0.05,
+        );
+        assert_rect(&s, [0.0, 161.0, 1152.0, 78.0]);
+        assert_rect_within(&s, [41.0, 198.0, 117.48, 28.0], 0.05);
+        assert_rect(&s, [0.0, 259.0, 1152.0, 174.0]);
+        assert_rect_within(&s, [17.0, 276.0, 96.02, 20.0], 0.05);
+        let stage = text(&s, r"Stopped during Projects (D:\Dev)");
+        assert_near(&[stage.min.x, stage.min.y], &[125.02, 276.0], 0.05);
+        let pct = text(&s, "61%");
+        assert_near(&[pct.max.x, pct.min.y], &[1135.0, 276.0], 0.05);
+        assert_rect(&s, [17.0, 310.0, 1118.0, 10.0]);
+        for (label, x) in [
+            ("Elapsed", 17.0),
+            ("Throughput (simulated)", 300.5),
+            ("Last checkpoint", 584.0),
+            ("Simulation speed", 867.5),
+        ] {
+            assert_eq!(text(&s, label).min, pos2(x, 334.0), "{label}");
+        }
+        assert_eq!(text(&s, "33:00").min, pos2(17.0, 350.0));
+        assert_eq!(text(&s, "—").min, pos2(300.5, 350.0));
+        assert_eq!(text(&s, "60% · cp-12").min, pos2(584.0, 350.0));
+        assert_rect(&s, [867.5, 354.0, 267.5, 32.0]);
+        assert_rect_within(&s, [870.5, 357.0, 33.0, 26.0], 0.05);
+        assert_eq!(text(&s, progress::NO_ESTIMATE).min, pos2(17.0, 400.0));
+        assert_rect(&s, [0.0, 453.0, 816.0, 213.0]);
+        assert_rect(&s, [832.0, 453.0, 320.0, 248.0]);
+        assert_rect(&s, [832.0, 717.0, 320.0, 100.0]);
+        let done = text(&s, "2 of 3 done");
+        assert_near(&[done.max.x, done.min.y], &[799.0, 470.0], 0.05);
+        for (name, y, width) in [
+            ("Visual Studio Code", 506.0, 119.11),
+            ("Rust toolchain (rustup)", 557.0, 143.41),
+            (r"Projects (D:\Dev)", 608.0, 107.38),
+        ] {
+            let r = text(&s, name);
+            assert_near(&[r.min.x, r.min.y, r.width()], &[57.0, y, width], 0.05);
+            assert_rect(&s, [17.0, y + 1.0, 28.0, 28.0]);
+            assert_rect(&s, [57.0, y + 24.0, 742.0, 6.0]);
+        }
+        let method = starting(&s, "Reinstall + restore settings · 412");
+        assert_near(&[method.min.x, method.min.y], &[184.11, 508.0], 0.05);
+        let last = text(&s, "50% · Interrupted");
+        assert_near(
+            &[last.min.x, last.max.x, last.min.y],
+            &[698.81, 799.0, 610.0],
+            0.05,
+        );
+        assert_rect(&s, [849.0, 504.0, 286.0, 180.0]);
+        assert_rect(&s, [849.0, 768.0, 286.0, 32.0]);
+        assert_eq!(text(&s, "MX-2041").min.x, 876.0);
+        assert_near(&[text(&s, "Running · 43%").max.x], &[1122.0], 0.05);
+    }
+
+    /// Edge at 984: the note wraps to two lines, three figures to a row with the speed
+    /// group alone under them, and the aside under the Items card, its log unwrapped.
+    #[test]
+    fn progress_matches_edge_at_672() {
+        let ws = progress_ws();
+        let s = progress_shapes(&mut MigrationPage::default(), ws.state(), 672.0);
+        assert_rect(&s, [0.0, 161.0, 672.0, 96.0]);
+        assert_rect_within(&s, [41.0, 216.0, 117.48, 28.0], 0.05);
+        assert_rect(&s, [0.0, 277.0, 672.0, 226.0]);
+        assert_rect(&s, [17.0, 328.0, 638.0, 10.0]);
+        for (label, x, y) in [
+            ("Elapsed", 17.0, 352.0),
+            ("Throughput (simulated)", 235.0, 352.0),
+            ("Last checkpoint", 453.0, 352.0),
+            ("Simulation speed", 17.0, 404.0),
+        ] {
+            assert_eq!(text(&s, label).min, pos2(x, y), "{label}");
+        }
+        assert_rect(&s, [17.0, 424.0, 202.0, 32.0]);
+        assert_eq!(text(&s, progress::NO_ESTIMATE).min, pos2(17.0, 470.0));
+        assert_rect(&s, [0.0, 523.0, 672.0, 213.0]);
+        for y in [600.0, 651.0, 702.0] {
+            assert_rect(&s, [57.0, y, 598.0, 6.0]);
+        }
+        assert_rect(&s, [0.0, 752.0, 672.0, 178.0]);
+        assert_rect(&s, [17.0, 803.0, 638.0, 110.0]);
+        assert_rect(&s, [0.0, 946.0, 672.0, 100.0]);
+        assert_rect(&s, [17.0, 997.0, 638.0, 32.0]);
+    }
+
+    /// Edge at 996: a 650px body still holds four 150px figures (`minmax(150px,1fr)`).
+    #[test]
+    fn progress_figures_fit_four_at_684() {
+        let ws = progress_ws();
+        let s = progress_shapes(&mut MigrationPage::default(), ws.state(), 684.0);
+        for (label, x) in [
+            ("Elapsed", 17.0),
+            ("Throughput (simulated)", 183.5),
+            ("Last checkpoint", 350.0),
+            ("Simulation speed", 516.5),
+        ] {
+            assert_eq!(text(&s, label).min, pos2(x, 352.0), "{label}");
+        }
+        assert_rect(&s, [516.5, 372.0, 150.5, 32.0]);
+    }
+
+    /// MX-2041 at the fixture's start: 43% into PostgreSQL, 21:00 in, checkpoint cp-8.
+    #[test]
+    fn progress_texts_follow_the_job() {
+        let ws = SimulatedWorkspace::new(1);
+        let state = ws.state();
+        let job = progress::focused(state).expect("job");
+        assert_eq!(job.id, "MX-2041");
+        let items = job_items(state, job);
+        assert_eq!(progress::stage(job, &items), "Restoring PostgreSQL 16");
+        assert_eq!(
+            progress::log_lines(job, &items),
+            [
+                "✓ Visual Studio Code restored and hashed.",
+                "✓ Git for Windows restored and hashed.",
+                "✓ Docker Desktop restored and hashed.",
+                "→ PostgreSQL 16: dump & restore data (53%)",
+                "· checkpoint cp-8 written at 40%",
+                "· source device is read-only; no changes sent to it",
+            ]
+        );
+        assert_eq!(progress::elapsed(job.elapsed), "21:00");
+        assert_eq!(progress::elapsed(65), "1:05");
+        assert_eq!(progress::rate(job, 0), "55 MB/s");
+        assert_eq!(progress::rate(job, 7), "56 MB/s", "55 + 49 % 48");
+        assert!(progress::note(job).is_none(), "running: no note");
+        let at = |status, pct: f32| JobSummary {
+            status,
+            pct,
+            ..job.clone()
+        };
+        let stage = |j: &JobSummary| progress::stage(j, &job_items(state, j));
+        assert_eq!(
+            stage(&at(JobStatus::Paused, 43.0)),
+            "Paused during PostgreSQL 16"
+        );
+        assert_eq!(stage(&at(JobStatus::Cancelled, 43.0)), "Cancelled by you");
+        assert_eq!(stage(&at(JobStatus::Queued, 0.0)), "Waiting in the queue");
+        assert_eq!(stage(&at(JobStatus::Running, 0.0)), "Preparing");
+        assert_eq!(
+            stage(&at(JobStatus::Completed, 100.0)),
+            "All items processed"
+        );
+        assert_eq!(stage(&at(JobStatus::Failed, 43.0)), "All items processed");
+        assert_eq!(progress::rate(&at(JobStatus::Paused, 43.0), 0), "—");
+        let note =
+            |j: &JobSummary| progress::note(j).map(|n| (n.tone, n.text, n.button.map(|b| b.0)));
+        assert_eq!(
+            note(&at(JobStatus::Paused, 43.0)),
+            Some((
+                Tone::Warn,
+                "Paused. Checkpoint cp-8 is saved. Resume to continue from here.".to_owned(),
+                None
+            ))
+        );
+        assert_eq!(
+            note(&at(JobStatus::Completed, 100.0)).map(|n| (n.0, n.2)),
+            Some((Tone::Ok, Some("Continue to Verification")))
+        );
+        assert_eq!(
+            note(&at(JobStatus::CompletedWithWarnings, 100.0)).map(|n| n.0),
+            Some(Tone::Warn)
+        );
+        assert_eq!(
+            note(&at(JobStatus::Failed, 43.0)).map(|n| n.1),
+            Some("Every item failed. Review the report and retry.".to_owned())
+        );
+        assert_eq!(
+            note(&at(JobStatus::Cancelled, 43.0)),
+            Some((
+                Tone::Info,
+                "The job was cancelled. Data already written to the destination is kept; \
+                 the source was never changed."
+                    .to_owned(),
+                None
+            ))
+        );
+        let mx2038 = state
+            .jobs
+            .iter()
+            .find(|j| j.id == "MX-2038")
+            .expect("MX-2038");
+        assert_eq!(
+            note(mx2038),
+            Some((
+                Tone::Warn,
+                "Destination connection lost at 61% (cable unplugged). This is not a \
+                 completed migration. Validate the checkpoint before resuming."
+                    .to_owned(),
+                Some("Open Recovery")
+            ))
+        );
+        let others: Vec<&str> = progress::others(state, "MX-2041")
+            .iter()
+            .map(|j| j.id.as_str())
+            .collect();
+        assert_eq!(others, ["MX-2038"], "running, paused or interrupted only");
+        // A focus naming no job falls back to the first (`|| st.jobs[0]`).
+        let mut unknown = state.clone();
+        unknown.focus_job = String::new();
+        assert_eq!(
+            progress::focused(&unknown).map(|j| j.id.as_str()),
+            Some("MX-2041")
+        );
+    }
+
+    /// The header's actions follow the job's status; the note, the other jobs and the
+    /// speed ask the shell.
+    #[test]
+    fn progress_actions_follow_the_job() {
+        let ctx = ctx();
+        let mut ws = SimulatedWorkspace::new(1);
+        let mut page = MigrationPage::default();
+        let shapes = |page: &mut MigrationPage, ws: &SimulatedWorkspace| {
+            run_on(&ctx, route("progress"), page, PAGE, vec![], ws.state());
+            let (out, _) = run_on(&ctx, route("progress"), page, PAGE, vec![], ws.state());
+            out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>()
+        };
+        let click = |page: &mut MigrationPage, ws: &SimulatedWorkspace, label: &str| {
+            let s = shapes(page, ws);
+            let at = text(&s, label).center();
+            press(at)
+                .into_iter()
+                .filter_map(|e| run_on(&ctx, route("progress"), page, PAGE, e, ws.state()).1)
+                .next()
+        };
+        let job = |paused| Intent::SetPaused {
+            job: "MX-2041".into(),
+            paused,
+        };
+        assert_eq!(click(&mut page, &ws, "Pause"), Some(job(true)));
+        assert_eq!(
+            click(&mut page, &ws, "Simulate interruption"),
+            Some(Intent::InterruptJob("MX-2041".into()))
+        );
+        assert_eq!(
+            click(&mut page, &ws, "Cancel job"),
+            Some(Intent::Confirm(crate::ui::pages::Confirmation::CancelJob))
+        );
+        assert_eq!(click(&mut page, &ws, "4×"), Some(Intent::SetSpeed(4)));
+        assert_eq!(click(&mut page, &ws, "1×"), None, "already 1×");
+        assert_eq!(
+            click(&mut page, &ws, "MX-2038"),
+            Some(Intent::FocusJob("MX-2038".into()))
+        );
+        let s = shapes(&mut page, &ws);
+        assert!(texts(&s).iter().all(|(t, _)| t != "Resume"));
+        ws.set_paused("MX-2041", true).expect("paused");
+        ws.set_speed(4);
+        let s = shapes(&mut page, &ws);
+        for gone in ["Pause", "Simulate interruption"] {
+            assert!(texts(&s).iter().all(|(t, _)| t != gone), "{gone}");
+        }
+        assert_eq!(click(&mut page, &ws, "Resume"), Some(job(false)));
+        assert_eq!(click(&mut page, &ws, "1×"), Some(Intent::SetSpeed(1)));
+        text(&s, "Cancel job");
+        ws.focus_job("MX-2038");
+        let s = shapes(&mut page, &ws);
+        for gone in ["Resume", "Cancel job"] {
+            assert!(texts(&s).iter().all(|(t, _)| t != gone), "{gone}");
+        }
+        assert_eq!(
+            click(&mut page, &ws, "Open Recovery"),
+            Some(Intent::Go(route("recovery")))
+        );
+        ws.focus_job("MX-2040");
+        assert_eq!(page.max_step, PROGRESS, "visited");
+        assert_eq!(
+            click(&mut page, &ws, "Continue to Verification"),
+            Some(Intent::Go(route("verify")))
+        );
+        assert_eq!(page.max_step, PROGRESS + 1, "Verification is reached");
+        // Nothing else to follow: MX-2041 paused and MX-2038 interrupted remain.
+        let s = shapes(&mut page, &ws);
+        text(&s, "MX-2041");
+        text(&s, "MX-2038");
+        ws.cancel_job("MX-2041").expect("cancelled");
+        ws.focus_job("MX-2038");
+        let s = shapes(&mut page, &ws);
+        text(&s, progress::NO_OTHERS);
     }
 
     fn conflicts_shapes(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {

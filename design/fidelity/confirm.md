@@ -38,7 +38,8 @@ A side-by-side of the route row and of Start at 2× shows no other difference. U
   - a dependency without a decision;
   - no finished validation of this selection for this destination;
   - a failed check;
-  - an unresolved conflict.
+  - an unresolved conflict;
+  - the migration already running, or interrupted (`progress.md`).
 
   A refusal changes nothing and shows an error toast with the reason. The shell also refuses when the statements are not ticked or the name does not match.
 - **Starting.** `start_job` matches `startJob`:
@@ -59,7 +60,7 @@ A side-by-side of the route row and of Start at 2× shows no other difference. U
 - **A reason the user cannot fix here comes first.** When `start_blocker` refuses, its reason replaces "Tick all three statements…", and Start stays disabled. The mockup reaches Confirm only through the footer gates and has no such state. On the capture path nothing refuses, so nothing visible changes.
 - The callout keeps the mockup's "In this prototype every step is simulated…": it is true of this build. The dialog leaves out "(Simulated: no real changes happen.)", as Quit does.
 - The aside is not sticky (`position:sticky;top:0`), as on Package Configuration. At 1152 the page scrolls 17px at most.
-- PLACEHOLDER: steps 14 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 15 and 16 stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Not Compared
 
@@ -70,6 +71,6 @@ A side-by-side of the route row and of Start at 2× shows no other difference. U
 
 ### Hand-offs
 
-- Migration Progress follows MX-2044. Its final status should come from the items' outcomes (`jobFinalStatus`), which the simulation does not model yet: the job completes without warnings.
+- Migration Progress follows MX-2044, and its final status comes from the items' outcomes (`jobFinalStatus`): done (`progress.md`).
 - A route other than the stepper can still show an earlier step after the start. The job does not read the wizard's selection after it starts, so editing it does not change the running job. The engine must keep it that way: it works from what `start_job` received.
 - The engine's `start_job` must take the plan it validated, not the wizard's state as it is when the job runs.

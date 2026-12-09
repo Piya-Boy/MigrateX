@@ -638,6 +638,16 @@ pub fn seg_width(ui: &Ui, items: &[Item<'_>]) -> f32 {
 /// 26px buttons in 12px 500 `text2`; the selected one is `surface` (`border2` in Dark)
 /// with `text` and a `0 1px 2px rgba(15,23,42,.12)` shadow. `changed()` on a new pick.
 pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
+    seg_in(ui, selected, items, false)
+}
+
+/// [`seg`] stretched across its column, buttons at the start: a `.seg` in a `.col`,
+/// whose `align-items:stretch` widens the group (Migration Progress's speed).
+pub fn seg_stretched(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
+    seg_in(ui, selected, items, true)
+}
+
+fn seg_in(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>], stretch: bool) -> Response {
     let p = theme::palette(ui);
     let dark = ui.visuals().dark_mode;
     let text = typography::control(12.0, 500.0);
@@ -648,6 +658,9 @@ pub fn seg(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>]) -> Response {
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(SEG_INSET as i8))
         .show(ui, |ui| {
+            if stretch {
+                ui.set_min_width(ui.available_width());
+            }
             ui.spacing_mut().item_spacing = vec2(SEG_INSET, 0.0);
             // The row is as tall as its buttons, not `interact_size`.
             ui.spacing_mut().interact_size.y = SEG_BUTTON_HEIGHT;

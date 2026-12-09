@@ -60,16 +60,17 @@ struct EventFixture {
     reference: &'static str,
 }
 
-/// `outcome`: how a running job ends. The mockup derives it from each item's result
-/// (`jobFinalStatus`); MX-2041's items include two that end with warnings (Docker and
-/// PostgreSQL), so it ends Completed with warnings.
+/// A fixture job (`jobs` in `Main.dc.html`), verbatim.
 struct JobFixture {
     id: &'static str,
     title: &'static str,
     status: JobStatus,
     pct: f32,
     checkpoint: u32,
-    outcome: Option<JobStatus>,
+    items: &'static [(&'static str, Method)],
+    transfer: &'static str,
+    elapsed: u64,
+    reason: Option<&'static str>,
 }
 
 const DEVICES: [DeviceFixture; 6] = [
@@ -234,80 +235,125 @@ const ACTIVITY: [EventFixture; 7] = [
         reference: "MX-2039",
     },
 ];
-const JOBS: [JobFixture; 9] = [
-    JobFixture {
-        id: "MX-2041",
-        title: "Dev workstation to STUDIO-PC",
-        status: JobStatus::Running,
-        pct: 43.0,
-        checkpoint: 40,
-        outcome: Some(JobStatus::CompletedWithWarnings),
-    },
-    JobFixture {
-        id: "MX-2042",
-        title: "Browser profiles to WORKSTATION-NEW",
-        status: JobStatus::Queued,
-        pct: 0.0,
-        checkpoint: 0,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2043",
-        title: "Documents archive to NAS",
-        status: JobStatus::Queued,
-        pct: 0.0,
-        checkpoint: 0,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2040",
-        title: "Documents to NAS-DS920",
-        status: JobStatus::Completed,
-        pct: 100.0,
-        checkpoint: 100,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2039",
-        title: "Laptop baseline to WORKSTATION-NEW",
-        status: JobStatus::CompletedWithWarnings,
-        pct: 100.0,
-        checkpoint: 100,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2038",
-        title: "Studio PC config restore",
-        status: JobStatus::Interrupted,
-        pct: 61.0,
-        checkpoint: 60,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2037",
-        title: "Office onboarding",
-        status: JobStatus::Completed,
-        pct: 100.0,
-        checkpoint: 100,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2036",
-        title: "Rust toolchain retry",
-        status: JobStatus::Failed,
-        pct: 22.0,
-        checkpoint: 20,
-        outcome: None,
-    },
-    JobFixture {
-        id: "MX-2035",
-        title: "Settings only",
-        status: JobStatus::Cancelled,
-        pct: 12.0,
-        checkpoint: 10,
-        outcome: None,
-    },
-];
+const JOBS: [JobFixture; 9] = {
+    use Method::{Copy, Dump, Export, Guided, Reinstall};
+    [
+        JobFixture {
+            id: "MX-2041",
+            title: "Dev workstation to STUDIO-PC",
+            status: JobStatus::Running,
+            pct: 43.0,
+            checkpoint: 40,
+            items: &[
+                ("vscode", Reinstall),
+                ("git", Reinstall),
+                ("docker", Reinstall),
+                ("pg", Dump),
+                ("docs", Copy),
+            ],
+            transfer: "Direct PC-to-PC",
+            elapsed: 1260,
+            reason: None,
+        },
+        JobFixture {
+            id: "MX-2042",
+            title: "Browser profiles to WORKSTATION-NEW",
+            status: JobStatus::Queued,
+            pct: 0.0,
+            checkpoint: 0,
+            items: &[("chrome", Export), ("terminal", Export)],
+            transfer: "LAN",
+            elapsed: 0,
+            reason: None,
+        },
+        JobFixture {
+            id: "MX-2043",
+            title: "Documents archive to NAS",
+            status: JobStatus::Queued,
+            pct: 0.0,
+            checkpoint: 0,
+            items: &[("docs", Copy)],
+            transfer: "Network Drive",
+            elapsed: 0,
+            reason: None,
+        },
+        JobFixture {
+            id: "MX-2040",
+            title: "Documents to NAS-DS920",
+            status: JobStatus::Completed,
+            pct: 100.0,
+            checkpoint: 100,
+            items: &[("docs", Copy)],
+            transfer: "Network Drive",
+            elapsed: 2410,
+            reason: None,
+        },
+        JobFixture {
+            id: "MX-2039",
+            title: "Laptop baseline to WORKSTATION-NEW",
+            status: JobStatus::CompletedWithWarnings,
+            pct: 100.0,
+            checkpoint: 100,
+            items: &[
+                ("vscode", Reinstall),
+                ("git", Reinstall),
+                ("python", Export),
+                ("chrome", Export),
+            ],
+            transfer: "LAN",
+            elapsed: 3320,
+            reason: None,
+        },
+        JobFixture {
+            id: "MX-2038",
+            title: "Studio PC config restore",
+            status: JobStatus::Interrupted,
+            pct: 61.0,
+            checkpoint: 60,
+            items: &[
+                ("vscode", Reinstall),
+                ("rust", Reinstall),
+                ("projects", Copy),
+            ],
+            transfer: "Direct PC-to-PC",
+            elapsed: 1980,
+            reason: Some("Destination connection lost at 61% (cable unplugged)."),
+        },
+        JobFixture {
+            id: "MX-2037",
+            title: "Office onboarding",
+            status: JobStatus::Completed,
+            pct: 100.0,
+            checkpoint: 100,
+            items: &[("office", Guided), ("terminal", Export)],
+            transfer: "External SSD",
+            elapsed: 1150,
+            reason: None,
+        },
+        JobFixture {
+            id: "MX-2036",
+            title: "Rust toolchain retry",
+            status: JobStatus::Failed,
+            pct: 22.0,
+            checkpoint: 20,
+            items: &[("rust", Reinstall)],
+            transfer: "LAN",
+            elapsed: 540,
+            reason: Some("Build Tools installer download refused (offline mode)."),
+        },
+        JobFixture {
+            id: "MX-2035",
+            title: "Settings only",
+            status: JobStatus::Cancelled,
+            pct: 12.0,
+            checkpoint: 10,
+            items: &[("terminal", Export), ("psprofile", Export)],
+            transfer: "LAN",
+            elapsed: 90,
+            reason: None,
+        },
+    ]
+};
 const PLUGIN_UPDATES: [(&str, &str); 1] = [("docker-image-exporter", "0.3.1-beta")];
 const CPU: [f32; 30] = [
     28.214, 39.286, 37.143, 46.071, 47.5, 42.143, 40.714, 40.357, 35.357, 39.286, 34.286, 26.429,
@@ -862,10 +908,6 @@ const OTHER_MB: u64 = 214_000;
 /// The simulated workspace.
 pub struct SimulatedWorkspace {
     state: WorkspaceState,
-    /// How each running fixture job ends.
-    outcomes: Vec<(String, JobStatus)>,
-    /// The job the user follows; it runs faster (`focusJob`).
-    focus: String,
     rng: SplitMix64,
 }
 
@@ -893,6 +935,10 @@ impl SimulatedWorkspace {
                     status: j.status,
                     pct: j.pct,
                     checkpoint: j.checkpoint,
+                    items: j.items.iter().map(|&(i, m)| (i.to_owned(), m)).collect(),
+                    transfer: j.transfer.to_owned(),
+                    elapsed: j.elapsed,
+                    reason: j.reason.map(str::to_owned),
                 })
                 .collect(),
             devices: DEVICES
@@ -1031,6 +1077,8 @@ impl SimulatedWorkspace {
                 .collect(),
             conflicts_destination: None,
             wizard_job: None,
+            focus_job: FOCUS_JOB.to_owned(),
+            speed: 1,
             conflicts: CONFLICTS
                 .iter()
                 .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
@@ -1045,14 +1093,8 @@ impl SimulatedWorkspace {
                 .collect(),
             tick: 0,
         };
-        let outcomes = JOBS
-            .iter()
-            .filter_map(|j| j.outcome.map(|o| (j.id.to_owned(), o)))
-            .collect();
         let mut ws = Self {
             state,
-            outcomes,
-            focus: FOCUS_JOB.to_owned(),
             rng: SplitMix64(seed),
         };
         ws.refresh_tasks();
@@ -1183,20 +1225,17 @@ impl SimulatedWorkspace {
             if job.status != JobStatus::Running {
                 continue;
             }
-            let rate = if job.id == self.focus {
+            let rate = if job.id == self.state.focus_job {
                 FOCUS_RATE
             } else {
                 RATE
             };
-            let pct = job.pct + rate;
+            let pct = job.pct + rate * self.state.speed as f32;
             let id = job.id.clone();
+            let status = final_status(&job.items);
             if pct >= 100.0 {
-                let status = self
-                    .outcomes
-                    .iter()
-                    .find(|(j, _)| *j == id)
-                    .map_or(JobStatus::Completed, |(_, o)| *o);
                 let job = &mut self.state.jobs[i];
+                job.elapsed += 1;
                 job.pct = 100.0;
                 job.checkpoint = 100;
                 job.status = status;
@@ -1221,11 +1260,60 @@ impl SimulatedWorkspace {
                     self.log(text, EventKind::Info, &id);
                 }
                 let job = &mut self.state.jobs[i];
+                job.elapsed += 1;
                 job.pct = pct;
                 job.checkpoint = checkpoint;
             }
         }
         self.refresh_tasks();
+    }
+}
+
+/// How an item's restore ends in the simulation (`outcome`): Skip changes nothing, a
+/// guided install waits for the user, and some catalog items end with a warning or
+/// fail on one method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Ok,
+    Warn,
+    Fail,
+    Skip,
+}
+
+/// Items that end with a warning whatever the method (`out: 'warn'`).
+const WARN_ITEMS: [&str; 4] = ["python", "docker", "pg", "chrome"];
+/// Items that fail on one method (`out: 'fail'`, `failOn`).
+const FAIL_ITEMS: [(&str, Method); 1] = [("node", Method::Reinstall)];
+
+fn outcome(id: &str, method: Method) -> Outcome {
+    if method == Method::Skip {
+        Outcome::Skip
+    } else if method == Method::Guided {
+        Outcome::Warn
+    } else if FAIL_ITEMS.contains(&(id, method)) {
+        Outcome::Fail
+    } else if WARN_ITEMS.contains(&id) {
+        Outcome::Warn
+    } else {
+        Outcome::Ok
+    }
+}
+
+/// How a job with `items` ends (`jobFinalStatus`): failed when every item restored
+/// failed, with warnings when any warned or failed.
+fn final_status(items: &[(String, Method)]) -> JobStatus {
+    let outcomes: Vec<Outcome> = items.iter().map(|(id, m)| outcome(id, *m)).collect();
+    let fails = outcomes.iter().filter(|o| **o == Outcome::Fail).count();
+    let restored = outcomes.iter().filter(|o| **o != Outcome::Skip).count();
+    if fails > 0 && fails == restored {
+        JobStatus::Failed
+    } else if outcomes
+        .iter()
+        .any(|o| matches!(o, Outcome::Fail | Outcome::Warn))
+    {
+        JobStatus::CompletedWithWarnings
+    } else {
+        JobStatus::Completed
     }
 }
 
@@ -1262,6 +1350,52 @@ impl Workspace for SimulatedWorkspace {
             self.step(&mut notices);
         }
         notices
+    }
+
+    fn interrupt_job(&mut self, job_id: &str) -> Option<Notice> {
+        let job = self
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job_id && j.status == JobStatus::Running)?;
+        job.status = JobStatus::Interrupted;
+        job.reason = Some(format!(
+            "Destination connection lost at {}% (simulated).",
+            job.pct.round()
+        ));
+        let id = job.id.clone();
+        self.log(format!("{id} interrupted."), EventKind::Warn, &id);
+        Some(Notice {
+            text: format!("{id} interrupted (simulated)."),
+            kind: EventKind::Warn,
+        })
+    }
+
+    fn cancel_job(&mut self, job_id: &str) -> Option<Notice> {
+        let job = self
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == job_id && j.status.is_active())?;
+        job.status = JobStatus::Cancelled;
+        let id = job.id.clone();
+        self.log(format!("{id} cancelled."), EventKind::Warn, &id);
+        Some(Notice {
+            text: format!("{id} cancelled (simulated)."),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn focus_job(&mut self, id: &str) {
+        if self.state.jobs.iter().any(|j| j.id == id) {
+            self.state.focus_job = id.to_owned();
+        }
+    }
+
+    fn set_speed(&mut self, speed: u32) {
+        if matches!(speed, 1 | 4) {
+            self.state.speed = speed;
+        }
     }
 
     fn set_paused(&mut self, job_id: &str, paused: bool) -> Option<Notice> {
@@ -1434,7 +1568,12 @@ impl Workspace for SimulatedWorkspace {
         self.state.conflicts_destination = None;
     }
 
-    fn start_job(&mut self, source: &str, destination: &str) -> Result<Notice, StartBlocker> {
+    fn start_job(
+        &mut self,
+        source: &str,
+        destination: &str,
+        transfer: &str,
+    ) -> Result<Notice, StartBlocker> {
         if let Some(blocker) = start_blocker(&self.state, Some(destination)) {
             return Err(blocker);
         }
@@ -1456,9 +1595,20 @@ impl Workspace for SimulatedWorkspace {
                 status: JobStatus::Running,
                 pct: 0.0,
                 checkpoint: 0,
+                // Every selected item, Skip included, as `startJob` takes `w.sel`.
+                items: self
+                    .state
+                    .items
+                    .iter()
+                    .filter(|i| i.selected)
+                    .map(|i| (i.id.clone(), i.method.unwrap_or(Method::Skip)))
+                    .collect(),
+                transfer: transfer.to_owned(),
+                elapsed: 0,
+                reason: None,
             },
         );
-        self.focus = id.clone();
+        self.state.focus_job = id.clone();
         self.state.wizard_job = Some(id.clone());
         self.log(format!("{id} started: {title}."), EventKind::Info, &id);
         self.state.unread_notifications += 1;
@@ -1652,6 +1802,7 @@ impl SplitMix64 {
 mod tests {
     use super::*;
     use crate::application::services::workspace::JobCounts;
+    use crate::application::services::workspace::{ItemState, job_items};
 
     /// The mockup's `spark`: points on a 120×32 box, 2px inset.
     fn spark(metric: &Metric) -> String {
@@ -2161,14 +2312,17 @@ mod tests {
         let activity = ws.state().activity.clone();
         let unread = ws.state().unread_notifications;
         assert_eq!(
-            ws.start_job("d1", "d3"),
+            ws.start_job("d1", "d3", "LAN"),
             Err(StartBlocker::ConflictsUnresolved)
         );
         assert_eq!(ws.state().jobs, jobs);
         assert_eq!(ws.state().activity, activity);
         assert_eq!(ws.state().unread_notifications, unread);
         ws.resolve_safest(Some("d3"));
-        assert_eq!(ws.start_job("d1", "d4"), Err(StartBlocker::NotValidated));
+        assert_eq!(
+            ws.start_job("d1", "d4", "LAN"),
+            Err(StartBlocker::NotValidated)
+        );
         assert_eq!(ws.state().jobs, jobs);
     }
 
@@ -2179,7 +2333,7 @@ mod tests {
         ws.resolve_safest(Some("d3"));
         let count = ws.state().jobs.len();
         let unread = ws.state().unread_notifications;
-        let notice = ws.start_job("d1", "d3").expect("starts");
+        let notice = ws.start_job("d1", "d3", "LAN").expect("starts");
         assert_eq!(
             notice.text,
             "MX-2044 started (simulated). Source is read-only."
@@ -2233,10 +2387,16 @@ mod tests {
         let jobs = ws.state().jobs.clone();
         let activity = ws.state().activity.clone();
         let unread = ws.state().unread_notifications;
-        assert_eq!(ws.start_job("d1", "d3"), Err(StartBlocker::AlreadyRunning));
+        assert_eq!(
+            ws.start_job("d1", "d3", "LAN"),
+            Err(StartBlocker::AlreadyRunning)
+        );
         ws.set_paused("MX-2044", true).expect("paused");
         let jobs_paused = ws.state().jobs.clone();
-        assert_eq!(ws.start_job("d1", "d3"), Err(StartBlocker::AlreadyRunning));
+        assert_eq!(
+            ws.start_job("d1", "d3", "LAN"),
+            Err(StartBlocker::AlreadyRunning)
+        );
         assert_eq!(ws.state().jobs, jobs_paused);
         assert_eq!(jobs[0].pct, FOCUS_RATE);
         assert_eq!(ws.state().unread_notifications, unread);
@@ -2249,9 +2409,285 @@ mod tests {
         ws.set_paused("MX-2044", false).expect("resumed");
         ws.advance(60);
         assert!(!ws.state().jobs[0].status.is_active());
-        ws.start_job("d1", "d3").expect("again");
+        ws.start_job("d1", "d3", "LAN").expect("again");
         assert_eq!(ws.state().jobs.len(), count + 1, "replaced, not added");
         assert_eq!(ws.state().jobs[0].pct, 0.0);
+        // Interrupted, it waits for Recovery: a new start would drop its checkpoint.
+        ws.advance(5);
+        ws.interrupt_job("MX-2044").expect("interrupted");
+        let jobs = ws.state().jobs.clone();
+        assert_eq!(
+            ws.start_job("d1", "d3", "LAN"),
+            Err(StartBlocker::NeedsRecovery)
+        );
+        assert_eq!(ws.state().jobs, jobs);
+    }
+
+    /// The job records the whole selection with its methods, Skip included, and the
+    /// transfer, as `startJob` does.
+    #[test]
+    fn start_job_records_the_selection_and_transfer() {
+        let mut ws = ready_but_conflicts();
+        ws.resolve_safest(Some("d3"));
+        let selected: Vec<(String, Method)> = ws
+            .state()
+            .items
+            .iter()
+            .filter(|i| i.selected)
+            .map(|i| (i.id.clone(), i.method.unwrap_or(Method::Skip)))
+            .collect();
+        assert!(!selected.is_empty());
+        ws.start_job("d1", "d3", "External SSD").expect("starts");
+        let job = &ws.state().jobs[0];
+        assert_eq!(job.items, selected);
+        assert_eq!(job.transfer, "External SSD");
+        assert_eq!((job.elapsed, job.reason.as_deref()), (0, None));
+    }
+
+    /// `jobFinalStatus`: Skip counts for nothing, a guided install or a warning item
+    /// warns, and the job fails only when every item restored failed.
+    #[test]
+    fn final_status_follows_the_item_outcomes() {
+        let job = |items: &[(&str, Method)]| {
+            final_status(
+                &items
+                    .iter()
+                    .map(|&(i, m)| (i.to_owned(), m))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        use Method::{Copy, Dump, Export, Guided, Reinstall, Skip};
+        assert_eq!(
+            job(&[("docs", Copy), ("git", Reinstall)]),
+            JobStatus::Completed
+        );
+        assert_eq!(job(&[("docs", Copy), ("pg", Skip)]), JobStatus::Completed);
+        assert_eq!(job(&[("pg", Dump)]), JobStatus::CompletedWithWarnings);
+        assert_eq!(job(&[("office", Guided)]), JobStatus::CompletedWithWarnings);
+        assert_eq!(job(&[("node", Reinstall)]), JobStatus::Failed);
+        assert_eq!(
+            job(&[("node", Reinstall), ("vsc", Skip)]),
+            JobStatus::Failed
+        );
+        assert_eq!(
+            job(&[("node", Reinstall), ("docs", Copy)]),
+            JobStatus::CompletedWithWarnings
+        );
+        assert_eq!(job(&[("node", Export)]), JobStatus::Completed);
+        // The fixtures that finish: MX-2041 ends with warnings (Docker, PostgreSQL).
+        let mx2041 = JOBS.iter().find(|j| j.id == FOCUS_JOB).expect("MX-2041");
+        let items: Vec<(String, Method)> = mx2041
+            .items
+            .iter()
+            .map(|&(i, m)| (i.to_owned(), m))
+            .collect();
+        assert_eq!(final_status(&items), JobStatus::CompletedWithWarnings);
+    }
+
+    /// `jobItems`: each item takes a share of the job by `20 + sqrt(size)`; its state
+    /// follows the job's. Skip items are not restored, so they are not listed.
+    #[test]
+    fn job_items_share_the_progress_by_weight() {
+        let ws = SimulatedWorkspace::new(1);
+        let job = |id: &str| {
+            ws.state()
+                .jobs
+                .iter()
+                .find(|j| j.id == id)
+                .expect("job")
+                .clone()
+        };
+        let view = |job: &JobSummary| {
+            job_items(ws.state(), job)
+                .into_iter()
+                .map(|i| (i.id, (i.pct * 1000.0).round() / 1000.0, i.state))
+                .collect::<Vec<_>>()
+        };
+        use ItemState::{Done, Interrupted, Paused, Pending, Running, Stopped};
+        let mx2041 = job(FOCUS_JOB);
+        assert_eq!(
+            view(&mx2041),
+            [
+                ("vscode".to_owned(), 100.0, Done),
+                ("git".to_owned(), 100.0, Done),
+                ("docker".to_owned(), 100.0, Done),
+                ("pg".to_owned(), 53.106, Running),
+                ("docs".to_owned(), 0.0, Pending),
+            ]
+        );
+        let items = job_items(ws.state(), &mx2041);
+        assert_eq!(
+            (items[3].name.as_str(), items[3].method, items[3].size_mb),
+            ("PostgreSQL 16", Method::Dump, 18400)
+        );
+        let at = |status, pct| JobSummary {
+            status,
+            pct,
+            ..mx2041.clone()
+        };
+        assert_eq!(view(&at(JobStatus::Paused, 43.0))[3].2, Paused);
+        assert_eq!(view(&at(JobStatus::Cancelled, 43.0))[3].2, Stopped);
+        assert_eq!(view(&at(JobStatus::Failed, 43.0))[3].2, ItemState::Failed);
+        assert!(
+            view(&at(JobStatus::Running, 100.0))
+                .iter()
+                .all(|i| i.2 == Done)
+        );
+        assert!(
+            view(&at(JobStatus::Queued, 0.0))
+                .iter()
+                .all(|i| i.2 == Pending)
+        );
+        assert_eq!(
+            view(&job("MX-2038"))[2],
+            ("projects".to_owned(), 49.576, Interrupted)
+        );
+        // Skip takes no share: the others split the job as if it were not there.
+        let mut skipped = mx2041.clone();
+        skipped.items[4].1 = Method::Skip;
+        let mut without = mx2041.clone();
+        without.items.pop();
+        assert_eq!(view(&skipped), view(&without));
+        assert_eq!(view(&skipped).len(), 4);
+    }
+
+    /// Every fixture job names catalog items.
+    #[test]
+    fn fixture_jobs_name_catalog_items() {
+        let ws = SimulatedWorkspace::new(1);
+        for job in &ws.state().jobs {
+            assert!(!job.items.is_empty(), "{}", job.id);
+            for (id, _) in &job.items {
+                assert!(
+                    ws.state().items.iter().any(|i| &i.id == id),
+                    "{} names {id}",
+                    job.id
+                );
+            }
+        }
+        let mx2038 = ws
+            .state()
+            .jobs
+            .iter()
+            .find(|j| j.id == "MX-2038")
+            .expect("MX-2038");
+        assert_eq!(
+            mx2038.reason.as_deref(),
+            Some("Destination connection lost at 61% (cable unplugged).")
+        );
+        assert_eq!(
+            (mx2038.transfer.as_str(), mx2038.elapsed),
+            ("Direct PC-to-PC", 1980)
+        );
+    }
+
+    /// Interrupt only a running job; cancel a running or paused one. Anything else is
+    /// left as it is.
+    #[test]
+    fn interrupt_and_cancel_follow_the_job_status() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let before = ws.state().jobs.clone();
+        for id in ["MX-2042", "MX-2040", "MX-2038", "MX-2035", "MX-9999"] {
+            assert_eq!(ws.interrupt_job(id), None, "{id}");
+            assert_eq!(ws.cancel_job(id), None, "{id}");
+        }
+        assert_eq!(ws.state().jobs, before);
+        let notice = ws.interrupt_job(FOCUS_JOB).expect("interrupted");
+        assert_eq!(notice.text, "MX-2041 interrupted (simulated).");
+        assert_eq!(notice.kind, EventKind::Warn);
+        let job = |ws: &SimulatedWorkspace| {
+            ws.state()
+                .jobs
+                .iter()
+                .find(|j| j.id == FOCUS_JOB)
+                .expect("MX-2041")
+                .clone()
+        };
+        assert_eq!(job(&ws).status, JobStatus::Interrupted);
+        assert_eq!(
+            job(&ws).reason.as_deref(),
+            Some("Destination connection lost at 43% (simulated).")
+        );
+        assert_eq!(
+            (
+                ws.state().activity[0].text.as_str(),
+                ws.state().activity[0].kind
+            ),
+            ("MX-2041 interrupted.", EventKind::Warn)
+        );
+        assert_eq!(ws.cancel_job(FOCUS_JOB), None, "interrupted: Recovery's");
+
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.set_paused(FOCUS_JOB, true).expect("paused");
+        assert_eq!(ws.interrupt_job(FOCUS_JOB), None, "paused");
+        let notice = ws.cancel_job(FOCUS_JOB).expect("cancelled");
+        assert_eq!(
+            (notice.text.as_str(), notice.kind),
+            ("MX-2041 cancelled (simulated).", EventKind::Info)
+        );
+        assert_eq!(job(&ws).status, JobStatus::Cancelled);
+        assert_eq!(job(&ws).pct, 43.0, "kept where it stopped");
+        assert_eq!(
+            (
+                ws.state().activity[0].text.as_str(),
+                ws.state().activity[0].kind
+            ),
+            ("MX-2041 cancelled.", EventKind::Warn)
+        );
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.cancel_job(FOCUS_JOB).expect("running cancels too");
+        assert_eq!(job(&ws).status, JobStatus::Cancelled);
+    }
+
+    /// The focused job runs faster; 4× speeds jobs only. Unknown ids and speeds are
+    /// ignored. Every running tick adds a second.
+    #[test]
+    fn focus_and_speed_set_the_job_rate() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let job = |ws: &SimulatedWorkspace, id: &str| {
+            ws.state()
+                .jobs
+                .iter()
+                .find(|j| j.id == id)
+                .expect("job")
+                .clone()
+        };
+        assert_eq!(ws.state().focus_job, FOCUS_JOB);
+        assert_eq!(job(&ws, FOCUS_JOB).elapsed, 1260);
+        ws.advance(1);
+        assert!((job(&ws, FOCUS_JOB).pct - 43.0 - FOCUS_RATE).abs() < 1e-4);
+        assert_eq!(job(&ws, FOCUS_JOB).elapsed, 1261);
+        ws.set_speed(4);
+        assert_eq!(ws.state().speed, 4);
+        let pct = job(&ws, FOCUS_JOB).pct;
+        ws.advance(1);
+        assert!((job(&ws, FOCUS_JOB).pct - pct - 4.0 * FOCUS_RATE).abs() < 1e-4);
+        ws.set_speed(3);
+        assert_eq!(ws.state().speed, 4, "only 1× or 4×");
+        ws.set_speed(1);
+        ws.focus_job("MX-2038");
+        assert_eq!(ws.state().focus_job, "MX-2038");
+        let pct = job(&ws, FOCUS_JOB).pct;
+        ws.advance(1);
+        assert!(
+            (job(&ws, FOCUS_JOB).pct - pct - RATE).abs() < 1e-4,
+            "not followed"
+        );
+        assert_eq!(
+            job(&ws, "MX-2038").elapsed,
+            1980,
+            "interrupted: no time passes"
+        );
+        ws.focus_job("MX-9999");
+        assert_eq!(ws.state().focus_job, "MX-2038");
+        // The tick that finishes a job counts too.
+        ws.focus_job(FOCUS_JOB);
+        let start = job(&ws, FOCUS_JOB);
+        let ticks = ((100.0 - start.pct) / FOCUS_RATE).ceil() as u64;
+        ws.advance(ticks);
+        let done = job(&ws, FOCUS_JOB);
+        assert_eq!(done.pct, 100.0);
+        assert_eq!(done.elapsed, start.elapsed + ticks);
     }
 
     /// Choose the safest never overwrites: a conflict offering only Overwrite stays for
