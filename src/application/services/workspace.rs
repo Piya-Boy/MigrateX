@@ -835,7 +835,8 @@ impl StartBlocker {
                 "This migration was interrupted. Recover it from its checkpoint first."
             }
             StartBlocker::AlreadyRunning => {
-                "This migration is already running. Pause, cancel or recover it on Migration                  Progress."
+                "This migration is already running. Pause, cancel or recover it on Migration \
+                 Progress."
             }
         }
     }

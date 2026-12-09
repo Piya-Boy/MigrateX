@@ -76,7 +76,8 @@ const PASSPHRASE_GENERATED: &str =
     "Passphrase generated. Store it somewhere safe: MigrateX cannot recover it.";
 /// Start was reached without Final Confirmation's approval.
 /// `cancel`'s confirmation, word for word.
-const CANCEL_JOB_BODY: &str = "The job stops at the current checkpoint. Items already written                                to the destination stay there; MigrateX will not delete them.                                The source is not affected.";
+const CANCEL_JOB_BODY: &str = "The job stops at the current checkpoint. Items already written \
+     to the destination stay there; MigrateX will not delete them. The source is not affected.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
@@ -85,7 +86,8 @@ const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be w
 
 /// The Turn off backups confirmation (`toggleOverwrite`).
 const DISABLE_BACKUPS_TITLE: &str = "Turn off backups?";
-const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destination will not      be saved. This cannot be undone from MigrateX.";
+const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destination will not \
+     be saved. This cannot be undone from MigrateX.";
 
 impl Default for Shell {
     fn default() -> Self {
@@ -1830,6 +1832,33 @@ mod tests {
         assert!(toast.text.starts_with("The migration did not start."));
     }
 
+    /// Text split across lines in the source keeps one space at the break.
+    #[test]
+    fn long_texts_have_single_spaces() {
+        use crate::application::services::workspace::StartBlocker::*;
+        let reasons = [
+            NothingSelected,
+            MethodsUnset,
+            DependenciesPending,
+            NotValidated,
+            ValidationFailed,
+            ConflictsUnresolved,
+            AlreadyRunning,
+            NeedsRecovery,
+        ]
+        .map(|b| b.reason());
+        let texts = [CANCEL_JOB_BODY, INCLUDE_SECRETS_BODY, DISABLE_BACKUPS_BODY];
+        for text in reasons.iter().chain(&texts) {
+            assert!(!text.contains("  "), "{text:?}");
+        }
+        // BackupCfg.dc.html's `toggleOverwrite` body, word for word.
+        assert_eq!(
+            DISABLE_BACKUPS_BODY,
+            "Files that are overwritten on the destination will not be saved. This cannot be \
+             undone from MigrateX."
+        );
+    }
+
     /// Cancel job asks first, names the job the page follows, and cancels only on the
     /// dialog's own button.
     #[test]
@@ -1840,6 +1869,12 @@ mod tests {
         shell.apply(Intent::Confirm(Confirmation::CancelJob), &mut ws);
         let shapes = settle(&ctx, &mut shell);
         text_rect(&shapes, "Cancel MX-2041?");
+        // Progress.dc.html's `cancel` body, word for word.
+        assert_eq!(
+            CANCEL_JOB_BODY,
+            "The job stops at the current checkpoint. Items already written to the destination \
+             stay there; MigrateX will not delete them. The source is not affected."
+        );
         text_rect(&shapes, CANCEL_JOB_BODY);
         let cancel = texts(&shapes)
             .into_iter()
