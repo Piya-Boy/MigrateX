@@ -37,12 +37,12 @@ Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes:
 
 ### Findings
 
-- **Verification belongs to the job it ran on** (`JobRun`, shared with Recovery's checkpoint validation). The mockup keeps one run: follow another job after verifying MX-2039 and the page still shows Done with the new job's results. The app shows that job as not verified. Starting a job over, or resuming it, drops its run; another job's run stays.
+- **Verification belongs to the job it ran on** (`JobRun`, shared with Recovery's checkpoint validation). The mockup keeps one run: follow another job after verifying MX-2039 and the page still shows Done with the new job's results. The app shows that job as not verified. Starting a job over, resuming it, or cancelling it (Discard partial data on a failed job) drops its run; another job's run stays.
 - **Only a finished job is verified**: completed, with warnings, or failed (`is_finished`). `verify_job` refuses the others, as the button's `cannot` does.
 - **Results come from `job_results`**, the same outcomes that end a job (`item_outcome`): Skip, Guided (a warning), Node.js reinstall (fails), and the four catalog items that warn. They moved from the simulator to `workspace.rs` so Results can reuse them. A skipped item is listed as Skipped (the mockup lists it here too; Progress leaves it out, Q-014).
 - **Guided items are Unverified** whatever they reported, and count as warnings: "Verified with warnings. Unverified items need a manual check on the destination." Skipped items count with Unverified in the fourth stat.
 - **"2 item failed verification."** keeps the mockup's wording, which does not pluralize.
-- **The destination in the subtitle** is the wizard's destination (`dstDev`), as in the mockup, not the followed job's.
+- **The destination in the subtitle** is the wizard's destination (`dstDev`), as in the mockup, not the followed job's: following MX-2041 (sent to STUDIO-PC) it reads WORKSTATION-NEW. `JobSummary` has no destination; naming the job's own needs a model change (ROADMAP follow-up).
 - **The filter starts over** each time the step is shown, as the mockup's component remounts.
 - **Continue** waits for the run on the followed job (`stepGate('verify')`: "Run verification to see results.") and opens Results.
 

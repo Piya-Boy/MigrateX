@@ -1387,6 +1387,10 @@ impl Workspace for SimulatedWorkspace {
         })?;
         job.status = JobStatus::Cancelled;
         let id = job.id.clone();
+        // A cancelled job is not finished: what was verified on it is gone.
+        if self.state.verification.job == id {
+            self.state.verification = JobRun::default();
+        }
         self.log(format!("{id} cancelled."), EventKind::Warn, &id);
         Some(Notice {
             text: format!("{id} cancelled (simulated)."),
@@ -2746,6 +2750,30 @@ mod tests {
         ws.advance(5);
         ws.start_job("d1", "d3", "LAN").expect("starts again");
         assert_eq!(of(&ws, NEW_JOB), (RunStatus::Idle, 0), "started over");
+    }
+
+    /// Discarding a verified failed job (Recovery) cancels it, and its result goes with it.
+    #[test]
+    fn cancelling_a_job_drops_its_verification() {
+        let mut ws = ready_but_conflicts();
+        ws.verify_job("MX-2036");
+        ws.advance(1);
+        assert_eq!(ws.state().verification.of("MX-2036").0, RunStatus::Done);
+        ws.verify_job("MX-2040");
+        ws.advance(1);
+        // Another job's run stays when a different job is cancelled.
+        ws.cancel_job("MX-2036").expect("cancelled");
+        assert_eq!(ws.state().verification.of("MX-2040").0, RunStatus::Done);
+        ws.verify_job("MX-2039");
+        ws.advance(4);
+        ws.cancel_job("MX-2036");
+        assert_eq!(ws.state().verification.of("MX-2039").0, RunStatus::Done);
+        // The run of the job itself is dropped.
+        let mut ws = ready_but_conflicts();
+        ws.verify_job("MX-2036");
+        ws.advance(1);
+        ws.cancel_job("MX-2036").expect("cancelled");
+        assert_eq!(ws.state().verification, JobRun::default());
     }
 
     /// Guided and failed items end the way the mockup says (`outcome`).
