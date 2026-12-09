@@ -886,7 +886,10 @@ fn active_job(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             .show(ui)
             .clicked()
         {
-            *intent = Some(Intent::OpenProgress(job.id.clone()));
+            *intent = Some(Intent::OpenJob {
+                job: job.id.clone(),
+                sub: "progress",
+            });
         }
     });
 }
@@ -936,8 +939,10 @@ fn attention(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             format!("{} was interrupted", j.id),
             format!("Checkpoint at {}% is available.", j.checkpoint),
             "Recover",
-            // PLACEHOLDER: Recovery opens without the job until its page lands.
-            route(Page::Migration, "recovery"),
+            Some(Intent::OpenJob {
+                job: j.id.clone(),
+                sub: "recovery",
+            }),
         ));
     }
     for pkg in ws

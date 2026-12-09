@@ -1135,7 +1135,19 @@ mod tests {
         let at = text(&settle(&ctx, &mut page, PAGE), "Open progress").center();
         assert_eq!(
             click(&ctx, &mut page, at),
-            Some(Intent::OpenProgress("MX-2041".to_owned()))
+            Some(Intent::OpenJob {
+                job: "MX-2041".to_owned(),
+                sub: "progress"
+            })
+        );
+        // Recover opens Recovery on the interrupted job (`focus`, then `go`).
+        let at = text(&settle(&ctx, &mut page, PAGE), "Recover").center();
+        assert_eq!(
+            click(&ctx, &mut page, at),
+            Some(Intent::OpenJob {
+                job: "MX-2038".to_owned(),
+                sub: "recovery"
+            })
         );
     }
 

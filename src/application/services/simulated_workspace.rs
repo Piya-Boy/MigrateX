@@ -4,12 +4,13 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Conflict,
-    ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary,
-    DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Method, Metric, Metrics,
-    Notice, PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
-    StartBlocker, Support, Validation, ValidationCheck, ValidationOutcome, Workspace,
-    WorkspaceState, active_conflicts, format_size, needed_dependencies, safest, start_blocker,
+    ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
+    CheckpointValidation, Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceKind,
+    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary,
+    Method, Metric, Metrics, Notice, PackageSummary, PackageValidation, PluginUpdate, Risk,
+    RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
+    ValidationOutcome, Workspace, WorkspaceState, active_conflicts, format_size, is_recoverable,
+    needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -1079,6 +1080,7 @@ impl SimulatedWorkspace {
             wizard_job: None,
             focus_job: FOCUS_JOB.to_owned(),
             speed: 1,
+            checkpoint_validation: CheckpointValidation::default(),
             conflicts: CONFLICTS
                 .iter()
                 .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
@@ -1115,6 +1117,18 @@ impl SimulatedWorkspace {
             v.completed = v.checks.len();
         } else {
             v.completed = next;
+        }
+    }
+
+    /// One checkpoint check a second (`sims.rec`).
+    fn step_checkpoint_validation(&mut self) {
+        let v = &mut self.state.checkpoint_validation;
+        if v.status == RunStatus::Running {
+            v.completed += 1;
+            if v.completed >= CHECKPOINT_CHECKS {
+                v.status = RunStatus::Done;
+                v.completed = CHECKPOINT_CHECKS;
+            }
         }
     }
 
@@ -1200,6 +1214,7 @@ impl SimulatedWorkspace {
         self.step_diagnostics();
         self.step_scan();
         self.step_validation();
+        self.step_checkpoint_validation();
         let running = self
             .state
             .jobs
@@ -1372,11 +1387,11 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn cancel_job(&mut self, job_id: &str) -> Option<Notice> {
-        let job = self
-            .state
-            .jobs
-            .iter_mut()
-            .find(|j| j.id == job_id && j.status.is_active())?;
+        let job = self.state.jobs.iter_mut().find(|j| {
+            j.id == job_id
+                && (j.status.is_active()
+                    || matches!(j.status, JobStatus::Interrupted | JobStatus::Failed))
+        })?;
         job.status = JobStatus::Cancelled;
         let id = job.id.clone();
         self.log(format!("{id} cancelled."), EventKind::Warn, &id);
@@ -1396,6 +1411,44 @@ impl Workspace for SimulatedWorkspace {
         if matches!(speed, 1 | 4) {
             self.state.speed = speed;
         }
+    }
+
+    fn validate_checkpoint(&mut self, id: &str) {
+        if self
+            .state
+            .jobs
+            .iter()
+            .any(|j| j.id == id && is_recoverable(j))
+        {
+            self.state.checkpoint_validation = CheckpointValidation {
+                job: id.to_owned(),
+                status: RunStatus::Running,
+                completed: 0,
+            };
+        }
+    }
+
+    fn reset_checkpoint_validation(&mut self) {
+        self.state.checkpoint_validation = CheckpointValidation::default();
+    }
+
+    fn resume_from(&mut self, id: &str) -> Option<Notice> {
+        if self.state.checkpoint_validation.of(id).0 != RunStatus::Done {
+            return None;
+        }
+        let job = self
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id && is_recoverable(j))?;
+        job.status = JobStatus::Running;
+        job.pct = job.checkpoint as f32;
+        self.state.focus_job = id.to_owned();
+        self.state.checkpoint_validation = CheckpointValidation::default();
+        Some(Notice {
+            text: format!("Resumed {id} from its validated checkpoint."),
+            kind: EventKind::Info,
+        })
     }
 
     fn set_paused(&mut self, job_id: &str, paused: bool) -> Option<Notice> {
@@ -1802,7 +1855,7 @@ impl SplitMix64 {
 mod tests {
     use super::*;
     use crate::application::services::workspace::JobCounts;
-    use crate::application::services::workspace::{ItemState, job_items};
+    use crate::application::services::workspace::{ItemState, job_items, recovery_job};
 
     /// The mockup's `spark`: points on a 120×32 box, 2px inset.
     fn spark(metric: &Metric) -> String {
@@ -2583,14 +2636,133 @@ mod tests {
 
     /// Interrupt only a running job; cancel a running or paused one. Anything else is
     /// left as it is.
+    fn job_status(ws: &SimulatedWorkspace, id: &str) -> JobStatus {
+        ws.state()
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .expect("job")
+            .status
+    }
+
+    /// Recovery lists jobs that stopped short with a checkpoint (`rec`), and shows the
+    /// one followed if it is among them, else the first.
+    #[test]
+    fn recovery_lists_jobs_with_a_checkpoint() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let listed: Vec<_> = ws
+            .state()
+            .jobs
+            .iter()
+            .filter(|j| is_recoverable(j))
+            .map(|j| j.id.as_str())
+            .collect();
+        assert_eq!(listed, ["MX-2038", "MX-2036"], "MX-2035 is cancelled");
+        let shown = |ws: &SimulatedWorkspace| recovery_job(ws.state()).map(|j| j.id.clone());
+        assert_eq!(shown(&ws).as_deref(), Some("MX-2038"), "MX-2041 runs");
+        ws.focus_job("MX-2036");
+        assert_eq!(shown(&ws).as_deref(), Some("MX-2036"));
+        // Stopped before its first checkpoint, there is nothing to resume from.
+        ws.focus_job(FOCUS_JOB);
+        ws.interrupt_job(FOCUS_JOB).expect("interrupted");
+        let mut job = ws.state().jobs[0].clone();
+        job.checkpoint = 0;
+        assert!(!is_recoverable(&job));
+        job.checkpoint = 5;
+        assert!(is_recoverable(&job));
+    }
+
+    /// The whole of Recovery: a wizard job stopped before its first checkpoint is
+    /// started over; past it, the start waits for Recovery, and Resume waits for the
+    /// checkpoint's five checks, on that job.
+    #[test]
+    fn a_job_resumes_only_from_a_validated_checkpoint() {
+        let mut ws = ready_but_conflicts();
+        ws.resolve_safest(Some("d3"));
+        ws.start_job("d1", "d3", "LAN").expect("starts");
+        ws.interrupt_job(NEW_JOB).expect("interrupted");
+        assert_eq!(ws.state().jobs[0].checkpoint, 0);
+        assert_eq!(
+            start_blocker(ws.state(), Some("d3")),
+            None,
+            "no checkpoint to keep"
+        );
+        ws.start_job("d1", "d3", "LAN").expect("started over");
+        ws.advance(10);
+        ws.interrupt_job(NEW_JOB).expect("interrupted");
+        let job = ws.state().jobs[0].clone();
+        assert_eq!(job.checkpoint, 20, "at {}%", job.pct);
+        assert_eq!(
+            start_blocker(ws.state(), Some("d3")),
+            Some(StartBlocker::NeedsRecovery)
+        );
+        assert_eq!(ws.resume_from(NEW_JOB), None, "not validated");
+        // Only a recoverable job is validated.
+        ws.validate_checkpoint(FOCUS_JOB);
+        assert_eq!(
+            ws.state().checkpoint_validation,
+            CheckpointValidation::default()
+        );
+        ws.validate_checkpoint(NEW_JOB);
+        ws.advance(4);
+        assert_eq!(
+            ws.state().checkpoint_validation.of(NEW_JOB),
+            (RunStatus::Running, 4)
+        );
+        assert_eq!(ws.resume_from(NEW_JOB), None, "one check to go");
+        ws.advance(1);
+        let validation = &ws.state().checkpoint_validation;
+        assert_eq!(validation.of(NEW_JOB), (RunStatus::Done, CHECKPOINT_CHECKS));
+        assert_eq!(
+            validation.of("MX-2038"),
+            (RunStatus::Idle, 0),
+            "another job's"
+        );
+        assert_eq!(ws.resume_from("MX-2038"), None, "MX-2038 was not validated");
+        ws.focus_job("MX-2038");
+        let notice = ws.resume_from(NEW_JOB).expect("resumed");
+        assert_eq!(
+            (notice.text.as_str(), notice.kind),
+            (
+                "Resumed MX-2044 from its validated checkpoint.",
+                EventKind::Info
+            )
+        );
+        let job = &ws.state().jobs[0];
+        assert_eq!((job.status, job.pct), (JobStatus::Running, 20.0));
+        assert_eq!(ws.state().focus_job, NEW_JOB);
+        assert_eq!(
+            ws.state().checkpoint_validation,
+            CheckpointValidation::default()
+        );
+        assert_eq!(
+            start_blocker(ws.state(), Some("d3")),
+            Some(StartBlocker::AlreadyRunning)
+        );
+        // Picking another job forgets the validation (`resetSim('rec')`).
+        ws.validate_checkpoint("MX-2038");
+        ws.reset_checkpoint_validation();
+        assert_eq!(
+            ws.state().checkpoint_validation,
+            CheckpointValidation::default()
+        );
+        // Discarded after its validation, a job no longer resumes.
+        ws.validate_checkpoint("MX-2038");
+        ws.advance(5);
+        ws.cancel_job("MX-2038").expect("discarded");
+        assert_eq!(ws.resume_from("MX-2038"), None);
+        assert_eq!(job_status(&ws, "MX-2038"), JobStatus::Cancelled);
+    }
+
     #[test]
     fn interrupt_and_cancel_follow_the_job_status() {
         let mut ws = SimulatedWorkspace::new(1);
         let before = ws.state().jobs.clone();
-        for id in ["MX-2042", "MX-2040", "MX-2038", "MX-2035", "MX-9999"] {
+        for id in ["MX-2042", "MX-2040", "MX-2035", "MX-9999"] {
             assert_eq!(ws.interrupt_job(id), None, "{id}");
             assert_eq!(ws.cancel_job(id), None, "{id}");
         }
+        assert_eq!(ws.interrupt_job("MX-2038"), None, "interrupted");
         assert_eq!(ws.state().jobs, before);
         let notice = ws.interrupt_job(FOCUS_JOB).expect("interrupted");
         assert_eq!(notice.text, "MX-2041 interrupted (simulated).");
@@ -2615,7 +2787,11 @@ mod tests {
             ),
             ("MX-2041 interrupted.", EventKind::Warn)
         );
-        assert_eq!(ws.cancel_job(FOCUS_JOB), None, "interrupted: Recovery's");
+        // Interrupted or failed, Recovery's Discard cancels it (`rollback`).
+        for id in [FOCUS_JOB, "MX-2036"] {
+            ws.cancel_job(id).expect(id);
+            assert_eq!(job_status(&ws, id), JobStatus::Cancelled, "{id}");
+        }
 
         let mut ws = SimulatedWorkspace::new(1);
         ws.set_paused(FOCUS_JOB, true).expect("paused");

@@ -131,7 +131,7 @@ fn current(items: &[JobItem]) -> Option<&JobItem> {
 }
 
 /// `Math.round`, for the percentages shown.
-fn round(pct: f32) -> u32 {
+pub(super) fn round(pct: f32) -> u32 {
     (pct + 0.5).floor() as u32
 }
 

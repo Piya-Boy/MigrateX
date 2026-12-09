@@ -30,12 +30,23 @@ pub enum Intent {
     },
     /// Stop a running job as if its connection were lost (`jobAct(id, 'interrupt')`).
     InterruptJob(String),
-    /// Cancel a running or paused job (`jobAct(id, 'cancel')`), once confirmed.
+    /// Cancel a running, paused, interrupted or failed job (`jobAct(id, 'cancel')`),
+    /// once confirmed.
     CancelJob(String),
     /// Follow this job on Migration Progress (`focus`).
     FocusJob(String),
-    /// Follow this job and open Migration Progress (the Active Job widget's `open`).
-    OpenProgress(String),
+    /// Follow this job and open its wizard page, Migration Progress or Recovery (`focus`,
+    /// then `go`).
+    OpenJob {
+        job: String,
+        sub: &'static str,
+    },
+    /// Validate the last checkpoint of this recoverable job (`run('rec')`).
+    ValidateCheckpoint(String),
+    /// Show this job on Recovery, its checkpoint not validated (`focus`, `resetSim`).
+    PickRecovery(String),
+    /// Resume this job from its validated checkpoint and follow it (`resumeFrom`).
+    ResumeFrom(String),
     /// Run the simulation at 1× or 4× (`speed`).
     SetSpeed(u32),
     /// An info toast with this text (`toast(msg, 'info')`).
@@ -84,7 +95,7 @@ pub enum Intent {
 }
 
 /// What a confirmation dialog asks about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirmation {
     /// Start the MigrateX Agent on the wizard's destination (`approveAgent`).
     ApproveAgent,
@@ -96,6 +107,8 @@ pub enum Confirmation {
     StartMigration,
     /// Cancel the job Migration Progress follows (`cancel`).
     CancelJob,
+    /// Discard this job's partial data and cancel it (Recovery's `rollback`).
+    DiscardJob(String),
 }
 
 /// The pages' view state, kept while the user moves between them.

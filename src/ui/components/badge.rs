@@ -3,8 +3,9 @@
 
 use eframe::egui::{Color32, CornerRadius, Rect, Response, Sense, Ui, pos2, vec2};
 
-use super::{Border, Colors, DOT, Inline, Lead, PILL};
+use super::{BINDING, Border, Colors, DOT, Inline, Lead, PILL};
 use crate::ui::theme::colors::{self, Palette};
+use crate::ui::theme::typography::{Face, TextSpec};
 use crate::ui::theme::{self, typography};
 
 /// Status tone shared by badges, dots, callouts, and icon tiles.
@@ -91,6 +92,7 @@ fn badge_box<'a>(icon: Option<Lead>, label: &'a str, border: Border) -> Inline<'
         sense: Sense::hover(),
         square: false,
         text_up: true,
+        first: None,
     }
 }
 
@@ -135,6 +137,7 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
         sense: Sense::hover(),
         square: false,
         text_up: false,
+        first: None,
     }
     .show(
         ui,
@@ -152,14 +155,26 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
 /// Like every button, its label is 13px in `text` (`:is(.mx,.page) button` outranks
 /// `.chip`'s 12px `text2`); `.chip.on` is more specific and keeps `surface`.
 pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response {
-    chip_with(ui, label, icon, None, on)
+    chip_with(ui, label, icon, None, None, on)
 }
+
+/// A `.chip` led by a job id in `.t-mono` (12px 500), 4px before its label, as
+/// Recovery's job chips have.
+pub fn chip_id(ui: &mut Ui, id: &str, label: &str, on: bool) -> Response {
+    let label = format!("{id}{BINDING}{label}");
+    chip_with(ui, &label, None, None, Some(CHIP_ID), on)
+}
+
+const CHIP_ID: TextSpec = TextSpec {
+    face: Face::Mono,
+    ..TextSpec::new(12.0, 16.0, 500.0)
+};
 
 /// A `.chip` with a count after its label in `.faint` (`text3`) with
 /// `margin-left:2px`, as the category chips of Item Selection have.
 pub fn chip_count(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
     let faint = theme::palette(ui).text3;
-    chip_with(ui, label, None, Some((count, faint, 2.0)), on)
+    chip_with(ui, label, None, Some((count, faint, 2.0)), None, on)
 }
 
 /// A `.chip` whose count follows its label after a space (`{{label}} <span
@@ -167,7 +182,7 @@ pub fn chip_count(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
 /// gap separates them, as Migration Preview's risk chips have.
 pub fn chip_tally(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
     let faint = theme::palette(ui).text3;
-    chip_with(ui, label, None, Some((count, faint, 0.0)), on)
+    chip_with(ui, label, None, Some((count, faint, 0.0)), None, on)
 }
 
 fn chip_with(
@@ -175,6 +190,7 @@ fn chip_with(
     label: &str,
     icon: Option<Lead>,
     note: Option<(&str, Color32, f32)>,
+    first: Option<TextSpec>,
     on: bool,
 ) -> Response {
     let p = theme::palette(ui);
@@ -193,6 +209,7 @@ fn chip_with(
         sense: Sense::click(),
         square: false,
         text_up: false,
+        first,
     }
     .show(
         ui,
@@ -234,6 +251,7 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
         sense: Sense::click(),
         square: false,
         text_up: false,
+        first: None,
     }
     .show(
         ui,
