@@ -251,7 +251,7 @@ pub fn show(ui: &mut Ui, view: &mut JobsView, ws: &WorkspaceState) -> Option<Int
         });
     }
     let jobs = rows(view, ws);
-    if let Some(next) = table_card(ui, view, ws, &jobs, running >= parallel) {
+    if let Some(next) = table_card(ui, view, ws, &jobs, parallel) {
         intent = Some(next);
     }
     if let Some(next) = drawer(ui, view, ws) {
@@ -302,9 +302,10 @@ fn table_card(
     view: &mut JobsView,
     ws: &WorkspaceState,
     jobs: &[&JobSummary],
-    full: bool,
+    parallel: usize,
 ) -> Option<Intent> {
     let p = theme::palette(ui);
+    let full = ws.running_jobs() >= parallel;
     let queue = view.tab == 1;
     let mut intent = None;
     let mut open = None;
@@ -360,7 +361,7 @@ fn table_card(
                                 table::td(ui, p.text2, &job.started);
                             }
                             _ => {
-                                if let Some(next) = actions(ui, job, full) {
+                                if let Some(next) = actions(ui, job, full, parallel) {
                                     match next {
                                         Next::Intent(i) => intent = Some(i),
                                         Next::Open => open = Some(job.id.clone()),
@@ -450,7 +451,7 @@ enum Next {
 
 /// The row's buttons, in the markup's order: Pause or Resume, Recover, Start now with
 /// the two move buttons, Retry, Cancel, and Details.
-fn actions(ui: &mut Ui, job: &JobSummary, full: bool) -> Option<Next> {
+fn actions(ui: &mut Ui, job: &JobSummary, full: bool, parallel: usize) -> Option<Next> {
     let mut next = None;
     let id = &job.id;
     let status = job.status;
@@ -487,7 +488,15 @@ fn actions(ui: &mut Ui, job: &JobSummary, full: bool) -> Option<Next> {
             if status == JobStatus::Queued {
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    if small(ui, "Start now", !full).clicked() {
+                    // The mockup's `title`: the reason while the limit holds the job back.
+                    let start = small(ui, "Start now", !full);
+                    // A disabled `Button` still senses hover, so `on_hover_text` shows it.
+                    let start = if full {
+                        start.on_hover_text(limit_reached(parallel))
+                    } else {
+                        start.on_hover_text(START_NOW)
+                    };
+                    if start.clicked() {
                         next = Some(Next::Intent(Intent::StartQueued(id.clone())));
                     }
                     for (icon_, later, label) in [
@@ -521,6 +530,15 @@ fn actions(ui: &mut Ui, job: &JobSummary, full: bool) -> Option<Next> {
         },
     );
     next
+}
+
+const START_NOW: &str = "Start this job now";
+
+/// Start now's `title` while every slot is taken.
+fn limit_reached(parallel: usize) -> String {
+    format!(
+        "Parallel limit reached ({parallel}). Pause or finish a running job, or raise the limit."
+    )
 }
 
 /// A 32px `.icon-btn` named for screen readers (`aria-label`).
@@ -1289,7 +1307,7 @@ mod tests {
             sub: "progress",
         };
         assert_eq!(click(&mut v, state, go), Some(progress));
-        // The X in the header shuts it too, and Escape.
+        // The X in the header shuts it too.
         let mut v = open("MX-2041");
         assert_eq!(
             click(&mut v, state, pos2(1004.0 + 460.0 - 32.0, 32.0)),
@@ -1391,5 +1409,76 @@ mod tests {
             has(&s, [289.06 - 90.0, 297.5, 79.12, 20.0]),
             "scrolled by the wheel"
         );
+    }
+
+    /// The texts shown after the pointer rests on `at` for a while.
+    fn hovered(ws: &WorkspaceState, at: eframe::egui::Pos2) -> Vec<String> {
+        let ctx = ctx();
+        let mut v = view(1);
+        let mut shapes = Vec::new();
+        for i in 0..20 {
+            let events = if i == 0 {
+                vec![eframe::egui::Event::PointerMoved(at)]
+            } else {
+                vec![]
+            };
+            let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 3000.0));
+            let input = RawInput {
+                time: Some(f64::from(i) * 0.25),
+                screen_rect: Some(window),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut col = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 3000.0)))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                col.set_width(PAGE);
+                show(&mut col, &mut v, ws);
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        texts(&shapes).into_iter().map(|t| t.0).collect()
+    }
+
+    /// Start now says why it waits when the limit is reached, and what it does otherwise.
+    #[test]
+    fn start_now_explains_itself() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let at = centre(922.05, 258.5, 81.64, 28.0);
+        let shown = hovered(ws.state(), at);
+        assert!(shown.iter().any(|t| t == "Start this job now"), "{shown:?}");
+        ws.set_parallel(1);
+        let shown = hovered(ws.state(), at);
+        let reason =
+            "Parallel limit reached (1). Pause or finish a running job, or raise the limit.";
+        assert!(shown.iter().any(|t| t == reason), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "Start this job now"));
+    }
+
+    /// Escape shuts the drawer.
+    #[test]
+    fn escape_shuts_the_drawer() {
+        use eframe::egui::{Event, Key, Modifiers};
+        let ws = SimulatedWorkspace::new(1);
+        let ctx = ctx();
+        let mut v = JobsView {
+            open: Some("MX-2041".into()),
+            ..view(0)
+        };
+        run(&ctx, &mut v, ws.state(), PAGE, vec![]);
+        let key = |pressed| Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        run(&ctx, &mut v, ws.state(), PAGE, vec![key(true)]);
+        run(&ctx, &mut v, ws.state(), PAGE, vec![key(false)]);
+        assert_eq!(v.open, None);
     }
 }

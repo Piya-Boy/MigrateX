@@ -3554,6 +3554,37 @@ mod tests {
         assert!(ws.start_queued("MX-2043").is_some(), "the limit was raised");
     }
 
+    fn pct_of(ws: &SimulatedWorkspace, id: &str) -> f32 {
+        ws.state()
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .expect("job")
+            .pct
+    }
+
+    /// A job that Start now or Retry set running runs: it advances with the clock and
+    /// ends as its items say, like any other running job.
+    #[test]
+    fn a_started_or_retried_job_runs_to_its_end() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.start_queued("MX-2042").expect("a slot is free");
+        ws.retry_job("MX-2036").expect("failed");
+        let (queued, retried) = (pct_of(&ws, "MX-2042"), pct_of(&ws, "MX-2036"));
+        assert_eq!(queued, 0.0);
+        ws.advance(5);
+        assert!(pct_of(&ws, "MX-2042") > queued, "the started job advances");
+        assert!(pct_of(&ws, "MX-2036") > retried, "the retried job advances");
+        ws.advance(600);
+        for id in ["MX-2042", "MX-2036"] {
+            assert!(
+                !matches!(status_of(&ws, id), JobStatus::Running | JobStatus::Queued),
+                "{id} ended"
+            );
+            assert_eq!(pct_of(&ws, id), 100.0, "{id}");
+        }
+    }
+
     /// A paused job does not hold a slot.
     #[test]
     fn a_paused_job_frees_its_slot() {

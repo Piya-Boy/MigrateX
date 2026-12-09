@@ -20,7 +20,7 @@ Compared 2026-12-09.
 | Table | Seven columns, Progress min 150, rows 57 / 77 / 2 lines; scrolls inside the card at 672 | `Table`, `ScrollArea::horizontal` | Match |
 | Status | Badge with a 12px icon per status | `td_badge` | Match |
 | Progress | 6px bar growing, percentage right-aligned in 34px | `progress` | Match |
-| Actions | 32px icon buttons, 28px small buttons 5px lower, groups 3.65 apart, Start now with the move buttons joined | `actions` | Match |
+| Actions | 32px icon buttons, 28px small buttons 5px lower, groups 3.65 apart, Start now with the move buttons joined; Start now's `title` | `actions`, `on_hover_text` | Match |
 | Empty | 40/16 padding, 40px tile, bold title, `.t-sub` | `surface::empty` | Match |
 | Drawer | 460 wide, 65 header, 10px bar, callout, kv, items 37 high, footer buttons | `overlay::drawer` | Match |
 
@@ -30,7 +30,8 @@ Compared 2026-12-09.
 - **Parallel limit.** Start now needs a free slot: `running_jobs()` counts running jobs only (a paused job frees its slot, as in the mockup). The select takes 1 to 3; the simulator refuses anything else.
 - **Queue moves** swap a job with its neighbour among the queued jobs (the first job's Earlier and the last job's Later do nothing; the mockup shows both buttons on every row too).
 - **Cancel asks first** (danger dialog; the body says whether the job ever ran). A queued job can now be cancelled (`cancel_job` accepted only running, paused, interrupted or failed jobs before).
-- **Retry** restarts a failed job at its checkpoint and drops its earlier retries and verification, as Resume does.
+- **Retry** restarts a failed job at its checkpoint and drops its earlier retries and verification, as Resume does. Like the mockup's `retry` it keeps the job's `reason`, so the drawer still shows the failure callout on the running job. A started or retried job runs to its end with the clock (`a_started_or_retried_job_runs_to_its_end`).
+- **Start now's hover text** is the mockup's `title`: "Start this job now", or the parallel-limit reason while it is disabled.
 - **Recover and Open Recovery** open Recovery on the job; Open progress opens Migration Progress on it (`OpenJob`).
 - **Page state.** The tab outlives the page (`ui.jobsTab`); the filter, the order and the open drawer start over when the page is left (the component remounts).
 - **`Table` widens past its container** when its columns cannot shrink, so a horizontal scroll area scrolls it (`.tw{overflow-x:auto}`).
@@ -38,6 +39,7 @@ Compared 2026-12-09.
 
 ### Gaps
 
+- Mutants: 39 killed; a `Table` width option's mutant survived, so the option was removed.
 - Dark is captured for Active only; Queue, History and the drawer are checked in Light.
 - Screenshots do not cover the drawer or the empty states; their boxes are pinned in tests.
 - Pause on a running restore and a retry on a new destination wait for the engine (ROADMAP items 12 and 16); everything here acts on the simulated workspace.
