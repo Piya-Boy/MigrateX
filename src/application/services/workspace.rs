@@ -721,9 +721,94 @@ pub fn safest(options: &[ConflictResolution]) -> Option<ConflictResolution> {
     SAFE_ORDER.into_iter().find(|r| options.contains(r))
 }
 
-/// The conflicts of the items to migrate still without a resolution (`pendingConf`).
-pub fn pending_conflicts(state: &WorkspaceState) -> usize {
+/// Why a migration may not start: checked by Final Confirmation's Start and again by
+/// `Workspace::start_job`, whatever the wizard shows (`SPEC.md`: validate compatibility
+/// before restore; §12: no silent overwrite).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartBlocker {
+    /// No item to migrate: none selected, or every one selected set to Skip.
+    NothingSelected,
+    MethodsUnset,
+    DependenciesPending,
+    /// No finished validation of this selection for this destination.
+    NotValidated,
+    /// The validation found a failed check (Q-011).
+    ValidationFailed,
+    ConflictsUnresolved,
+    /// The migration the wizard started is still running or paused: starting it again
+    /// would throw away its progress and checkpoints.
+    AlreadyRunning,
+}
+
+impl StartBlocker {
+    pub fn reason(self) -> &'static str {
+        match self {
+            StartBlocker::NothingSelected => "Select at least one item to migrate.",
+            StartBlocker::MethodsUnset => "Choose a method for every selected item.",
+            StartBlocker::DependenciesPending => "Decide on every dependency first.",
+            StartBlocker::NotValidated => "Validate the package for this destination first.",
+            StartBlocker::ValidationFailed => {
+                "Package validation failed. Fix the failed check and validate again."
+            }
+            StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
+            StartBlocker::AlreadyRunning => {
+                "This migration is already running. Pause, cancel or recover it on Migration                  Progress."
+            }
+        }
+    }
+}
+
+/// The first reason the selection may not be migrated to `destination` (by id), if any.
+pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Option<StartBlocker> {
+    let v = &state.validation;
+    let running = state
+        .wizard_job
+        .as_deref()
+        .and_then(|id| state.jobs.iter().find(|j| j.id == id))
+        .is_some_and(|j| j.status.is_active());
+    if running {
+        Some(StartBlocker::AlreadyRunning)
+    } else if !state
+        .items
+        .iter()
+        .any(|i| i.selected && i.method != Some(Method::Skip))
+    {
+        Some(StartBlocker::NothingSelected)
+    } else if unset_methods(&state.items) > 0 {
+        Some(StartBlocker::MethodsUnset)
+    } else if pending_dependencies(state) > 0 {
+        Some(StartBlocker::DependenciesPending)
+    } else if v.status != RunStatus::Done
+        || destination.is_none()
+        || v.destination.as_deref() != destination
+    {
+        Some(StartBlocker::NotValidated)
+    } else if v.summary().failed > 0 {
+        Some(StartBlocker::ValidationFailed)
+    } else if pending_conflicts(state, destination) > 0 {
+        Some(StartBlocker::ConflictsUnresolved)
+    } else {
+        None
+    }
+}
+
+/// The conflicts of the items to migrate as they stand for `destination` (by id): a
+/// resolution made for another destination does not count.
+pub fn conflicts_for(state: &WorkspaceState, destination: Option<&str>) -> Vec<Conflict> {
+    let holds = state.conflicts_destination.as_deref() == destination;
     active_conflicts(state)
+        .into_iter()
+        .map(|c| Conflict {
+            choice: c.choice.filter(|_| holds),
+            ..c.clone()
+        })
+        .collect()
+}
+
+/// The conflicts of the items to migrate still without a resolution for `destination`
+/// (`pendingConf`).
+pub fn pending_conflicts(state: &WorkspaceState, destination: Option<&str>) -> usize {
+    conflicts_for(state, destination)
         .iter()
         .filter(|c| c.choice.is_none())
         .count()
@@ -859,6 +944,11 @@ pub struct WorkspaceState {
     pub dependencies: Vec<Dependency>,
     /// What the items would overwrite on the destination.
     pub conflicts: Vec<Conflict>,
+    /// The destination the conflict resolutions were made for, by id: they do not hold
+    /// for another one (`conflicts_for`).
+    pub conflicts_destination: Option<String>,
+    /// The job the wizard started last (`w.jobId`).
+    pub wizard_job: Option<String>,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -956,15 +1046,21 @@ pub trait Workspace {
     /// Forgets every dependency decision (a new migration).
     fn reset_dependencies(&mut self);
 
-    /// Resolves conflict `id` with `choice`; a resolution it does not offer is refused.
-    fn set_conflict(&mut self, id: &str, choice: ConflictResolution);
+    /// Resolves conflict `id` with `choice` for `destination`; a resolution it does not
+    /// offer is refused. Resolutions made for another destination are forgotten first.
+    fn set_conflict(&mut self, id: &str, choice: ConflictResolution, destination: Option<&str>);
 
     /// Gives each unresolved conflict of the items to migrate its safest resolution
-    /// (`safest`); one with no safe resolution stays unresolved.
-    fn resolve_safest(&mut self);
+    /// (`safest`) for `destination`; one with no safe resolution stays unresolved.
+    /// Resolutions made for another destination are forgotten first.
+    fn resolve_safest(&mut self, destination: Option<&str>);
 
     /// Forgets every conflict resolution (a new migration).
     fn reset_conflicts(&mut self);
+
+    /// Starts migrating the selection from `source` to `destination` (`startJob`), or
+    /// refuses with the first `start_blocker`. Returns the toast to show.
+    fn start_job(&mut self, source: &str, destination: &str) -> Result<Notice, StartBlocker>;
 
     /// Sets or clears a selected item's method. A method the item does not offer, or an
     /// item not selected, is refused. Deselecting an item clears its method.
@@ -1151,6 +1247,8 @@ mod tests {
             items: vec![],
             dependencies: vec![],
             conflicts: vec![],
+            conflicts_destination: None,
+            wizard_job: None,
             tick: 0,
         };
         assert_eq!(

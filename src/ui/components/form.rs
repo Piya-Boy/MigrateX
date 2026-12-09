@@ -873,13 +873,12 @@ pub fn opt(
     })
 }
 
-/// Where a wizard step stands: `.st`, `.st.done`, `.st.cur`, `.st[disabled]`.
+/// Where a wizard step stands: `.st`, `.st.done`, `.st.cur`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StepState {
     Todo,
     Done,
     Current,
-    Locked,
 }
 
 /// One `.st` button: its number, label, and state.
@@ -888,6 +887,8 @@ pub struct Step<'a> {
     pub n: &'a str,
     pub label: &'a str,
     pub state: StepState,
+    /// `[disabled]`: faded and not clickable, done or not.
+    pub locked: bool,
     /// The button's `title`: a tip below it.
     pub title: &'a str,
 }
@@ -944,7 +945,7 @@ pub fn stepper(ui: &mut Ui, groups: &[StepGroup<'_>]) -> Option<(usize, usize)> 
                                             r.widget_info(|| {
                                                 eframe::egui::WidgetInfo::labeled(
                                                     eframe::egui::Role::Button,
-                                                    step.state != StepState::Locked,
+                                                    !step.locked,
                                                     step.label,
                                                 )
                                             });
@@ -978,7 +979,7 @@ pub fn stepper(ui: &mut Ui, groups: &[StepGroup<'_>]) -> Option<(usize, usize)> 
 /// hovered current step is `surface` on `surface2`. Locked steps fade to .45.
 fn step_button(ui: &mut Ui, step: &Step<'_>) -> Response {
     let p = theme::palette(ui);
-    let enabled = step.state != StepState::Locked;
+    let enabled = !step.locked;
     let g = STEP_TEXT.galley(ui, step.label, p.text, None);
     let size = vec2(8.0 + 16.0 + 6.0 + g.size().x + 8.0, 26.0);
     let sense = if enabled {
@@ -997,7 +998,7 @@ fn step_button(ui: &mut Ui, step: &Step<'_>) -> Response {
     let content = match step.state {
         StepState::Current => p.surface,
         StepState::Done => p.text,
-        StepState::Todo | StepState::Locked => p.text,
+        StepState::Todo => p.text,
     };
     let fill = if enabled && response.hovered() {
         Some(p.surface2)
@@ -1580,24 +1581,28 @@ mod tests {
             n: "1",
             label: "Source",
             state: StepState::Done,
+            locked: false,
             title: "",
         },
         Step {
             n: "2",
             label: "Scan",
             state: StepState::Current,
+            locked: false,
             title: "",
         },
         Step {
             n: "4",
             label: "Methods",
-            state: StepState::Locked,
+            state: StepState::Todo,
+            locked: true,
             title: "",
         },
         Step {
             n: "3",
             label: "Items",
             state: StepState::Todo,
+            locked: false,
             title: "",
         },
     ];

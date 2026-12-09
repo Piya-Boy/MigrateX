@@ -30,7 +30,7 @@ Compared 2026-12-09.
 
 ### Deviations
 
-- PLACEHOLDER: steps 13 to 16 (9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`, 12 since `conflicts.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 14 to 16 (9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`, 12 since `conflicts.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Approximations
 

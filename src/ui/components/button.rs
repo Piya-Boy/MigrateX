@@ -92,6 +92,10 @@ pub struct Button<'a> {
     icon_end: Option<(Icon, f32)>,
     kind: Kind,
     small: bool,
+    /// `style="height:…;font-size:…"`: another height and label size.
+    size: Option<(f32, f32)>,
+    /// Stretched to the width available (a flex column's `align-items:stretch`).
+    full_width: bool,
     enabled: bool,
     color: Option<Color32>,
 }
@@ -104,6 +108,8 @@ impl<'a> Button<'a> {
             icon_end: None,
             kind: Kind::Default,
             small: false,
+            size: None,
+            full_width: false,
             enabled: true,
             color: None,
         }
@@ -148,6 +154,19 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// An inline `height` and `font-size` (Final Confirmation's 40px Start button at
+    /// 14px).
+    pub fn size(mut self, height: f32, font: f32) -> Self {
+        self.size = Some((height, font));
+        self
+    }
+
+    /// As wide as the space available, the content centered (`justify-content:center`).
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
     /// `false` is the `[disabled]` attribute: faded, no hover, not clickable.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
@@ -160,6 +179,12 @@ impl<'a> Button<'a> {
         } else {
             (HEIGHT, PAD_X)
         };
+        let (height, font) = self.size.unwrap_or((height, FONT));
+        let min_width = if self.full_width {
+            ui.available_width()
+        } else {
+            0.0
+        };
         let p = theme::palette(ui);
         let enabled = self.enabled;
         let kind = self.kind;
@@ -167,9 +192,9 @@ impl<'a> Button<'a> {
         let response = Inline {
             height,
             pad_x,
-            min_width: 0.0,
+            min_width,
             radius: RADIUS,
-            text: typography::control(FONT, WEIGHT),
+            text: typography::control(font, WEIGHT),
             gap: GAP,
             border: Border::Solid,
             lead: self.icon.map(|(i, s)| Lead::Icon(i, s)),
@@ -406,6 +431,9 @@ mod tests {
         });
         let faded = LIGHT.primary.gamma_multiply(DISABLED_OPACITY);
         assert!(painted.iter().any(|r| r.fill == faded), "{painted:?}");
+        // Its border is the fill's color: drawn faded over the faded fill it would show
+        // as a darker edge Edge does not have.
+        assert!(painted.iter().all(|r| r.stroke.width == 0.0), "{painted:?}");
     }
 
     #[test]

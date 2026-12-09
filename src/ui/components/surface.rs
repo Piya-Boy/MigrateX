@@ -351,16 +351,19 @@ pub fn stat_with(
 pub fn kv<R>(ui: &mut Ui, label_width: f32, add: impl FnOnce(&mut Kv<'_>) -> R) -> R {
     block(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ui.add_space(13.0);
+        ui.add_space(KV_MARGIN);
         let inner = add(&mut Kv {
             ui,
             label_width,
             first: true,
         });
-        ui.add_space(13.0);
+        ui.add_space(KV_MARGIN);
         inner
     })
 }
+
+/// The `<dl>`'s top and bottom margin (1em of 13px).
+pub const KV_MARGIN: f32 = 13.0;
 
 /// Rows of a [`kv`] list.
 pub struct Kv<'u> {

@@ -112,6 +112,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Blocks: nothing. The app leaves such a conflict unresolved, and the gate keeps counting it until the user picks. Every fixture conflict offers Keep destination, so the screens match the mockup.
 - Question: Keep the safe behavior, or follow the mockup's fallback?
 - Recommendation: Keep it. The button promises the safest option, and Overwrite is marked "Replaces data".
+- Also (2026-12-09, Final Confirmation): the mockup keeps conflict resolutions when the destination changes (`w.conf`). The app forgets them, because they describe another destination's files, and the conflicts show as unresolved again. Recommendation: keep this too.
 - Answer:
 
 ### Q-012 — What should Migration Preview say when backups are off?

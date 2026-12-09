@@ -206,7 +206,10 @@ impl Inline<'_> {
             let radius = CornerRadius::same(self.radius.min((self.height / 2.0) as u8));
             painter.rect_filled(rect, radius, fade(c.fill));
             match self.border {
+                // A border the fill's color adds nothing; faded, it would darken the
+                // edge where it overlaps the faded fill (Edge fades the whole button).
                 Border::None => {}
+                Border::Solid if c.border == c.fill => {}
                 Border::Solid => {
                     painter.rect_stroke(
                         rect,

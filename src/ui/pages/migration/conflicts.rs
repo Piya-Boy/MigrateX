@@ -6,7 +6,7 @@ use eframe::egui::{Align, Layout, Sense, Ui, vec2};
 
 use super::{MigrationPage, destination_device};
 use crate::application::services::workspace::{
-    Conflict, ConflictResolution, WorkspaceState, active_conflicts, pending_conflicts,
+    Conflict, ConflictResolution, WorkspaceState, conflicts_for, pending_conflicts,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
@@ -79,7 +79,7 @@ pub(super) struct Summary {
     pub backed_up: String,
 }
 
-pub(super) fn summary(conflicts: &[&Conflict], backups: bool) -> Summary {
+pub(super) fn summary(conflicts: &[Conflict], backups: bool) -> Summary {
     let done = conflicts.iter().filter(|c| c.choice.is_some()).count();
     let overwrites = conflicts
         .iter()
@@ -98,15 +98,15 @@ pub(super) fn summary(conflicts: &[&Conflict], backups: bool) -> Summary {
 }
 
 /// `stepGate('conflicts')`, word for word.
-pub(super) fn blocker(ws: &WorkspaceState) -> Option<String> {
-    let pending = pending_conflicts(ws);
+pub(super) fn blocker(page: &MigrationPage, ws: &WorkspaceState) -> Option<String> {
+    let pending = pending_conflicts(ws, page.choice.destination.as_deref());
     let plural = if pending == 1 { "" } else { "s" };
     (pending > 0).then(|| format!("{pending} conflict{plural} still need a resolution."))
 }
 
 pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
     let mut intent = None;
-    let conflicts = active_conflicts(ws);
+    let conflicts = conflicts_for(ws, page.choice.destination.as_deref());
     let sum = summary(&conflicts, page.backup.overwrite);
     let dest = destination_device(page, ws).map_or("the destination", |d| d.name.as_str());
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
@@ -131,7 +131,7 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
             surface::empty(ui, Icon::Checkc, Tone::Ok, NONE_TITLE, NONE_TEXT, |_| {});
         });
     }
-    for c in conflicts {
+    for c in &conflicts {
         let name = ws
             .items
             .iter()

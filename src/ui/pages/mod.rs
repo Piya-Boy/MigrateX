@@ -64,6 +64,8 @@ pub enum Intent {
     SetConflict(String, ConflictResolution),
     /// Give every unresolved conflict its safest resolution (`safest`).
     ResolveSafest,
+    /// Start the migration the user confirmed (`startJob`).
+    StartMigration,
     /// Fill the Package step's passphrase with a generated one (`gen`). The passphrase
     /// itself never travels in an intent.
     GeneratePassphrase,
@@ -80,6 +82,8 @@ pub enum Confirmation {
     IncludeSecrets,
     /// Stop backing up what the migration overwrites (`toggleOverwrite`).
     DisableBackups,
+    /// Start the migration Final Confirmation approved (`start`).
+    StartMigration,
 }
 
 /// The pages' view state, kept while the user moves between them.

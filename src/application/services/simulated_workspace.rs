@@ -8,12 +8,14 @@ use super::workspace::{
     ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary,
     DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Method, Metric, Metrics,
     Notice, PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
-    Support, Validation, ValidationCheck, ValidationOutcome, Workspace, WorkspaceState,
-    active_conflicts, format_size, needed_dependencies, safest,
+    StartBlocker, Support, Validation, ValidationCheck, ValidationOutcome, Workspace,
+    WorkspaceState, active_conflicts, format_size, needed_dependencies, safest, start_blocker,
 };
 
-/// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
+/// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
 const FOCUS_JOB: &str = "MX-2041";
+/// The id the mockup gives the migration the wizard starts (`startJob`).
+const NEW_JOB: &str = "MX-2044";
 const FOCUS_RATE: f32 = 2.2;
 const RATE: f32 = 0.8;
 /// The activity list keeps the newest 12 events.
@@ -862,6 +864,8 @@ pub struct SimulatedWorkspace {
     state: WorkspaceState,
     /// How each running fixture job ends.
     outcomes: Vec<(String, JobStatus)>,
+    /// The job the user follows; it runs faster (`focusJob`).
+    focus: String,
     rng: SplitMix64,
 }
 
@@ -1025,6 +1029,8 @@ impl SimulatedWorkspace {
                     decision: None,
                 })
                 .collect(),
+            conflicts_destination: None,
+            wizard_job: None,
             conflicts: CONFLICTS
                 .iter()
                 .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
@@ -1046,6 +1052,7 @@ impl SimulatedWorkspace {
         let mut ws = Self {
             state,
             outcomes,
+            focus: FOCUS_JOB.to_owned(),
             rng: SplitMix64(seed),
         };
         ws.refresh_tasks();
@@ -1117,6 +1124,17 @@ impl SimulatedWorkspace {
         self.state.background_tasks = tasks.iter().map(|t| (*t).to_owned()).collect();
     }
 
+    /// Makes the conflict resolutions `destination`'s: those made for another one are
+    /// forgotten.
+    fn conflicts_for(&mut self, destination: Option<&str>) {
+        if self.state.conflicts_destination.as_deref() != destination {
+            for c in &mut self.state.conflicts {
+                c.choice = None;
+            }
+            self.state.conflicts_destination = destination.map(str::to_owned);
+        }
+    }
+
     /// The simulated wall clock, `HH:MM`.
     fn clock(&self) -> String {
         let s = (CLOCK_START + self.state.tick) % 86_400;
@@ -1165,7 +1183,7 @@ impl SimulatedWorkspace {
             if job.status != JobStatus::Running {
                 continue;
             }
-            let rate = if job.id == FOCUS_JOB {
+            let rate = if job.id == self.focus {
                 FOCUS_RATE
             } else {
                 RATE
@@ -1383,7 +1401,8 @@ impl Workspace for SimulatedWorkspace {
         }
     }
 
-    fn set_conflict(&mut self, id: &str, choice: ConflictResolution) {
+    fn set_conflict(&mut self, id: &str, choice: ConflictResolution, destination: Option<&str>) {
+        self.conflicts_for(destination);
         if let Some(c) = self
             .state
             .conflicts
@@ -1394,7 +1413,8 @@ impl Workspace for SimulatedWorkspace {
         }
     }
 
-    fn resolve_safest(&mut self) {
+    fn resolve_safest(&mut self, destination: Option<&str>) {
+        self.conflicts_for(destination);
         let unresolved: Vec<String> = active_conflicts(&self.state)
             .into_iter()
             .filter(|c| c.choice.is_none())
@@ -1411,6 +1431,42 @@ impl Workspace for SimulatedWorkspace {
         for c in &mut self.state.conflicts {
             c.choice = None;
         }
+        self.state.conflicts_destination = None;
+    }
+
+    fn start_job(&mut self, source: &str, destination: &str) -> Result<Notice, StartBlocker> {
+        if let Some(blocker) = start_blocker(&self.state, Some(destination)) {
+            return Err(blocker);
+        }
+        let name = |id: &str| {
+            self.state
+                .devices
+                .iter()
+                .find(|d| d.id == id)
+                .map_or_else(|| id.to_owned(), |d| d.name.clone())
+        };
+        let title = format!("{} to {}", name(source), name(destination));
+        let id = NEW_JOB.to_owned();
+        self.state.jobs.retain(|j| j.id != id);
+        self.state.jobs.insert(
+            0,
+            JobSummary {
+                id: id.clone(),
+                title: title.clone(),
+                status: JobStatus::Running,
+                pct: 0.0,
+                checkpoint: 0,
+            },
+        );
+        self.focus = id.clone();
+        self.state.wizard_job = Some(id.clone());
+        self.log(format!("{id} started: {title}."), EventKind::Info, &id);
+        self.state.unread_notifications += 1;
+        self.refresh_tasks();
+        Ok(Notice {
+            text: format!("{id} started (simulated). Source is read-only."),
+            kind: EventKind::Info,
+        })
     }
 
     fn reset_dependencies(&mut self) {
@@ -2006,6 +2062,198 @@ mod tests {
         assert_eq!(method(&ws, "ssh"), None);
     }
 
+    /// Selected, with methods, dependencies approved and validated for WORKSTATION-NEW:
+    /// only the conflicts are left.
+    fn ready_but_conflicts() -> SimulatedWorkspace {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.select_recommended();
+        ws.apply_recommended_methods();
+        let needed: Vec<String> = needed_dependencies(ws.state())
+            .iter()
+            .map(|(d, _)| d.id.clone())
+            .collect();
+        ws.approve_dependencies(&needed);
+        ws.start_validation(Some("d3"));
+        ws.advance(8);
+        ws
+    }
+
+    /// Each reason a migration may not start, in the order they are checked.
+    #[test]
+    fn start_blockers_in_order() {
+        use StartBlocker::*;
+        let d3 = Some("d3");
+        let mut ws = SimulatedWorkspace::new(1);
+        assert_eq!(start_blocker(ws.state(), d3), Some(NothingSelected));
+        ws.select_recommended();
+        assert_eq!(start_blocker(ws.state(), d3), Some(MethodsUnset));
+        ws.apply_recommended_methods();
+        assert_eq!(start_blocker(ws.state(), d3), Some(DependenciesPending));
+        let mut ws = ready_but_conflicts();
+        assert_eq!(start_blocker(ws.state(), d3), Some(ConflictsUnresolved));
+        assert_eq!(start_blocker(ws.state(), Some("d4")), Some(NotValidated));
+        assert_eq!(start_blocker(ws.state(), None), Some(NotValidated));
+        ws.state.validation.checks[0].outcome = ValidationOutcome::Failed;
+        assert_eq!(start_blocker(ws.state(), d3), Some(ValidationFailed));
+        ws.state.validation.checks[0].outcome = ValidationOutcome::Passed;
+        ws.resolve_safest(d3);
+        assert_eq!(start_blocker(ws.state(), d3), None);
+        // A run made with no destination counts for none.
+        let mut none = ready_but_conflicts();
+        none.start_validation(None);
+        none.advance(8);
+        none.resolve_safest(None);
+        assert_eq!(start_blocker(none.state(), None), Some(NotValidated));
+        // A run in progress, or one for an older selection, does not count.
+        ws.state.validation.status = RunStatus::Running;
+        assert_eq!(start_blocker(ws.state(), d3), Some(NotValidated));
+        let mut ws = ready_but_conflicts();
+        ws.resolve_safest(d3);
+        let first = ws.state().items.iter().find(|i| i.selected).expect("one");
+        let id = first.id.clone();
+        ws.set_method(&id, Some(Method::Skip));
+        assert_eq!(start_blocker(ws.state(), d3), Some(NotValidated));
+        // Every selected item skipped: nothing to migrate.
+        let ids: Vec<String> = ws
+            .state()
+            .items
+            .iter()
+            .filter(|i| i.selected)
+            .map(|i| i.id.clone())
+            .collect();
+        for id in &ids {
+            ws.set_method(id, Some(Method::Skip));
+        }
+        assert_eq!(start_blocker(ws.state(), d3), Some(NothingSelected));
+    }
+
+    /// Resolutions hold for the destination they were made for.
+    #[test]
+    fn conflict_resolutions_belong_to_a_destination() {
+        use crate::application::services::workspace::{conflicts_for, pending_conflicts};
+        let mut ws = ready_but_conflicts();
+        let total = pending_conflicts(ws.state(), Some("d3"));
+        assert!(total > 1);
+        ws.resolve_safest(Some("d3"));
+        assert_eq!(pending_conflicts(ws.state(), Some("d3")), 0);
+        assert_eq!(pending_conflicts(ws.state(), Some("d4")), total);
+        assert!(
+            conflicts_for(ws.state(), Some("d4"))
+                .iter()
+                .all(|c| c.choice.is_none())
+        );
+        let id = conflicts_for(ws.state(), Some("d4"))[0].id.clone();
+        ws.set_conflict(&id, ConflictResolution::KeepDestination, Some("d4"));
+        assert_eq!(pending_conflicts(ws.state(), Some("d4")), total - 1);
+        assert_eq!(
+            pending_conflicts(ws.state(), Some("d3")),
+            total,
+            "back on WORKSTATION-NEW, its resolutions are gone"
+        );
+        ws.reset_conflicts();
+        assert_eq!(ws.state().conflicts_destination, None);
+    }
+
+    #[test]
+    fn start_job_refuses_without_changing_anything() {
+        let mut ws = ready_but_conflicts();
+        let jobs = ws.state().jobs.clone();
+        let activity = ws.state().activity.clone();
+        let unread = ws.state().unread_notifications;
+        assert_eq!(
+            ws.start_job("d1", "d3"),
+            Err(StartBlocker::ConflictsUnresolved)
+        );
+        assert_eq!(ws.state().jobs, jobs);
+        assert_eq!(ws.state().activity, activity);
+        assert_eq!(ws.state().unread_notifications, unread);
+        ws.resolve_safest(Some("d3"));
+        assert_eq!(ws.start_job("d1", "d4"), Err(StartBlocker::NotValidated));
+        assert_eq!(ws.state().jobs, jobs);
+    }
+
+    /// `startJob`: MX-2044 first, running, followed; logged and notified once.
+    #[test]
+    fn start_job_starts_the_migration() {
+        let mut ws = ready_but_conflicts();
+        ws.resolve_safest(Some("d3"));
+        let count = ws.state().jobs.len();
+        let unread = ws.state().unread_notifications;
+        let notice = ws.start_job("d1", "d3").expect("starts");
+        assert_eq!(
+            notice.text,
+            "MX-2044 started (simulated). Source is read-only."
+        );
+        assert_eq!(notice.kind, EventKind::Info);
+        let s = ws.state();
+        assert_eq!(s.jobs.len(), count + 1);
+        let job = &s.jobs[0];
+        assert_eq!(
+            (
+                job.id.as_str(),
+                job.title.as_str(),
+                job.status,
+                job.pct,
+                job.checkpoint
+            ),
+            (
+                "MX-2044",
+                "WORKSTATION-OLD to WORKSTATION-NEW",
+                JobStatus::Running,
+                0.0,
+                0
+            )
+        );
+        assert_eq!(
+            s.activity[0].text,
+            "MX-2044 started: WORKSTATION-OLD to WORKSTATION-NEW."
+        );
+        assert_eq!(s.activity[0].reference, "MX-2044");
+        assert_eq!(s.unread_notifications, unread + 1);
+        let pct = |ws: &SimulatedWorkspace| {
+            ws.state()
+                .jobs
+                .iter()
+                .find(|j| j.id == FOCUS_JOB)
+                .expect("MX-2041")
+                .pct
+        };
+        let before = pct(&ws);
+        ws.advance(1);
+        assert_eq!(
+            ws.state().jobs[0].pct,
+            FOCUS_RATE,
+            "the job the wizard follows"
+        );
+        assert!(
+            (pct(&ws) - before - RATE).abs() < 1e-4,
+            "MX-2041 slows down"
+        );
+        // Running or paused, it cannot be started over: its progress would be lost.
+        let jobs = ws.state().jobs.clone();
+        let activity = ws.state().activity.clone();
+        let unread = ws.state().unread_notifications;
+        assert_eq!(ws.start_job("d1", "d3"), Err(StartBlocker::AlreadyRunning));
+        ws.set_paused("MX-2044", true).expect("paused");
+        let jobs_paused = ws.state().jobs.clone();
+        assert_eq!(ws.start_job("d1", "d3"), Err(StartBlocker::AlreadyRunning));
+        assert_eq!(ws.state().jobs, jobs_paused);
+        assert_eq!(jobs[0].pct, FOCUS_RATE);
+        assert_eq!(ws.state().unread_notifications, unread);
+        assert_eq!(
+            ws.state().activity.len(),
+            activity.len() + 1,
+            "only the pause"
+        );
+        // Once it has ended, a new run replaces it (`startJob`'s filter).
+        ws.set_paused("MX-2044", false).expect("resumed");
+        ws.advance(60);
+        assert!(!ws.state().jobs[0].status.is_active());
+        ws.start_job("d1", "d3").expect("again");
+        assert_eq!(ws.state().jobs.len(), count + 1, "replaced, not added");
+        assert_eq!(ws.state().jobs[0].pct, 0.0);
+    }
+
     /// Choose the safest never overwrites: a conflict offering only Overwrite stays for
     /// the user, and the gate still counts it.
     #[test]
@@ -2015,11 +2263,11 @@ mod tests {
         ws.toggle_item("terminal");
         ws.set_method("terminal", Some(Method::Export));
         ws.state.conflicts[2].options = vec![ConflictResolution::Overwrite];
-        ws.resolve_safest();
+        ws.resolve_safest(Some("d3"));
         assert_eq!(ws.state().conflicts[2].choice, None);
-        assert_eq!(pending_conflicts(ws.state()), 1);
-        ws.set_conflict("c3", ConflictResolution::Overwrite);
-        assert_eq!(pending_conflicts(ws.state()), 0);
+        assert_eq!(pending_conflicts(ws.state(), Some("d3")), 1);
+        ws.set_conflict("c3", ConflictResolution::Overwrite, Some("d3"));
+        assert_eq!(pending_conflicts(ws.state(), Some("d3")), 0);
     }
 
     #[test]

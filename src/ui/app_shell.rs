@@ -74,6 +74,8 @@ const ACTION_TOAST_TICKS: u64 = 4;
 /// `gen`'s toast, and the Include secrets confirmation (`toggleSecrets`).
 const PASSPHRASE_GENERATED: &str =
     "Passphrase generated. Store it somewhere safe: MigrateX cannot recover it.";
+/// Start was reached without Final Confirmation's approval.
+const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
      the encrypted package. Anyone with the package and passphrase can use them.\n\nOnly \
@@ -141,6 +143,32 @@ impl Shell {
         }));
     }
 
+    /// Starts the migration Final Confirmation approved; the workspace refuses one that
+    /// may not start (`start_blocker`), whatever the page showed.
+    fn start_migration(&mut self, ws: &mut dyn Workspace) -> Notice {
+        let page = &self.pages.migration;
+        let refused = |reason: &str| Notice {
+            text: format!("The migration did not start. {reason}"),
+            kind: EventKind::Err,
+        };
+        let (Some(source), Some(destination)) =
+            (page.choice.source.clone(), page.choice.destination.clone())
+        else {
+            return refused("Choose the source and the destination first.");
+        };
+        if !migration::approved(page, ws.state()) {
+            return refused(NOT_APPROVED);
+        }
+        match ws.start_job(&source, &destination) {
+            Ok(notice) => {
+                let go = self.pages.migration.start();
+                self.apply(go, ws);
+                notice
+            }
+            Err(blocker) => refused(blocker.reason()),
+        }
+    }
+
     /// What a page asked for.
     fn apply(&mut self, intent: Intent, ws: &mut dyn Workspace) {
         match intent {
@@ -184,8 +212,21 @@ impl Shell {
             Intent::SetMethod(id, method) => ws.set_method(&id, method),
             Intent::SetDependency(id, decision) => ws.set_dependency(&id, decision),
             Intent::ApproveDependencies(ids) => ws.approve_dependencies(&ids),
-            Intent::SetConflict(id, choice) => ws.set_conflict(&id, choice),
-            Intent::ResolveSafest => ws.resolve_safest(),
+            // Resolutions hold for the wizard's destination only.
+            Intent::SetConflict(id, choice) => {
+                let destination = self.pages.migration.choice.destination.as_deref();
+                ws.set_conflict(&id, choice, destination);
+            }
+            Intent::ResolveSafest => {
+                ws.resolve_safest(self.pages.migration.choice.destination.as_deref());
+            }
+            Intent::StartMigration => {
+                let notice = self.start_migration(ws);
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
             Intent::GeneratePassphrase => {
                 let notice = match generate_passphrase() {
                     Ok(passphrase) => {
@@ -285,7 +326,9 @@ impl Shell {
         if let Some(intent) = self.content(ui, content, ws.state()) {
             self.apply(intent, ws);
         }
-        self.dialog(ui, ws.state());
+        if let Some(intent) = self.dialog(ui, ws.state()) {
+            self.apply(intent, ws);
+        }
         self.show_toasts(ui);
     }
 
@@ -669,10 +712,9 @@ impl Shell {
     }
 
     /// The shell's `.modal` (`dlg`): About, or the Quit confirmation.
-    fn dialog(&mut self, ui: &mut Ui, state: &WorkspaceState) {
-        let Some(dialog) = self.dialog else {
-            return;
-        };
+    fn dialog(&mut self, ui: &mut Ui, state: &WorkspaceState) -> Option<Intent> {
+        let dialog = self.dialog?;
+        let mut intent = None;
         let ctx = ui.ctx().clone();
         let mut close = false;
         let mut quit = false;
@@ -756,6 +798,23 @@ impl Shell {
                     }
                 });
             }
+            Dialog::Confirm(Confirmation::StartMigration) => {
+                overlay::modal_header(ui, Tone::Info, Icon::Info, "Start the migration?");
+                overlay::modal_body(ui, |ui| {
+                    overlay::modal_text(
+                        ui,
+                        &migration::start_question(&self.pages.migration, state),
+                    );
+                });
+                overlay::modal_footer(ui, |ui| {
+                    if Button::new("Cancel").show(ui).clicked() {
+                        close = true;
+                    }
+                    if Button::new("Start migration").primary().show(ui).clicked() {
+                        yes = true;
+                    }
+                });
+            }
             Dialog::Confirm(Confirmation::ApproveAgent) => {
                 let title = format!("Start the MigrateX Agent on {destination_name}?");
                 overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -789,6 +848,9 @@ impl Shell {
                 Dialog::Confirm(Confirmation::DisableBackups) => {
                     self.pages.migration.backup.overwrite = false;
                 }
+                Dialog::Confirm(Confirmation::StartMigration) => {
+                    intent = Some(Intent::StartMigration);
+                }
                 Dialog::About | Dialog::Quit => {}
             }
         }
@@ -799,6 +861,7 @@ impl Shell {
             self.dialog = None;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        intent
     }
 }
 
@@ -1672,6 +1735,90 @@ mod tests {
         assert_eq!(choice(&ws, 1), Some(ConflictResolution::Merge));
         shell.apply(Intent::NewMigration, &mut ws);
         assert!(ws.state().conflicts.iter().all(|c| c.choice.is_none()));
+    }
+
+    /// Start asks once more; only its "Start migration" asks the workspace, which still
+    /// refuses a migration the wizard did not approve.
+    #[test]
+    fn the_migration_starts_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::Confirm(Confirmation::StartMigration), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Start the migration?");
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
+        assert_eq!(shell.dialog, None);
+        assert!(shell.toasts.is_empty(), "Cancel starts nothing");
+        shell.apply(Intent::Confirm(Confirmation::StartMigration), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        let yes = texts(&shapes)
+            .into_iter()
+            .rfind(|(t, _)| t == "Start migration")
+            .expect("the dialog's button")
+            .1;
+        click(&ctx, &mut shell, yes.center());
+        assert_eq!(shell.dialog, None);
+        // The test frames' workspace is the fixture: nothing approved, nothing started.
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.kind, EventKind::Err);
+        assert!(toast.text.starts_with("The migration did not start."));
+    }
+
+    #[test]
+    fn start_migration_needs_the_approval_and_the_workspace() {
+        use crate::application::services::workspace::needed_dependencies;
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let page = &mut shell.pages.migration;
+        page.choice.source = Some("d1".into());
+        page.choice.destination = Some("d3".into());
+        ws.select_recommended();
+        ws.apply_recommended_methods();
+        let needed: Vec<String> = needed_dependencies(ws.state())
+            .iter()
+            .map(|(d, _)| d.id.clone())
+            .collect();
+        ws.approve_dependencies(&needed);
+        ws.start_validation(Some("d3"));
+        ws.advance(8);
+        shell.apply(Intent::ResolveSafest, &mut ws);
+        let jobs = ws.state().jobs.len();
+        let last = |shell: &Shell| shell.toasts.last().expect("a toast").notice.clone();
+        shell.apply(Intent::StartMigration, &mut ws);
+        assert_eq!(
+            last(&shell).text,
+            format!("The migration did not start. {NOT_APPROVED}")
+        );
+        assert_eq!(ws.state().jobs.len(), jobs);
+        let page = &mut shell.pages.migration;
+        page.confirm.ack = [true; 3];
+        page.confirm.typed = "WORKSTATION-NEW".into();
+        ws.reset_conflicts();
+        shell.apply(Intent::StartMigration, &mut ws);
+        assert_eq!(
+            last(&shell),
+            Notice {
+                text: "The migration did not start. Resolve every conflict first.".into(),
+                kind: EventKind::Err,
+            }
+        );
+        assert_eq!(ws.state().jobs.len(), jobs);
+        assert!(!shell.pages.migration.started);
+        shell.apply(Intent::ResolveSafest, &mut ws);
+        shell.apply(Intent::StartMigration, &mut ws);
+        assert_eq!(last(&shell).kind, EventKind::Info);
+        assert_eq!(ws.state().jobs.len(), jobs + 1);
+        assert_eq!(ws.state().jobs[0].id, "MX-2044");
+        assert!(shell.pages.migration.started);
+        assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
+        let started = ws.state().jobs.clone();
+        shell.apply(Intent::StartMigration, &mut ws);
+        assert_eq!(last(&shell).kind, EventKind::Err, "not started over");
+        assert_eq!(ws.state().jobs, started);
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert!(!shell.pages.migration.started);
+        assert_eq!(shell.pages.migration.confirm.ack, [false; 3]);
     }
 
     #[test]
