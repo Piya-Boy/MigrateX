@@ -296,6 +296,10 @@ impl Shell {
                 }
             }
             Intent::FocusJob(job) => ws.focus_job(&job),
+            Intent::OpenProgress(job) => {
+                ws.focus_job(&job);
+                self.go(Route::new(Page::Migration, "progress"));
+            }
             Intent::SetSpeed(speed) => ws.set_speed(speed),
         }
     }
@@ -605,8 +609,7 @@ impl Shell {
             if pill.clicked() {
                 // `goProgress`. The pill names this job, so Migration Progress follows it
                 // (design/fidelity/progress.md).
-                focus = Some(Intent::FocusJob(job.id.clone()));
-                go = Some(Route::new(Page::Migration, "progress"));
+                focus = Some(Intent::OpenProgress(job.id.clone()));
             }
         }
 
@@ -1874,6 +1877,9 @@ mod tests {
         assert_eq!(ws.state().speed, 4);
         shell.apply(Intent::FocusJob("MX-2038".into()), &mut ws);
         assert_eq!(ws.state().focus_job, "MX-2038");
+        shell.apply(Intent::OpenProgress("MX-2041".into()), &mut ws);
+        assert_eq!(ws.state().focus_job, "MX-2041");
+        assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
     }
 
     /// The active-job pill opens Migration Progress on the job it names.

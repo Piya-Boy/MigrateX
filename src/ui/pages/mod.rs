@@ -34,6 +34,8 @@ pub enum Intent {
     CancelJob(String),
     /// Follow this job on Migration Progress (`focus`).
     FocusJob(String),
+    /// Follow this job and open Migration Progress (the Active Job widget's `open`).
+    OpenProgress(String),
     /// Run the simulation at 1× or 4× (`speed`).
     SetSpeed(u32),
     /// An info toast with this text (`toast(msg, 'info')`).

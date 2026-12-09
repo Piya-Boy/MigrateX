@@ -12,7 +12,7 @@ Compared 2026-12-09.
 - the stepper: the Edge seed starts at `maxStep: 0`, so its completed steps are faded;
 - the log's `✓` and `→`: see Deviations.
 
-A side-by-side of the header, the note and the log at 2× shows no other difference. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes at 1152 and 672.
+Side-by-sides at 2× of the left half of the header, the note and the job card's first row, and of the aside, in Light, show no other difference. The rest is compared by the diff mask only. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes at 1152 and 672.
 
 | Region | Size and position (Edge) | Color | Result |
 |---|---|---|---|
@@ -50,7 +50,7 @@ A side-by-side of the header, the note and the log at 2× shows no other differe
 
 - **Skipped items are not reported as restored.** The mockup weighs an item set to Skip like the others, shows "Restoring …" on it, and logs "✓ … restored and hashed.". That reports work that was never done (`CLAUDE.md`: never report partial success as full success). The app keeps it in the job, for Results to list as Skipped, but leaves it out of the items, their progress and the log. The capture has no skipped item. Q-014.
 - **An interrupted migration blocks a new start.** `startJob` would replace an interrupted MX-2044 and drop the checkpoint Recovery resumes from. Final Confirmation refuses with "This migration was interrupted. Recover it from its checkpoint first." (`StartBlocker::NeedsRecovery`). Until Recovery is built, an interrupted MX-2044 keeps the wizard from starting another migration, New Migration included.
-- **The active-job pill follows its job.** The mockup's pill only opens Migration Progress, which shows `focusJob`; when the user follows another job, the pill names one job and opens another. The app's pill follows the job it names.
+- **The active-job pill follows its job.** The mockup's pill only opens Migration Progress, which shows `focusJob`; when the user follows another job, the pill names one job and opens another. The app's pill follows the job it names, as the Dashboard's Active Job widget does in the mockup (Open progress: `focus`, then `go`). Both use `Intent::OpenProgress`.
 - **The log's `✓` and `→` are JetBrains Mono's.** The mockups load JetBrains Mono from Google Fonts, whose subsets lack U+2713 and U+2192, so Edge draws them from a fallback font, 2px wider. The app's bundled JetBrains Mono has both. Those lines start 2px further left.
 - Open Recovery opens the Recovery placeholder.
 - PLACEHOLDER: steps 15 and 16 stay marked empty states with Continue disabled ("This step is not built yet."). Recovery too.

@@ -1131,6 +1131,12 @@ mod tests {
                 paused: true
             })
         );
+        // Open progress follows the job the widget shows (`focus`, then `go`).
+        let at = text(&settle(&ctx, &mut page, PAGE), "Open progress").center();
+        assert_eq!(
+            click(&ctx, &mut page, at),
+            Some(Intent::OpenProgress("MX-2041".to_owned()))
+        );
     }
 
     /// Custom click targets carry their `<button>` text as their name.
