@@ -4,6 +4,7 @@
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
 mod backup;
+mod conflicts;
 mod deps;
 mod diagnostics;
 mod items;
@@ -285,6 +286,7 @@ pub fn show(
         }
         "validate" => validate::show(ui, page, ws),
         "preview" => preview::show(ui, page, ws),
+        "conflicts" => conflicts::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -380,6 +382,9 @@ fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<Cow<'
             };
             Cow::Owned(format!("{pending} {noun} {verb} your decision."))
         });
+    }
+    if key == "conflicts" {
+        return conflicts::blocker(ws).map(Cow::Owned);
     }
     fixed_blocker(key, page, ws).map(Cow::Borrowed)
 }
@@ -581,13 +586,15 @@ mod tests {
     use super::diagnostics::{BLOCKED_DETAIL, COPIED};
     use super::items::{CLEAR, ItemsView, NO_MATCH, RECOMMENDED, Sort, SortKey, visible};
     use super::methods::{self, method_note};
-    use super::preview;
     use super::scanner::{DOES_NOT, STALE_TITLE, thousands};
     use super::transfer;
     use super::validate;
     use super::*;
+    use super::{conflicts, preview};
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
-    use crate::application::services::workspace::{Decision, Method, Workspace};
+    use crate::application::services::workspace::{
+        ConflictResolution, Decision, Method, Workspace,
+    };
     use crate::ui::pages::test_support::{assert_near, rects, text, texts};
 
     /// The 1152px page at the 1440 window (Edge: `board_probe.py Main.dc.html … 1464`).
@@ -988,19 +995,19 @@ mod tests {
     fn steps_not_built_cannot_be_continued() {
         let ctx = ctx();
         let mut page = approved();
-        page.max_step = 11;
-        let (s, _, _) = foot(&ctx, route("conflicts"), &mut page, vec![]);
+        page.max_step = 13;
+        let (s, _, _) = foot(&ctx, route("progress"), &mut page, vec![]);
         text(&s, NOT_BUILT);
-        text(&s, "Continue to Confirm");
+        text(&s, "Continue to Verify");
         assert_eq!(
-            click_foot(&ctx, route("conflicts"), &mut page, pos2(1070.0, 872.0)),
+            click_foot(&ctx, route("progress"), &mut page, pos2(1070.0, 872.0)),
             None
         );
         assert_eq!(
-            click_foot(&ctx, route("conflicts"), &mut page, pos2(60.0, 872.0)),
-            Some(Intent::Go(route("preview")))
+            click_foot(&ctx, route("progress"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("confirm")))
         );
-        assert_eq!(page.max_step, 11);
+        assert_eq!(page.max_step, 13);
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
         text(&s, "Continue to Results");
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
@@ -2016,6 +2023,236 @@ mod tests {
         run_on(&ctx, route("preview"), page, width, vec![], ws);
         let (out, _) = run_on(&ctx, route("preview"), page, width, vec![], ws);
         out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn conflicts_ws() -> SimulatedWorkspace {
+        let mut ws = preview_ws();
+        ws.set_conflict("c2", ConflictResolution::Overwrite);
+        ws
+    }
+
+    fn conflicts_shapes(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        run_on(&ctx, route("conflicts"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("conflicts"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge at 1464 on Conflict Resolution, seeded as `conflicts_ws` (Visual Studio
+    /// Code's set to Overwrite): Choose the safest under the wrapped subtitle; four 88px
+    /// stats, the Resolved bar 6 under its number; a card per conflict, its rows in a
+    /// collapsed-border table and its resolutions in `minmax(260px,1fr)` columns.
+    #[test]
+    fn conflicts_match_edge_at_1152() {
+        let ws = conflicts_ws();
+        let s = conflicts_shapes(&mut approved(), ws.state(), PAGE);
+        assert_rect_within(&s, [0.0, 156.0, 294.84, 32.0], 0.01);
+        for x in [0.0, 292.0, 584.0, 876.0] {
+            assert_rect(&s, [x, 208.0, 276.0, 88.0]);
+        }
+        assert_rect(&s, [305.0, 277.0, 250.0, 6.0]);
+        assert_eq!(text(&s, "1 of 7").min, pos2(305.0, 239.0));
+        for (y, h) in [
+            (316.0, 359.0),
+            (695.0, 359.0),
+            (1074.0, 261.0),
+            (1355.0, 318.0),
+        ] {
+            assert_rect(&s, [0.0, y, 1152.0, h]);
+        }
+        assert_rect(&s, [17.0, 331.0, 24.0, 24.0]);
+        assert_eq!(text(&s, "Git for Windows").min, pos2(49.0, 333.0));
+        assert_rect_within(&s, [1020.36, 333.0, 114.64, 20.0], 0.02);
+        assert_rect_within(&s, [1066.39, 712.0, 68.61, 20.0], 0.02);
+        assert_eq!(
+            text(&s, &ws.state().conflicts[0].what).min,
+            pos2(17.0, 371.0)
+        );
+        assert_rect(&s, [17.0, 403.0, 1118.0, 161.0]);
+        // Each th's text 12 inside its cell (Edge's cells start at the border's middle).
+        let th = |label: &str, y: f32| {
+            texts(&s)
+                .into_iter()
+                .find(|t| t.0 == label && t.1.min.y == y)
+                .unwrap_or_else(|| panic!("{label} at {y}"))
+                .1
+                .min
+                .x
+        };
+        for (y, xs) in [
+            (412.0, [30.0, 316.67, 791.38]),
+            (791.0, [30.0, 398.70, 826.48]),
+            (1170.0, [30.0, 324.83, 784.95]),
+            (1451.0, [30.0, 284.72, 777.70]),
+        ] {
+            let got = [
+                th("Setting or file", y),
+                th("Source (WORKSTATION-OLD)", y),
+                th("Destination (existing)", y),
+            ];
+            for (g, x) in got.iter().zip(xs) {
+                assert!((g - x).abs() < 0.06, "{y}: {got:?}");
+            }
+        }
+        assert_eq!(text(&s, "user.name").min, pos2(30.0, 451.0));
+        for x in [17.0, 393.0, 769.0] {
+            assert_rect(&s, [x, 578.0, 366.0, 80.0]);
+        }
+        for x in [17.0, 581.0] {
+            assert_rect(&s, [x, 1254.0, 554.0, 64.0]);
+        }
+        assert_eq!(text(&s, "Merge").min, pos2(32.0, 591.0));
+        assert_rect_within(&s, [326.14, 591.0, 41.86, 20.0], 0.02);
+        assert_rect_within(&s, [1023.25, 591.0, 96.75, 20.0], 0.02);
+        let cap = text(&s, conflicts::option(ConflictResolution::KeepDestination).1);
+        assert_eq!((cap.min, cap.height()), (pos2(408.0, 613.0), 32.0));
+        // Tones: the unresolved tile `warn`, the resolved one `ok`; "Replaces data"
+        // `warn`; the picked option (Visual Studio Code's Overwrite) `.opt.on`.
+        let light = crate::ui::theme::colors::LIGHT;
+        let fill_at = |min: Pos2| {
+            rects(&s)
+                .into_iter()
+                .find(|r| r.rect.min == min)
+                .unwrap_or_else(|| panic!("rect at {min:?}"))
+                .fill
+        };
+        assert_eq!(fill_at(pos2(17.0, 331.0)), Tone::Warn.colors(&light).1);
+        assert_eq!(fill_at(pos2(17.0, 710.0)), Tone::Ok.colors(&light).1);
+        let replaces = rects(&s)
+            .into_iter()
+            .find(|r| (r.rect.min.x - 1023.25).abs() < 0.01 && r.rect.min.y == 591.0)
+            .expect("Replaces data");
+        assert_eq!(replaces.fill, Tone::Warn.colors(&light).1);
+        let inset = |y: f32| {
+            rects(&s).into_iter().any(|r| {
+                r.rect == Rect::from_min_size(pos2(770.0, y), vec2(364.0, 78.0))
+                    && r.stroke.color == light.primary
+            })
+        };
+        assert!(inset(958.0), "Overwrite picked");
+        assert!(!inset(579.0), "Git's Overwrite is not");
+    }
+
+    /// Edge at 984: the stats stay four 156 wide; the resolutions two to a row, the third
+    /// below; the cards 449 tall.
+    #[test]
+    fn conflicts_match_edge_at_672() {
+        let ws = conflicts_ws();
+        let s = conflicts_shapes(&mut approved(), ws.state(), NARROW);
+        assert_rect_within(&s, [0.0, 174.0, 294.84, 32.0], 0.01);
+        for x in [0.0, 172.0, 344.0, 516.0] {
+            assert_rect(&s, [x, 226.0, 156.0, 88.0]);
+        }
+        assert_rect(&s, [185.0, 295.0, 130.0, 6.0]);
+        for y in [334.0, 803.0] {
+            assert_rect(&s, [0.0, y, 672.0, 449.0]);
+        }
+        assert_rect(&s, [17.0, 421.0, 638.0, 161.0]);
+        for (label, x) in [
+            ("Source (WORKSTATION-OLD)", 193.27),
+            ("Destination (existing)", 463.97),
+        ] {
+            let got = texts(&s)
+                .into_iter()
+                .find(|t| t.0 == label && t.1.min.y == 430.0)
+                .expect(label)
+                .1
+                .min
+                .x;
+            assert!((got - x).abs() < 0.06, "{label} {got}");
+        }
+        for (x, y) in [(17.0, 596.0), (341.0, 596.0), (17.0, 686.0)] {
+            assert_rect(&s, [x, y, 314.0, 80.0]);
+        }
+        assert_rect_within(&s, [219.25, 699.0, 96.75, 20.0], 0.02);
+    }
+
+    /// An option picks its resolution; Choose the safest resolves the rest (Merge, Keep
+    /// both, Keep destination, as offered) and is disabled once none is left; the gate
+    /// counts the unresolved ones; backups off reads "0 (backup off)"; no conflicts
+    /// shows the empty state.
+    #[test]
+    fn conflicts_controls() {
+        let ctx = ctx();
+        let mut page = approved();
+        let mut ws = conflicts_ws();
+        let click = |page: &mut MigrationPage, ws: &WorkspaceState, at: Pos2| {
+            press(at)
+                .into_iter()
+                .filter_map(|e| run_on(&ctx, route("conflicts"), page, PAGE, e, ws).1)
+                .next()
+        };
+        assert_eq!(
+            blocked("conflicts", &page, ws.state()).as_deref(),
+            Some("6 conflicts still need a resolution.")
+        );
+        assert_eq!(
+            click(&mut page, ws.state(), pos2(560.0, 618.0)),
+            Some(Intent::SetConflict(
+                "c1".into(),
+                ConflictResolution::KeepDestination
+            ))
+        );
+        assert_eq!(
+            click(&mut page, ws.state(), pos2(147.0, 172.0)),
+            Some(Intent::ResolveSafest)
+        );
+        ws.resolve_safest();
+        assert_eq!(blocked("conflicts", &page, ws.state()), None);
+        let choices: Vec<_> = ws.state().conflicts.iter().map(|c| c.choice).collect();
+        use ConflictResolution::{KeepBoth, KeepDestination, Merge, Overwrite};
+        assert_eq!(
+            choices,
+            [
+                Merge,
+                Overwrite,
+                KeepDestination,
+                Merge,
+                KeepBoth,
+                KeepBoth,
+                Merge
+            ]
+            .map(Some)
+        );
+        assert_eq!(click(&mut page, ws.state(), pos2(147.0, 172.0)), None);
+        let s = conflicts_shapes(&mut page, ws.state(), PAGE);
+        text(&s, "7 of 7");
+        let light = crate::ui::theme::colors::LIGHT;
+        let fill = rects(&s)
+            .into_iter()
+            .find(|r| r.rect.min == pos2(306.0, 278.0) && r.rect.height() == 4.0)
+            .expect("bar fill");
+        assert_eq!(fill.fill, Tone::Ok.solid(&light));
+        page.backup.overwrite = false;
+        let s = conflicts_shapes(&mut page, ws.state(), PAGE);
+        text(&s, "0 (backup off)");
+        ws.set_conflict("c3", ConflictResolution::Merge);
+        assert_eq!(
+            ws.state().conflicts[2].choice,
+            Some(KeepDestination),
+            "not offered"
+        );
+        ws.set_conflict("c1", ConflictResolution::Overwrite);
+        let s = conflicts_shapes(&mut page, ws.state(), PAGE);
+        text(&s, "2");
+        // One left: the gate's singular.
+        ws.reset_conflicts();
+        for id in ["c1", "c2", "c3", "c4", "c5", "c6"] {
+            ws.set_conflict(id, ConflictResolution::KeepDestination);
+        }
+        assert_eq!(
+            blocked("conflicts", &page, ws.state()).as_deref(),
+            Some("1 conflict still need a resolution.")
+        );
+        // An option list without a safe resolution falls back to its first.
+        use crate::application::services::workspace::safest;
+        assert_eq!(safest(&[Overwrite, KeepDestination]), Some(KeepDestination));
+        assert_eq!(safest(&[Overwrite]), Some(Overwrite));
+        assert_eq!(safest(&[]), None);
+        ws.clear_selection();
+        let s = conflicts_shapes(&mut page, ws.state(), PAGE);
+        text(&s, conflicts::NONE_TITLE);
+        assert_eq!(blocked("conflicts", &page, ws.state()), None);
     }
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Migration Preview, seeded as

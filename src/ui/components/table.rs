@@ -40,6 +40,12 @@ pub const T_NUM: TextSpec = TextSpec {
     ..T_TD
 };
 
+/// `.tbl .t-mono`: JetBrains Mono 12px; the line stays the cell's 20px.
+pub const T_MONO: TextSpec = TextSpec {
+    face: Face::Mono,
+    ..TextSpec::new(12.0, 20.0, 400.0)
+};
+
 /// A column's CSS `width`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Width {
@@ -157,6 +163,26 @@ pub fn auto_widths(cols: &[Col], widest: &[f32], narrowest: &[f32], total: f32) 
         .collect()
 }
 
+/// `auto_widths` for a table with a collapsed 1px frame, as Chrome lays it out: the
+/// columns share the inside width plus half the frame on each side, and the first and
+/// last columns count that half border in their intrinsic widths. Measured on the
+/// Conflicts tables (Edge): their columns match within 0.01 this way, against 0.44 when
+/// the frame is left out.
+fn collapsed_widths(cols: &[Col], widest: &[f32], narrowest: &[f32], inner: f32) -> Vec<f32> {
+    let half = BORDER / 2.0;
+    let last = cols.len() - 1;
+    let edges = |sizes: &[f32]| {
+        let mut sizes = sizes.to_vec();
+        sizes[0] += half;
+        sizes[last] += half;
+        sizes
+    };
+    let mut widths = auto_widths(cols, &edges(widest), &edges(narrowest), inner + BORDER);
+    widths[0] -= half;
+    widths[last] -= half;
+    widths
+}
+
 /// A `.tbl`. `head` draws header cell `col`; `cell` draws body cell `(row, col)`. Both
 /// run more than once a frame: first unseen, to measure, then to draw.
 pub struct Table<'a> {
@@ -244,7 +270,11 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        let widths = auto_widths(self.cols, &widest, &narrowest, inner);
+        let widths = if self.bordered {
+            collapsed_widths(self.cols, &widest, &narrowest, inner)
+        } else {
+            auto_widths(self.cols, &widest, &narrowest, inner)
+        };
         // Cells narrower than their max-content wrap: measure their height again.
         for c in 0..n {
             let content = widths[c] - 2.0 * PAD_X;
@@ -441,6 +471,12 @@ pub fn td_badge(ui: &mut Ui, tone: Tone, icon: Option<Icon>, label: &str) -> Res
 /// Cell text in `color`: `text` for plain cells, `text2` for `.muted`.
 pub fn td(ui: &mut Ui, color: Color32, label: &str) -> Response {
     text(ui, T_TD, color, label)
+}
+
+/// A `.t-mono` cell: JetBrains Mono 12px on the cell's 20px line, in `text`.
+pub fn td_mono(ui: &mut Ui, label: &str) -> Response {
+    let p = theme::palette(ui);
+    text(ui, T_MONO, p.text, label)
 }
 
 /// A `.num` cell's figures.

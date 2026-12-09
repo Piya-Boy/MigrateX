@@ -685,6 +685,8 @@ pub fn needed_dependencies(state: &WorkspaceState) -> Vec<(&Dependency, Vec<&str
         .collect()
 }
 
+pub use crate::domain::entities::conflict::ConflictResolution;
+
 /// Something on the destination an item would overwrite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
@@ -693,6 +695,38 @@ pub struct Conflict {
     pub item: String,
     /// What backing up the destination's copy takes, estimated, in MB.
     pub backup_mb: u64,
+    /// What already exists on the destination.
+    pub what: String,
+    /// The settings or files that differ: name, source value, destination value.
+    pub rows: Vec<[String; 3]>,
+    /// The resolutions this conflict offers, in the order shown.
+    pub options: Vec<ConflictResolution>,
+    /// The user's resolution. There is none until the user picks one (`SPEC.md` §12).
+    pub choice: Option<ConflictResolution>,
+}
+
+/// The resolutions "Choose the safest option" prefers, first offered wins (`safeOrder`):
+/// none of them replaces destination data.
+const SAFE_ORDER: [ConflictResolution; 3] = [
+    ConflictResolution::Merge,
+    ConflictResolution::KeepBoth,
+    ConflictResolution::KeepDestination,
+];
+
+/// The safest of `options`: the first in `SAFE_ORDER` offered, else the first offered.
+pub fn safest(options: &[ConflictResolution]) -> Option<ConflictResolution> {
+    SAFE_ORDER
+        .into_iter()
+        .find(|r| options.contains(r))
+        .or_else(|| options.first().copied())
+}
+
+/// The conflicts of the items to migrate still without a resolution (`pendingConf`).
+pub fn pending_conflicts(state: &WorkspaceState) -> usize {
+    active_conflicts(state)
+        .iter()
+        .filter(|c| c.choice.is_none())
+        .count()
 }
 
 /// The conflicts of the items to migrate (selected, and not set to Skip), in order.
@@ -921,6 +955,16 @@ pub trait Workspace {
 
     /// Forgets every dependency decision (a new migration).
     fn reset_dependencies(&mut self);
+
+    /// Resolves conflict `id` with `choice`; a resolution it does not offer is refused.
+    fn set_conflict(&mut self, id: &str, choice: ConflictResolution);
+
+    /// Gives each unresolved conflict of the items to migrate its safest resolution
+    /// (`safest`).
+    fn resolve_safest(&mut self);
+
+    /// Forgets every conflict resolution (a new migration).
+    fn reset_conflicts(&mut self);
 
     /// Sets or clears a selected item's method. A method the item does not offer, or an
     /// item not selected, is refused. Deselecting an item clears its method.
