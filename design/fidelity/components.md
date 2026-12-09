@@ -25,6 +25,7 @@ The rendered mockups differ from a plain reading of the class rules. Computed st
 
 - `:is(.mx,.page) button{color:inherit;font-size:13px}` has specificity (0,1,1). It outranks single-class rules, so every `<button>`, `.btn-p` and `.btn-d` included, shows its label in the inherited `text` color at 13px. `.btn-s`, `.chip`, `.pill`, and `.st` declare 12px but render at 13px; `.icon-btn`, `.chip`, `.pill`, `.tab`, and `.nav` declare `text2` but render in `text`. Two-class rules such as `.chip.on`, `.st.cur`, and `.seg button` still apply.
 - `box-sizing:border-box` with an auto width adds the 1px border to the width on both sides, transparent borders included (`.btn-g`).
+- `[disabled]` fades the whole button at once (`opacity:.45`). A primary or danger button's border is the fill's color, so the app no longer draws it: drawn faded over the faded fill, it showed a darker 1px edge (Final Confirmation's Start, 2026-12-09). An inline `height` and `font-size` (`Button::size`) and a stretched width (`Button::full_width`) are supported.
 
 ### Approximations
 
@@ -124,6 +125,7 @@ Compared: a fragment with the Dashboard's packages table (link, `.num`, `.muted`
 - `vertical-align:middle` keeps half pixels: a 20px line in a 21px row sits 0.5px down (darkness centroid 74.10 in Edge).
 - `:is(.mx,.page) button{font-size:13px}` outranks `.th-b{font:inherit}` and `.st{font-size:12px}`: sort headers and steps are 13px.
 - `border-radius` does not apply to a collapsed-border table: the Conflicts table has square corners.
+- A step can be done and locked at once (`.st.done[disabled]`, after the migration starts): `Step::locked` is separate from `StepState`.
 - A collapsed 1px frame (`Table::bordered`): the columns share the inside width plus half the frame on each side, and the first and last columns count that half border in their intrinsic widths (Edge, on the Conflicts tables: within 0.06px; without it, up to 0.44px off).
 - `.st:hover:not([disabled])` outranks `.st.cur`: a hovered current step is `surface` text on `surface2`.
 - A flex item's `z-index` applies without positioning, so the probe's menu shadow falls over the toast below it. Pages open menus as popups, so this does not arise.

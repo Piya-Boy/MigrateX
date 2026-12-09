@@ -28,7 +28,7 @@ Compared 2026-12-09.
 ### Deviations
 
 - **Choose the safest never overwrites.** The mockup falls back to a conflict's first option when none is safe (`|| c.opts[0]`), which could pick Overwrite on a conflict the user never looked at. The app leaves such a conflict unresolved, and the gate still counts it (`SPEC.md` §12: no silent overwrite). Every fixture conflict offers Keep destination, so nothing visible changes. Raised as Q-013.
-- PLACEHOLDER: steps 13 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 14 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Not Compared
 
@@ -39,6 +39,6 @@ Compared 2026-12-09.
 
 ### Hand-offs
 
-- Conflicts describe one destination, but resolutions survive a destination change (as `w.conf` does). With the fixtures every destination has the same conflicts. When the engine supplies conflicts per destination, their resolutions must be reset or keyed by destination when it changes, and Final Confirmation must not accept resolutions made for another destination.
+- Closed by `confirm.md`: resolutions now hold only for the destination they were made for (`conflicts_destination`), and Final Confirmation refuses unresolved conflicts. When the engine supplies conflicts per destination, it must key them the same way.
 - The engine detects conflicts on the destination and fills `what` and the rows. Restore applies each resolution (`src/migration/engine/restore.rs` already takes `ConflictResolution`).
-- Final Confirmation: refuse to start while a conflict of the items to migrate is unresolved, or while `validate::current` is not done or has a failed check (from `validate.md`).
+- Final Confirmation refuses to start while a conflict of the items to migrate is unresolved, or while the validation is not done for this selection and destination or has a failed check (`start_blocker`, `confirm.md`).

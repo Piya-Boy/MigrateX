@@ -4,6 +4,7 @@
 //! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
 
 mod backup;
+mod confirm;
 mod conflicts;
 mod deps;
 mod diagnostics;
@@ -15,6 +16,8 @@ mod scanner;
 mod start;
 mod transfer;
 mod validate;
+
+pub(crate) use confirm::{approved, start_question};
 
 use eframe::egui::{Align, Color32, Id, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -65,6 +68,11 @@ pub struct MigrationPage {
     pub transfer: transfer::TransferForm,
     /// Migration Preview's filter, risk chip and open rows.
     pub preview: preview::PreviewView,
+    /// Final Confirmation's statements and typed name (`w.ack`, `w.typed`).
+    pub confirm: confirm::ConfirmForm,
+    /// The migration started: the steps up to Final Confirmation are locked
+    /// (`started`).
+    pub started: bool,
     /// Whether `choice` has its first picks (`freshW`): the first source and the first
     /// destination in the workspace.
     seeded: bool,
@@ -109,6 +117,19 @@ impl MigrationPage {
         self.choice.source = first(DeviceRole::Source);
         self.choice.destination = first(DeviceRole::Destination);
         self.seeded = true;
+    }
+
+    /// The migration started (`startJob`): the earlier steps lock, and the wizard moves
+    /// on to Migration Progress.
+    pub fn start(&mut self) -> Intent {
+        self.started = true;
+        self.go(PROGRESS)
+    }
+
+    /// Step `index` is locked: not reached yet, or before Migration Progress once the
+    /// migration started (`locked`, `lockedAfter`).
+    fn locked(&self, index: usize) -> bool {
+        index > self.max_step || (self.started && index < PROGRESS)
     }
 
     /// Goes to step `index`, which counts as reached (`A.step`, `A.next`).
@@ -169,6 +190,9 @@ fn wrapped(ui: &mut Ui, spec: TextSpec, color: Color32, s: &str) {
 }
 
 /// The index of a step key.
+/// Migration Progress's index: the first step open once the migration started.
+const PROGRESS: usize = 13;
+
 pub fn step_index(key: &str) -> Option<usize> {
     STEPS.iter().position(|s| s.key == key)
 }
@@ -287,6 +311,7 @@ pub fn show(
         "validate" => validate::show(ui, page, ws),
         "preview" => preview::show(ui, page, ws),
         "conflicts" => conflicts::show(ui, page, ws),
+        "confirm" => confirm::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -307,9 +332,9 @@ fn stepper(ui: &mut Ui, route: Route, page: &mut MigrationPage) -> Option<Intent
             let state = match current {
                 Some(c) if c == i => StepState::Current,
                 Some(c) if i < c => StepState::Done,
-                _ if i > page.max_step => StepState::Locked,
                 _ => StepState::Todo,
             };
+            let locked = state != StepState::Current && page.locked(i);
             Step {
                 n: if state == StepState::Done {
                     "✓"
@@ -318,7 +343,10 @@ fn stepper(ui: &mut Ui, route: Route, page: &mut MigrationPage) -> Option<Intent
                 },
                 label: s.label,
                 state,
-                title: if state == StepState::Locked {
+                locked,
+                title: if locked && i <= page.max_step {
+                    "Locked: the migration already started"
+                } else if locked {
                     "Complete earlier steps first"
                 } else {
                     s.title
@@ -384,7 +412,7 @@ fn blocked(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option<Cow<'
         });
     }
     if key == "conflicts" {
-        return conflicts::blocker(ws).map(Cow::Owned);
+        return conflicts::blocker(page, ws).map(Cow::Owned);
     }
     fixed_blocker(key, page, ws).map(Cow::Borrowed)
 }
@@ -512,7 +540,7 @@ pub fn footer(
     let mut intent = None;
     let back = Button::new("Back")
         .icon(Icon::ArrowL, FOOT_ICON)
-        .enabled(index > 0)
+        .enabled(index > 0 && !page.locked(index - 1))
         .show(&mut bar);
     if back.clicked() {
         intent = Some(page.go(index - 1));
@@ -593,7 +621,7 @@ mod tests {
     use super::{conflicts, preview};
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::{
-        ConflictResolution, Decision, Method, Workspace,
+        ConflictResolution, Decision, Method, StartBlocker, Workspace, start_blocker,
     };
     use crate::ui::pages::test_support::{assert_near, rects, text, texts};
 
@@ -2027,8 +2055,309 @@ mod tests {
 
     fn conflicts_ws() -> SimulatedWorkspace {
         let mut ws = preview_ws();
-        ws.set_conflict("c2", ConflictResolution::Overwrite);
+        ws.set_conflict("c2", ConflictResolution::Overwrite, Some("d3"));
         ws
+    }
+
+    /// The capture path's state at Final Confirmation: every conflict resolved, LAN.
+    /// The capture path's state at Final Confirmation: the four dependencies approved,
+    /// validated for WORKSTATION-NEW afterwards, every conflict resolved (VS Code with
+    /// Overwrite).
+    fn confirm_ws() -> SimulatedWorkspace {
+        use crate::application::services::workspace::Decision;
+        let mut ws = conflicts_ws();
+        ws.set_dependency("wsl2", Decision::Install);
+        ws.start_validation(Some("d3"));
+        ws.advance(8);
+        ws.resolve_safest(Some("d3"));
+        ws
+    }
+
+    fn confirm_page() -> MigrationPage {
+        let mut page = approved();
+        page.transfer.method = Some(transfer::Method::Lan);
+        page.max_step = 12;
+        page
+    }
+
+    fn confirm_shapes(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        run_on(&ctx, route("confirm"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("confirm"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// The color text `label` is drawn in.
+    fn text_color(shapes: &[Shape], label: &str) -> Color32 {
+        fn walk(s: &Shape, label: &str) -> Option<Color32> {
+            match s {
+                Shape::Text(t) if t.galley.text() == label => Some(
+                    t.override_text_color
+                        .unwrap_or(t.galley.job.sections[0].format.color),
+                ),
+                Shape::Vec(v) => v.iter().find_map(|s| walk(s, label)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|x| walk(x, label))
+            .unwrap_or_else(|| panic!("no text {label:?}"))
+    }
+
+    #[test]
+    fn confirm_matches_edge_at_1152() {
+        let ws = confirm_ws();
+        let s = confirm_shapes(&mut confirm_page(), ws.state(), PAGE);
+        assert_rect(&s, [0.0, 160.0, 816.0, 363.0]);
+        assert_rect(&s, [0.0, 539.0, 816.0, 238.0]);
+        assert_rect(&s, [17.0, 211.0, 32.0, 32.0]);
+        assert_rect_within(&s, [240.45, 211.0, 32.0, 32.0], 0.03);
+        assert_eq!(text(&s, "WORKSTATION-OLD").min, pos2(61.0, 217.0));
+        let dest = starting(&s, "WORKSTATION-NEW");
+        assert_near(&[dest.min.x, dest.width()], &[284.45, 144.06], 0.03);
+        assert_rect_within(&s, [670.66, 217.0, 128.34, 20.0], 0.04);
+        for (label, y) in [
+            ("Items", 257.0),
+            ("Data", 285.0),
+            ("Methods", 313.0),
+            ("Package", 361.0),
+            ("Transfer", 389.0),
+            ("Backups", 417.0),
+            ("Conflicts", 445.0),
+            ("Dependencies", 473.0),
+        ] {
+            let at = pos2(17.0, y);
+            assert!(
+                texts(&s).iter().any(|(t, r)| t == label && r.min == at),
+                "{label}"
+            );
+        }
+        // The Methods row wraps to two lines in the 606px value column.
+        let methods = starting(&s, "5 reinstall");
+        assert_eq!(methods.min, pos2(193.0, 313.0));
+        assert_eq!(methods.height(), 40.0);
+        for y in [591.0, 621.0, 651.0] {
+            assert_rect(&s, [17.0, y, 16.0, 16.0]);
+        }
+        assert_eq!(starting(&s, "I reviewed").min, pos2(41.0, 590.0));
+        assert_eq!(
+            starting(&s, "Type the destination name W").min,
+            pos2(17.0, 680.0)
+        );
+        assert_rect(&s, [17.0, 706.0, 380.0, 32.0]);
+        assert_eq!(text(&s, confirm::NAME_EXACT).min, pos2(17.0, 744.0));
+        assert_rect(&s, [832.0, 160.0, 320.0, 116.0]);
+        assert_rect(&s, [832.0, 292.0, 320.0, 40.0]);
+        let reason = text(&s, confirm::REASON_TICK);
+        assert_eq!(reason.min, pos2(832.0, 348.0));
+        assert_eq!(reason.height(), 32.0);
+    }
+
+    #[test]
+    fn confirm_matches_edge_at_672() {
+        let ws = confirm_ws();
+        let s = confirm_shapes(&mut confirm_page(), ws.state(), 672.0);
+        assert_rect(&s, [0.0, 178.0, 672.0, 363.0]);
+        assert_rect(&s, [0.0, 557.0, 672.0, 274.0]);
+        assert_rect_within(&s, [526.67, 235.0, 128.33, 20.0], 0.04);
+        assert_eq!(starting(&s, "5 reinstall").min, pos2(193.0, 331.0));
+        for y in [609.0, 639.0, 687.0] {
+            assert_rect(&s, [17.0, y, 16.0, 16.0]);
+        }
+        assert_eq!(starting(&s, "I understand that items").height(), 36.0);
+        assert_rect(&s, [17.0, 760.0, 380.0, 32.0]);
+        assert_rect(&s, [0.0, 847.0, 672.0, 80.0]);
+        assert_rect(&s, [0.0, 943.0, 672.0, 40.0]);
+        assert_eq!(text(&s, confirm::REASON_TICK).min, pos2(0.0, 999.0));
+    }
+
+    /// The list says what the mockup's formulas say, for the capture path's state.
+    #[test]
+    fn confirm_facts_follow_the_wizard() {
+        let ws = confirm_ws();
+        let mut page = confirm_page();
+        let f = confirm::facts(&page, ws.state());
+        assert_eq!(
+            [
+                f.source.as_str(),
+                &f.destination,
+                &f.items,
+                &f.size,
+                &f.methods,
+                &f.package,
+                &f.transfer,
+                &f.backups,
+                &f.conflicts,
+                &f.dependencies,
+            ],
+            [
+                "WORKSTATION-OLD",
+                "WORKSTATION-NEW",
+                "14 to migrate, 0 skipped",
+                "182.3 GB",
+                "5 reinstall + restore settings, 4 export / import configuration, 1 dump & \
+                 restore data, 2 guided manual install, 2 copy files",
+                "dev-workstation-2026-12, encrypted",
+                "LAN, SHA-256 verified",
+                "Before overwrite + restore point",
+                "7 resolved (1 overwrite)",
+                "4 approved to install, 0 skipped",
+            ]
+        );
+        page.backup.restore = false;
+        page.transfer.verify = false;
+        let f = confirm::facts(&page, ws.state());
+        assert_eq!(f.backups, "Before overwrite");
+        assert_eq!(f.transfer, "LAN");
+        page.backup.overwrite = false;
+        page.transfer.method = None;
+        page.package.name.clear();
+        let f = confirm::facts(&page, ws.state());
+        assert_eq!(
+            [f.backups.as_str(), &f.transfer, &f.package],
+            ["Off", "—", "—, encrypted"]
+        );
+        let s = confirm_shapes(&mut page, ws.state(), PAGE);
+        starting(&s, "I understand that items resolved");
+        assert!(
+            texts(&s)
+                .iter()
+                .any(|(t, _)| t.ends_with("with no backup."))
+        );
+        // A skipped item counts as skipped, its method as none; a method first seen
+        // earlier in the list is named first.
+        let mut ws = confirm_ws();
+        ws.set_method("pg", Some(Method::Skip));
+        let f = confirm::facts(&page, ws.state());
+        assert_eq!(f.items, "13 to migrate, 1 skipped");
+        ws.set_conflict("c1", ConflictResolution::Overwrite, Some("d4"));
+        assert_eq!(
+            confirm::facts(&page, ws.state()).conflicts,
+            "0 resolved (0 overwrite)",
+            "made for another destination"
+        );
+        assert!(!f.methods.contains("dump"), "{}", f.methods);
+        let first = ws.state().items.iter().find(|i| i.selected).expect("one");
+        let label = first.method.expect("set").label().to_lowercase();
+        assert!(f.methods.contains(&format!(" {label}")));
+        assert!(
+            f.methods
+                .split(", ")
+                .next()
+                .expect("first")
+                .ends_with(&label),
+            "{}",
+            f.methods
+        );
+    }
+
+    #[test]
+    fn confirm_start_waits_for_the_approval() {
+        let ctx = ctx();
+        let ws = confirm_ws();
+        let mut page = confirm_page();
+        let click = |page: &mut MigrationPage, at: Pos2| {
+            press(at)
+                .into_iter()
+                .filter_map(|e| run_on(&ctx, route("confirm"), page, PAGE, e, ws.state()).1)
+                .next()
+        };
+        let state = ws.state();
+        assert_eq!(
+            start_blocker(state, Some("d3")),
+            None,
+            "the capture path can start"
+        );
+        assert_eq!(confirm::reason(&page, state), (confirm::REASON_TICK, false));
+        assert_eq!(click(&mut page, pos2(992.0, 312.0)), None, "disabled");
+        for y in [599.0, 629.0, 659.0] {
+            click(&mut page, pos2(25.0, y));
+        }
+        assert_eq!(page.confirm.ack, [true; 3]);
+        assert_eq!(confirm::reason(&page, state), (confirm::REASON_TICK, false));
+        page.confirm.typed = " workstation-new ".into();
+        assert!(
+            confirm::name_matches(&page, state),
+            "case and spaces ignored"
+        );
+        assert_eq!(confirm::reason(&page, state), (confirm::REASON_READY, true));
+        assert_eq!(
+            click(&mut page, pos2(992.0, 312.0)),
+            Some(Intent::Confirm(
+                crate::ui::pages::Confirmation::StartMigration
+            ))
+        );
+        let s = confirm_shapes(&mut page, state, PAGE);
+        let light = crate::ui::theme::colors::LIGHT;
+        assert_eq!(text_color(&s, confirm::NAME_MATCHES), light.text3);
+        page.confirm.ack[1] = false;
+        assert_eq!(confirm::reason(&page, state), (confirm::REASON_TICK, false));
+        page.confirm.ack[1] = true;
+        page.confirm.typed = "WORKSTATION".into();
+        assert!(!confirm::approved(&page, state));
+        let s = confirm_shapes(&mut page, state, PAGE);
+        assert_eq!(text_color(&s, confirm::NAME_EXACT), light.err);
+        page.confirm.typed.clear();
+        let s = confirm_shapes(&mut page, state, PAGE);
+        assert_eq!(
+            text_color(&s, confirm::NAME_EXACT),
+            light.text3,
+            "nothing typed yet"
+        );
+        // What the user cannot fix here comes first, and Start stays disabled.
+        page.confirm.typed = "WORKSTATION-NEW".into();
+        let mut ws = confirm_ws();
+        ws.set_conflict("c1", ConflictResolution::Merge, Some("d4"));
+        assert_eq!(
+            confirm::reason(&page, ws.state()),
+            (StartBlocker::ConflictsUnresolved.reason(), false)
+        );
+        assert_eq!(
+            confirm::start_question(&page, confirm_ws().state()),
+            "MigrateX will begin restoring 14 items to WORKSTATION-NEW (182.3 GB).\nYou can \
+             pause, cancel or recover the job at any time. The source stays unchanged."
+        );
+    }
+
+    /// Once the migration started the steps up to Final Confirmation lock, and Back on
+    /// Migration Progress is disabled (`lockedAfter`, `noBack`).
+    #[test]
+    fn started_migration_locks_the_earlier_steps() {
+        let ctx = ctx();
+        let ws = confirm_ws();
+        let mut page = confirm_page();
+        assert!(!page.locked(3));
+        assert_eq!(page.start(), Intent::Go(route("progress")));
+        assert!(page.started);
+        assert_eq!(page.max_step, PROGRESS);
+        assert_eq!(STEPS[PROGRESS].key, "progress");
+        for i in 0..PROGRESS {
+            assert!(page.locked(i), "{i}");
+        }
+        assert!(!page.locked(PROGRESS));
+        assert!(page.locked(PROGRESS + 1), "not reached yet");
+        // The stepper's Items step does nothing now.
+        let (out, _) = run_on(&ctx, route("progress"), &mut page, PAGE, vec![], ws.state());
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let items = text(&s, "Items").center();
+        let got = press(items)
+            .into_iter()
+            .filter_map(|e| run_on(&ctx, route("progress"), &mut page, PAGE, e, ws.state()).1)
+            .next();
+        assert_eq!(got, None);
+        // Back on Migration Progress would reopen Final Confirmation.
+        assert_eq!(
+            click_foot(&ctx, route("progress"), &mut page, pos2(60.0, 872.0)),
+            None
+        );
+        page.started = false;
+        assert_eq!(
+            click_foot(&ctx, route("progress"), &mut page, pos2(60.0, 872.0)),
+            Some(Intent::Go(route("confirm")))
+        );
+        page.reset();
+        assert!(!page.started, "a new migration unlocks them");
     }
 
     fn conflicts_shapes(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
@@ -2197,7 +2526,7 @@ mod tests {
             click(&mut page, ws.state(), pos2(147.0, 172.0)),
             Some(Intent::ResolveSafest)
         );
-        ws.resolve_safest();
+        ws.resolve_safest(Some("d3"));
         assert_eq!(blocked("conflicts", &page, ws.state()), None);
         let choices: Vec<_> = ws.state().conflicts.iter().map(|c| c.choice).collect();
         use ConflictResolution::{KeepBoth, KeepDestination, Merge, Overwrite};
@@ -2226,19 +2555,19 @@ mod tests {
         page.backup.overwrite = false;
         let s = conflicts_shapes(&mut page, ws.state(), PAGE);
         text(&s, "0 (backup off)");
-        ws.set_conflict("c3", ConflictResolution::Merge);
+        ws.set_conflict("c3", ConflictResolution::Merge, Some("d3"));
         assert_eq!(
             ws.state().conflicts[2].choice,
             Some(KeepDestination),
             "not offered"
         );
-        ws.set_conflict("c1", ConflictResolution::Overwrite);
+        ws.set_conflict("c1", ConflictResolution::Overwrite, Some("d3"));
         let s = conflicts_shapes(&mut page, ws.state(), PAGE);
         text(&s, "2");
         // One left: the gate's singular.
         ws.reset_conflicts();
         for id in ["c1", "c2", "c3", "c4", "c5", "c6"] {
-            ws.set_conflict(id, ConflictResolution::KeepDestination);
+            ws.set_conflict(id, ConflictResolution::KeepDestination, Some("d3"));
         }
         assert_eq!(
             blocked("conflicts", &page, ws.state()).as_deref(),
