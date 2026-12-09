@@ -19,6 +19,7 @@ mod scanner;
 mod start;
 mod transfer;
 mod validate;
+mod verify;
 
 pub(crate) use confirm::{approved, start_question};
 
@@ -71,6 +72,7 @@ pub struct MigrationPage {
     pub transfer: transfer::TransferForm,
     /// Migration Preview's filter, risk chip and open rows.
     pub preview: preview::PreviewView,
+    pub verify: verify::VerifyView,
     /// Final Confirmation's statements and typed name (`w.ack`, `w.typed`).
     pub confirm: confirm::ConfirmForm,
     /// The migration started: the steps up to Final Confirmation are locked
@@ -100,6 +102,9 @@ impl MigrationPage {
         }
         if route.sub != "preview" {
             self.preview = preview::PreviewView::default();
+        }
+        if route.sub != "verify" {
+            self.verify = verify::VerifyView::default();
         }
         if route.sub != "package" {
             self.package.show = false;
@@ -317,6 +322,7 @@ pub fn show(
         "confirm" => confirm::show(ui, page, ws),
         "progress" => progress::show(ui, page, ws),
         "recovery" => recovery::show(ui, ws),
+        "verify" => verify::show(ui, page, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -466,6 +472,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
         "validate" => validate::blocker(page, ws),
         "preview" => None,
         "progress" => progress::blocker(page, ws),
+        "verify" => verify::blocker(ws),
         _ => Some(NOT_BUILT),
     }
 }
@@ -627,8 +634,8 @@ mod tests {
     use super::{conflicts, preview, progress};
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::{
-        ConflictResolution, Decision, JobStatus, JobSummary, Method, StartBlocker, Workspace,
-        job_items, start_blocker,
+        ConflictResolution, Decision, JobRun, JobStatus, JobSummary, Method, StartBlocker,
+        Workspace, job_items, start_blocker,
     };
     use crate::ui::pages::test_support::{assert_near, rects, text, texts};
 
@@ -1026,13 +1033,15 @@ mod tests {
         );
     }
 
+    /// Verification's footer waits for the run (`stepGate`'s `verify`), then Continue
+    /// opens Results, which has no footer of its own.
     #[test]
-    fn steps_not_built_cannot_be_continued() {
+    fn verification_holds_continue_until_it_ran() {
         let ctx = ctx();
         let mut page = approved();
         page.max_step = PROGRESS + 1;
         let (s, _, _) = foot(&ctx, route("verify"), &mut page, vec![]);
-        text(&s, NOT_BUILT);
+        text(&s, verify::GATE);
         text(&s, "Continue to Results");
         assert_eq!(
             click_foot(&ctx, route("verify"), &mut page, pos2(1070.0, 872.0)),
@@ -1042,7 +1051,17 @@ mod tests {
             click_foot(&ctx, route("verify"), &mut page, pos2(60.0, 872.0)),
             Some(Intent::Go(route("progress")))
         );
-        assert_eq!(page.max_step, PROGRESS + 1);
+        let done = verifying("MX-2041", RunStatus::Done, 5);
+        let mut ws = done.clone();
+        ws.jobs[0].status = JobStatus::Completed;
+        let press = |page: &mut MigrationPage| {
+            let [a, b, c] = press(pos2(1070.0, 872.0));
+            for e in [a, b] {
+                foot_on(&ctx, route("verify"), page, PAGE + 48.0, e, &ws);
+            }
+            foot_on(&ctx, route("verify"), page, PAGE + 48.0, c, &ws).2
+        };
+        assert_eq!(press(&mut page), Some(Intent::Go(route("results"))));
         assert!(!has_footer(route("results")) && !has_footer(route("confirm")));
         assert!(!has_footer(route("recovery")) && has_footer(route("verify")));
     }
@@ -2405,6 +2424,365 @@ mod tests {
         );
         page.reset();
         assert!(!page.started, "a new migration unlocks them");
+    }
+
+    fn verify_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        verify_shapes_on(&mut MigrationPage::default(), ws, width)
+    }
+
+    fn verify_shapes_on(page: &mut MigrationPage, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        run_on(&ctx, route("verify"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("verify"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    const NO_ROWS_TEXT: &str = "No rows for this filter";
+
+    /// `ws` with job `job` followed and its verification at `status` with `completed`.
+    fn verifying(job: &str, status: RunStatus, completed: usize) -> WorkspaceState {
+        let mut state = SimulatedWorkspace::new(1).state().clone();
+        state.focus_job = job.into();
+        state.verification = JobRun {
+            job: job.into(),
+            status,
+            completed,
+        };
+        state
+    }
+
+    /// Edge at 1464 on Verification, MX-2041 followed: it runs, so Verify destination is
+    /// disabled under a warning (`board_probe.py … 1464 --replace "page: 'dashboard',
+    /// step: 'start'" "page: 'migration', step: 'verify'"`).
+    #[test]
+    fn verify_idle_matches_edge() {
+        let ws = SimulatedWorkspace::new(1);
+        let s = verify_shapes(ws.state(), PAGE);
+        let sub = starting(&s, "Post-migration checks on WORKSTATION-NEW");
+        assert_near(
+            &[sub.min.x, sub.min.y, sub.width()],
+            &[0.0, 122.0, 669.34],
+            0.05,
+        );
+        assert_rect_within(&s, [996.61, 86.0, 155.39, 32.0], 0.05);
+        assert_rect(&s, [0.0, 160.0, 1152.0, 44.0]);
+        assert_eq!(
+            text(
+                &s,
+                "Job MX-2041 is running. Verification needs a finished job."
+            )
+            .min,
+            pos2(41.0, 173.0)
+        );
+        for x in [0.0, 292.0, 584.0, 876.0] {
+            assert_rect(&s, [x, 224.0, 276.0, 74.0]);
+        }
+        assert_eq!(text(&s, "Skipped / Unverified").min, pos2(889.0, 237.0));
+        for rect in [
+            [0.0, 318.0, 50.19, 26.0],
+            [56.19, 318.0, 79.75, 26.0],
+            [141.94, 318.0, 93.31, 26.0],
+            [241.25, 318.0, 71.39, 26.0],
+            [318.64, 318.0, 98.84, 26.0],
+            [423.48, 318.0, 85.09, 26.0],
+        ] {
+            assert_rect_within(&s, rect, CHIP_DRIFT);
+        }
+        assert_rect_within(&s, [900.55, 328.0, 180.0, 6.0], 0.05);
+        assert_near(
+            &[text(&s, "Not started").min.x, text(&s, "Not started").min.y],
+            &[1088.55, 323.0],
+            0.05,
+        );
+        assert_rect(&s, [0.0, 364.0, 1152.0, 176.0]);
+        assert_rect(&s, [556.0, 405.0, 40.0, 40.0]);
+        let title = text(&s, "Not verified yet");
+        assert_near(&[title.min.x, title.min.y], &[576.0, 453.0], 0.1);
+    }
+
+    /// Edge on MX-2039 verified: two Passed, two with warnings (the same probe, with
+    /// `focusJob: 'MX-2039'` and the verify sim `{ st: 'done', n: 4 }`).
+    #[test]
+    fn verify_done_matches_edge() {
+        let state = verifying("MX-2039", RunStatus::Done, 4);
+        let s = verify_shapes(&state, PAGE);
+        assert_rect_within(&s, [1031.64, 86.0, 120.36, 32.0], 0.05);
+        for rect in [
+            [0.0, 254.0, 50.31, 26.0],
+            [56.31, 254.0, 79.36, 26.0],
+            [141.67, 254.0, 92.92, 26.0],
+            [240.59, 254.0, 71.39, 26.0],
+            [317.98, 254.0, 98.84, 26.0],
+            [422.83, 254.0, 85.09, 26.0],
+        ] {
+            assert_rect_within(&s, rect, CHIP_DRIFT);
+        }
+        assert_rect_within(&s, [853.0, 264.0, 180.0, 6.0], 0.05);
+        assert_eq!(text(&s, "All 4 items checked").min, pos2(1041.0, 259.0));
+        assert_rect(&s, [0.0, 300.0, 1152.0, 270.0]);
+        for (label, x) in [
+            ("Checks run", 210.48),
+            ("Result", 570.95),
+            ("Detail", 762.28),
+        ] {
+            assert_near(&[text(&s, label).min.x], &[x], 0.05);
+        }
+        for rect in [
+            [570.95, 355.5, 73.86, 20.0],
+            [570.95, 412.5, 73.86, 20.0],
+            [570.95, 471.5, 157.45, 20.0],
+            [570.95, 530.5, 157.45, 20.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        assert_rect(&s, [0.0, 590.0, 1152.0, 44.0]);
+        assert_eq!(
+            text(
+                &s,
+                "Verified with warnings. Unverified items need a manual check on the destination."
+            )
+            .min,
+            pos2(41.0, 603.0)
+        );
+    }
+
+    /// Edge on MX-2040 with three items, Skip, Reinstall (Node.js fails) and Guided:
+    /// Skipped, Failed and Unverified, under an error callout.
+    #[test]
+    fn verify_failures_match_edge() {
+        let mut state = verifying("MX-2040", RunStatus::Done, 3);
+        let job = state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2040")
+            .expect("job");
+        job.items = vec![
+            ("docs".into(), Method::Skip),
+            ("node".into(), Method::Reinstall),
+            ("git".into(), Method::Guided),
+        ];
+        let s = verify_shapes(&state, PAGE);
+        assert_rect(&s, [0.0, 300.0, 1152.0, 217.0]);
+        for rect in [
+            [599.95, 355.5, 78.8, 20.0],
+            [599.95, 414.5, 66.14, 20.0],
+            [599.95, 475.5, 91.48, 20.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        assert_rect(&s, [0.0, 537.0, 1152.0, 44.0]);
+        text(
+            &s,
+            "1 item failed verification. Open Results to retry it or review the report.",
+        );
+        assert_eq!(text(&s, "Failed").min.y, 173.0);
+    }
+
+    /// Edge while it runs, all four results in (`{ st: 'running' }`): the caption names
+    /// the item being checked, and the bar is full.
+    #[test]
+    fn verify_running_matches_edge() {
+        let state = verifying("MX-2039", RunStatus::Running, 4);
+        let s = verify_shapes(&state, PAGE);
+        assert_rect_within(&s, [845.47, 264.0, 180.0, 6.0], 0.05);
+        let caption = text(&s, "Checking item 4 of 4");
+        assert_near(&[caption.min.x, caption.width()], &[1033.47, 118.53], 0.05);
+        assert_rect(&s, [0.0, 300.0, 1152.0, 270.0]);
+        let half = verify_shapes(&verifying("MX-2039", RunStatus::Running, 2), PAGE);
+        text(&half, "Checking item 3 of 4");
+        assert_eq!(
+            texts(&half)
+                .iter()
+                .filter(|t| t.0 == "Visual Studio Code")
+                .count(),
+            1
+        );
+        assert!(
+            texts(&half)
+                .iter()
+                .all(|t| t.0 != "Python 3.12 + virtualenvs")
+        );
+    }
+
+    /// Edge at pages 750 and 672: the bar and caption wrap under the chips, first the
+    /// caption alone, then both; the table's columns share the width as they did.
+    #[test]
+    fn verify_wraps_like_edge() {
+        let state = verifying("MX-2039", RunStatus::Done, 4);
+        let s = verify_shapes(&state, 750.0);
+        assert_rect_within(&s, [570.0, 312.0, 180.0, 6.0], 0.05);
+        assert_eq!(text(&s, "All 4 items checked").min, pos2(0.0, 336.0));
+        assert_rect(&s, [0.0, 372.0, 750.0, 398.0]);
+        for (label, x) in [
+            ("Checks run", 149.7),
+            ("Result", 346.42),
+            ("Detail", 527.88),
+        ] {
+            assert_near(&[text(&s, label).min.x], &[x], 0.05);
+        }
+        assert_rect(&s, [0.0, 208.0, 175.5, 74.0]);
+        let s = verify_shapes(&state, 672.0);
+        assert_rect_within(&s, [0.0, 341.0, 180.0, 6.0], 0.05);
+        assert_eq!(text(&s, "All 4 items checked").min, pos2(188.0, 336.0));
+        assert_rect(&s, [0.0, 372.0, 672.0, 398.0]);
+        for (label, x) in [
+            ("Checks run", 138.19),
+            ("Result", 301.86),
+            ("Detail", 483.31),
+        ] {
+            assert_near(&[text(&s, label).min.x], &[x], 0.05);
+        }
+        assert_rect(&s, [516.0, 208.0, 156.0, 74.0]);
+    }
+
+    /// The four stats' values, left to right (Passed, Passed with warnings, Failed,
+    /// Skipped / Unverified), read off the 24px numbers.
+    fn stat_values(shapes: &[Shape]) -> Vec<String> {
+        let mut values: Vec<(f32, String)> = texts(shapes)
+            .into_iter()
+            .filter(|t| (t.1.min.y - 191.0).abs() < 0.5 && t.1.min.x < 1100.0 && t.0.len() < 4)
+            .map(|t| (t.1.min.x, t.0.to_string()))
+            .collect();
+        values.sort_by(|a, b| a.0.total_cmp(&b.0));
+        values.into_iter().map(|v| v.1).collect()
+    }
+
+    /// The outcome callout and the stats follow the results: an item that only needs a
+    /// manual check (Guided) is Unverified and still earns the warning; skipped items
+    /// count with it; nothing wrong says so; one failure outranks warnings.
+    #[test]
+    fn verify_outcome_follows_the_results() {
+        let all_pass = verifying("MX-2040", RunStatus::Done, 1);
+        let s = verify_shapes(&all_pass, PAGE);
+        text(&s, "Everything checked passed.");
+        assert_eq!(stat_values(&s), ["1", "0", "0", "0"]);
+        // MX-2037: Office guided, Terminal exported.
+        let s = verify_shapes(&verifying("MX-2037", RunStatus::Done, 2), PAGE);
+        text(
+            &s,
+            "Verified with warnings. Unverified items need a manual check on the destination.",
+        );
+        assert_eq!(stat_values(&s), ["1", "0", "0", "1"]);
+        text(&s, "Cannot be checked automatically");
+        // Two failures read "2 item failed" as in the mockup.
+        let mut two = verifying("MX-2040", RunStatus::Done, 2);
+        two.jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2040")
+            .expect("job")
+            .items = vec![
+            ("node".into(), Method::Reinstall),
+            ("node".into(), Method::Reinstall),
+        ];
+        let s = verify_shapes(&two, PAGE);
+        text(
+            &s,
+            "2 item failed verification. Open Results to retry it or review the report.",
+        );
+        assert_eq!(stat_values(&s), ["0", "0", "2", "0"]);
+    }
+
+    /// The bar fills with the share of results in, rounded: 1 of 3 is 33%, 2 of 3 is 67%.
+    #[test]
+    fn verify_bar_follows_the_results_in() {
+        let three = |completed| {
+            let mut state = verifying("MX-2039", RunStatus::Running, completed);
+            let job = state
+                .jobs
+                .iter_mut()
+                .find(|j| j.id == "MX-2039")
+                .expect("job");
+            job.items.truncate(3);
+            verify_shapes(&state, PAGE)
+        };
+        let fill = |s: &[Shape]| {
+            rects(s)
+                .into_iter()
+                .find(|r| {
+                    (r.rect.height() - 4.0).abs() < 0.01
+                        && r.rect.width() < 178.0
+                        && r.rect.width() > 1.0
+                })
+                .map(|r| r.rect.width())
+        };
+        let s = three(1);
+        assert_near(&[fill(&s).expect("a fill")], &[178.0 * 0.33], 0.01);
+        text(&s, "Checking item 2 of 3");
+        assert_near(&[fill(&three(2)).expect("a fill")], &[178.0 * 0.67], 0.01);
+        assert_eq!(fill(&three(0)), None, "nothing in yet");
+    }
+
+    /// Verify destination starts the followed job's run once it is finished, Verify again
+    /// restarts it, the chips filter the results, and Continue waits for the run.
+    #[test]
+    fn verify_buttons_filters_and_gate() {
+        let ctx = ctx();
+        let click = |page: &mut MigrationPage, ws: &WorkspaceState, prefix: &str| {
+            run_on(&ctx, route("verify"), page, PAGE, vec![], ws);
+            let (out, _) = run_on(&ctx, route("verify"), page, PAGE, vec![], ws);
+            let s: Vec<_> = out.shapes.into_iter().map(|c| c.shape).collect();
+            // The last text with this exact label: a chip comes after the stat of the same
+            // name.
+            let at = texts(&s)
+                .into_iter()
+                .rfind(|t| t.0 == prefix)
+                .unwrap_or_else(|| panic!("no {prefix}"))
+                .1
+                .center();
+            press(at)
+                .into_iter()
+                .filter_map(|e| run_on(&ctx, route("verify"), page, PAGE, e, ws).1)
+                .next()
+        };
+        let mut page = MigrationPage::default();
+        let running = SimulatedWorkspace::new(1);
+        assert_eq!(
+            click(&mut page, running.state(), "Verify destination"),
+            None,
+            "MX-2041 still runs"
+        );
+        let idle = verifying("MX-2039", RunStatus::Idle, 0);
+        assert_eq!(
+            click(&mut page, &idle, "Verify destination"),
+            Some(Intent::VerifyJob("MX-2039".into()))
+        );
+        let done = verifying("MX-2039", RunStatus::Done, 4);
+        assert_eq!(
+            click(&mut page, &done, "Verify again"),
+            Some(Intent::VerifyJob("MX-2039".into()))
+        );
+        // The Warnings chip keeps the two items that warned, Failed none.
+        let names = |page: &mut MigrationPage, ws: &WorkspaceState| {
+            let s = verify_shapes_on(page, ws, PAGE);
+            [
+                "Visual Studio Code",
+                "Python 3.12 + virtualenvs",
+                NO_ROWS_TEXT,
+            ]
+            .map(|t| texts(&s).iter().any(|x| x.0 == t))
+        };
+        assert_eq!(names(&mut page, &done), [true, true, false]);
+        click(&mut page, &done, "Warnings");
+        assert_eq!(names(&mut page, &done), [false, true, false]);
+        click(&mut page, &done, "Failed");
+        assert_eq!(names(&mut page, &done), [false, false, true]);
+        click(&mut page, &done, "All");
+        assert_eq!(names(&mut page, &done), [true, true, false]);
+        assert_eq!(verify::blocker(running.state()), Some(verify::GATE));
+        assert_eq!(verify::blocker(&idle), Some(verify::GATE));
+        assert_eq!(
+            verify::blocker(&verifying("MX-2039", RunStatus::Running, 3)),
+            Some(verify::GATE)
+        );
+        assert_eq!(verify::blocker(&done), None);
+        let other = verifying("MX-2040", RunStatus::Done, 1);
+        let mut other = other;
+        other.focus_job = "MX-2039".into();
+        assert_eq!(
+            verify::blocker(&other),
+            Some(verify::GATE),
+            "another job's run"
+        );
     }
 
     fn recovery_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {

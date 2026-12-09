@@ -63,5 +63,5 @@ Side-by-sides at 2× of the left half of the header, the note and the job card's
 
 ### Hand-offs
 
-- Verification and Results follow the focused job and its items' outcomes (`jobResults`), with the retry (`retried`).
+- Results follows the focused job and its items' outcomes (`job_results`), with the retry (`retried`). Verification is built (`verify.md`).
 - The engine reports real item states and outcomes instead of `job_items` and `final_status`, which simulate them.

@@ -307,6 +307,7 @@ impl Shell {
                 self.go(Route::new(Page::Migration, sub));
             }
             Intent::ValidateCheckpoint(job) => ws.validate_checkpoint(&job),
+            Intent::VerifyJob(job) => ws.verify_job(&job),
             Intent::PickRecovery(job) => {
                 ws.focus_job(&job);
                 ws.reset_checkpoint_validation();
@@ -2044,6 +2045,20 @@ mod tests {
         assert_eq!(
             shell.toasts.last().expect("a toast").notice.text,
             "Resumed MX-2038 from its validated checkpoint."
+        );
+    }
+
+    /// Verification runs on a finished job and not on one still running.
+    #[test]
+    fn a_job_is_verified_from_its_page() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::VerifyJob("MX-2041".into()), &mut ws);
+        assert_eq!(ws.state().verification.status, RunStatus::Idle);
+        shell.apply(Intent::VerifyJob("MX-2039".into()), &mut ws);
+        assert_eq!(
+            ws.state().verification.of("MX-2039"),
+            (RunStatus::Running, 0)
         );
     }
 

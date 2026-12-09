@@ -62,7 +62,7 @@ Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes in these sta
 
 ### Deviations
 
-- **A validation holds for the job it ran on.** The mockup keeps one `sims.rec` for every job. Only a chip resets it; Dashboard's Recover does not. So after validating MX-2038, Recover on another job showed that job as Valid with Resume unlocked, for a checkpoint nobody checked. The app keeps the job id with the validation (`CheckpointValidation`). Another job shows Not validated. `resume_from` refuses unless that job's checkpoint was validated and the job is still recoverable.
+- **A validation holds for the job it ran on.** The mockup keeps one `sims.rec` for every job. Only a chip resets it; Dashboard's Recover does not. So after validating MX-2038, Recover on another job showed that job as Valid with Resume unlocked, for a checkpoint nobody checked. The app keeps the job id with the validation (`JobRun`). Another job shows Not validated. `resume_from` refuses unless that job's checkpoint was validated and the job is still recoverable.
 
 ### Not Compared
 
