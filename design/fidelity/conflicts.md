@@ -20,13 +20,14 @@ Compared 2026-12-09.
 
 ### Findings
 
-- **The workspace holds the resolutions.** `Conflict` carries the mockup's `what`, rows and offered resolutions (`D.conflicts`), and the user's choice, which starts empty (`SPEC.md` §12: no silent overwrite). `Workspace::set_conflict` refuses a resolution the conflict does not offer. `resolve_safest` gives each unresolved conflict of the items to migrate the first of Merge, Keep both, and Keep destination it offers (`safeOrder`). `reset_conflicts` runs on New Migration. Resolutions use the domain's `ConflictResolution`, re-exported by the workspace.
+- **The workspace holds the resolutions.** `Conflict` carries the mockup's `what`, rows and offered resolutions (`D.conflicts`), and the user's choice, which starts empty (`SPEC.md` §12: no silent overwrite). `Workspace::set_conflict` refuses a resolution the conflict does not offer. `resolve_safest` gives each unresolved conflict of the items to migrate the first of Merge, Keep both, and Keep destination it offers (`safeOrder`). A conflict that offers none of them stays unresolved (see Deviations). `reset_conflicts` runs on New Migration. Resolutions use the domain's `ConflictResolution`, re-exported by the workspace.
 - **Only the items to migrate count.** As in the mockup (`selIds` is the active items), a conflict of an unselected or skipped item is not shown and not counted. Its resolution is kept, as `w.conf` keeps it.
 - **Collapsed-border column widths.** Chrome shares the inside width plus half the frame on each side among the columns, and the first and last columns count that half border in their intrinsic widths. `Table::bordered` now does the same (`collapsed_widths`). Before, the columns differed from Edge by up to 0.44px.
 - "1 conflict still need a resolution." is verbatim: the mockup does not inflect the verb.
 
 ### Deviations
 
+- **Choose the safest never overwrites.** The mockup falls back to a conflict's first option when none is safe (`|| c.opts[0]`), which could pick Overwrite on a conflict the user never looked at. The app leaves such a conflict unresolved, and the gate still counts it (`SPEC.md` §12: no silent overwrite). Every fixture conflict offers Keep destination, so nothing visible changes. Raised as Q-013.
 - PLACEHOLDER: steps 13 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Not Compared
@@ -38,5 +39,6 @@ Compared 2026-12-09.
 
 ### Hand-offs
 
+- Conflicts describe one destination, but resolutions survive a destination change (as `w.conf` does). With the fixtures every destination has the same conflicts. When the engine supplies conflicts per destination, their resolutions must be reset or keyed by destination when it changes, and Final Confirmation must not accept resolutions made for another destination.
 - The engine detects conflicts on the destination and fills `what` and the rows. Restore applies each resolution (`src/migration/engine/restore.rs` already takes `ConflictResolution`).
 - Final Confirmation: refuse to start while a conflict of the items to migrate is unresolved, or while `validate::current` is not done or has a failed check (from `validate.md`).

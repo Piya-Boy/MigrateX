@@ -2006,6 +2006,22 @@ mod tests {
         assert_eq!(method(&ws, "ssh"), None);
     }
 
+    /// Choose the safest never overwrites: a conflict offering only Overwrite stays for
+    /// the user, and the gate still counts it.
+    #[test]
+    fn safest_leaves_overwrite_only_conflicts() {
+        use crate::application::services::workspace::pending_conflicts;
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.toggle_item("terminal");
+        ws.set_method("terminal", Some(Method::Export));
+        ws.state.conflicts[2].options = vec![ConflictResolution::Overwrite];
+        ws.resolve_safest();
+        assert_eq!(ws.state().conflicts[2].choice, None);
+        assert_eq!(pending_conflicts(ws.state()), 1);
+        ws.set_conflict("c3", ConflictResolution::Overwrite);
+        assert_eq!(pending_conflicts(ws.state()), 0);
+    }
+
     #[test]
     fn conflicts_follow_the_items() {
         use crate::application::services::workspace::active_conflicts;

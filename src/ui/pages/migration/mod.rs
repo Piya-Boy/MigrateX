@@ -2244,10 +2244,11 @@ mod tests {
             blocked("conflicts", &page, ws.state()).as_deref(),
             Some("1 conflict still need a resolution.")
         );
-        // An option list without a safe resolution falls back to its first.
+        // Choose the safest never overwrites: a conflict offering only Overwrite waits
+        // for the user (the mockup would take it).
         use crate::application::services::workspace::safest;
         assert_eq!(safest(&[Overwrite, KeepDestination]), Some(KeepDestination));
-        assert_eq!(safest(&[Overwrite]), Some(Overwrite));
+        assert_eq!(safest(&[Overwrite]), None);
         assert_eq!(safest(&[]), None);
         ws.clear_selection();
         let s = conflicts_shapes(&mut page, ws.state(), PAGE);

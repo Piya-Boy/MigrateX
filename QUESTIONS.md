@@ -105,6 +105,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
+### Q-013 — May "Choose the safest option" ever pick Overwrite?
+
+- Raised: 2026-12-09
+- Trigger: §4.5 (a change to an approved UI screen) and §4 ("Never weaken a security rule"): `Conflicts.dc.html`'s `safest` takes a conflict's first option when it offers none of Merge, Keep both and Keep destination (`|| c.opts[0]`). For a conflict that offers only Overwrite, a bulk button would then replace destination data the user never looked at. `SPEC.md` §12 and `ConflictResolution` say data is never overwritten silently.
+- Blocks: nothing. The app leaves such a conflict unresolved, and the gate keeps counting it until the user picks. Every fixture conflict offers Keep destination, so the screens match the mockup.
+- Question: Keep the safe behavior, or follow the mockup's fallback?
+- Recommendation: Keep it. The button promises the safest option, and Overwrite is marked "Replaces data".
+- Answer:
+
 ### Q-012 — What should Migration Preview say when backups are off?
 
 - Raised: 2026-12-09

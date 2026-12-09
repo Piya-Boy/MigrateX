@@ -713,12 +713,12 @@ const SAFE_ORDER: [ConflictResolution; 3] = [
     ConflictResolution::KeepDestination,
 ];
 
-/// The safest of `options`: the first in `SAFE_ORDER` offered, else the first offered.
+/// The safest of `options`: the first in `SAFE_ORDER` offered. None when only
+/// resolutions that replace destination data are offered: the mockup then takes the
+/// first offered (`|| c.opts[0]`), which could overwrite data the user never looked at
+/// (`SPEC.md` §12). Such a conflict waits for the user's own choice.
 pub fn safest(options: &[ConflictResolution]) -> Option<ConflictResolution> {
-    SAFE_ORDER
-        .into_iter()
-        .find(|r| options.contains(r))
-        .or_else(|| options.first().copied())
+    SAFE_ORDER.into_iter().find(|r| options.contains(r))
 }
 
 /// The conflicts of the items to migrate still without a resolution (`pendingConf`).
@@ -960,7 +960,7 @@ pub trait Workspace {
     fn set_conflict(&mut self, id: &str, choice: ConflictResolution);
 
     /// Gives each unresolved conflict of the items to migrate its safest resolution
-    /// (`safest`).
+    /// (`safest`); one with no safe resolution stays unresolved.
     fn resolve_safest(&mut self);
 
     /// Forgets every conflict resolution (a new migration).
