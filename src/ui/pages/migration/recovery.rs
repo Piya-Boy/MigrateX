@@ -2,7 +2,7 @@
 //! Its last checkpoint is validated, read-only, before it resumes from it; the user may
 //! instead restart the interrupted item or discard the partial data.
 
-use eframe::egui::{Align, Frame, Layout, Margin, Ui, vec2};
+use eframe::egui::{Align, Frame, Layout, Margin, Ui, UiBuilder, vec2};
 
 use super::{NAME_TEXT, RowPad, check_row, progress::round, wrapped};
 use crate::application::services::workspace::{
@@ -24,6 +24,7 @@ const SUBTITLE: &str = "Interrupted or failed jobs are recoverable, not finished
 const EMPTY_TITLE: &str = "Nothing to recover";
 const EMPTY_TEXT: &str = "No job is interrupted or failed with a checkpoint. Jobs that stop \
                           unexpectedly will appear here.";
+const CAPTION: &str = "Recoverable jobs";
 const NO_REASON: &str = "The job stopped before it finished.";
 const SOURCE_SAFE: &str = " Source data was not modified.";
 pub(super) const RESTART: &str =
@@ -147,7 +148,6 @@ fn item_look(state: ItemState, pct: f32) -> (Tone, Icon, String) {
 }
 
 pub(super) fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
-    let p = theme::palette(ui);
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     page_title(ui, TITLE, &[Run::plain(SUBTITLE)]);
     let Some(job) = recovery_job(ws) else {
@@ -163,21 +163,7 @@ pub(super) fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
         });
         return None;
     };
-    let mut intent = None;
-    surface::row(ui, CHIPS_HEIGHT, SPACE_2, |ui| {
-        text::text(ui, typography::T_CAP, p.text3, "Recoverable jobs");
-        for (i, other) in ws.jobs.iter().filter(|j| is_recoverable(j)).enumerate() {
-            // The caption's 8px before the first chip, `.chips`' 6px between them: egui
-            // adds the spacing in force when the item before is placed.
-            if i == 0 {
-                ui.spacing_mut().item_spacing.x = CHIP_GAP;
-            }
-            let on = other.id == job.id;
-            if badge::chip_id(ui, &other.id, &chip_label(other), on).clicked() {
-                intent = Some(Intent::PickRecovery(other.id.clone()));
-            }
-        }
-    });
+    let intent = chips(ui, ws, job);
     surface::callout(ui, Tone::Warn, Icon::Alert, |ui| {
         let title = format!("{} · {}", job.id, job.title);
         surface::callout_text(ui, &[Run::bold(&title)]);
@@ -203,6 +189,51 @@ pub(super) fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
         },
     );
     main.or(aside).or(intent)
+}
+
+/// Recoverable jobs: the caption, then the chips on its line, 8px after it and 6px
+/// apart. When they do not fit beside it, `.chips` wraps under it, 8px below, and the
+/// chips wrap 6px apart (`.row.wrap`, `.chips`).
+fn chips(ui: &mut Ui, ws: &WorkspaceState, job: &JobSummary) -> Option<Intent> {
+    let p = theme::palette(ui);
+    let jobs: Vec<&JobSummary> = ws.jobs.iter().filter(|j| is_recoverable(j)).collect();
+    let labels: Vec<String> = jobs.iter().map(|j| chip_label(j)).collect();
+    let mut intent = None;
+    let mut chip = |ui: &mut Ui, i: usize| {
+        let other = jobs[i];
+        if badge::chip_id(ui, &other.id, &labels[i], other.id == job.id).clicked() {
+            intent = Some(Intent::PickRecovery(other.id.clone()));
+        }
+    };
+    let caption = typography::T_CAP
+        .galley(ui, CAPTION, p.text3, None)
+        .size()
+        .x;
+    let mut measure = ui.new_child(
+        UiBuilder::new()
+            .id_salt("recovery-chips-measure")
+            .layout(Layout::left_to_right(Align::Center))
+            .invisible(),
+    );
+    measure.spacing_mut().item_spacing.x = CHIP_GAP;
+    (0..jobs.len()).for_each(|i| chip(&mut measure, i));
+    let natural = measure.min_rect().width();
+    if caption + SPACE_2 + natural <= ui.available_width() {
+        surface::row(ui, CHIPS_HEIGHT, SPACE_2, |ui| {
+            text::text(ui, typography::T_CAP, p.text3, CAPTION);
+            // egui adds the spacing in force when the item before is placed: 8px after
+            // the caption, then 6px between chips.
+            ui.spacing_mut().item_spacing.x = CHIP_GAP;
+            (0..jobs.len()).for_each(|i| chip(ui, i));
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = SPACE_2;
+            text::text(ui, typography::T_CAP, p.text3, CAPTION);
+            surface::wrap_row(ui, CHIP_GAP, jobs.len(), |i, ui| chip(ui, i));
+        });
+    }
+    intent
 }
 
 /// Checkpoint validation: its badge, the five checks, and Validate or the verdict.

@@ -2542,6 +2542,54 @@ mod tests {
         );
     }
 
+    /// Edge at 984 with MX-2041 interrupted at 43% (cp 40) and MX-2042 at 33% (cp 30):
+    /// four chips do not fit beside the caption, so `.chips` wraps under it, 8px below,
+    /// and its last chip wraps 6px below.
+    #[test]
+    fn recovery_chips_wrap_at_672() {
+        let mut state = SimulatedWorkspace::new(1).state().clone();
+        for (id, pct, cp) in [("MX-2041", 43.0, 40), ("MX-2042", 33.0, 30)] {
+            let job = state.jobs.iter_mut().find(|j| j.id == id).expect(id);
+            (job.status, job.pct, job.checkpoint) = (JobStatus::Interrupted, pct, cp);
+        }
+        let s = recovery_shapes(&state, 672.0);
+        assert_eq!(text(&s, "Recoverable jobs").min, pos2(0.0, 92.0));
+        for rect in [
+            [0.0, 116.0, 178.81, 26.0],
+            [184.81, 116.0, 178.44, 26.0],
+            [369.25, 116.0, 175.72, 26.0],
+            [0.0, 148.0, 145.8, 26.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        assert_rect(&s, [0.0, 194.0, 672.0, 64.0]);
+        // Four chips and the caption need 802.3px: a 6px gap between chips fits at 805,
+        // 8px would not.
+        let s = recovery_shapes(&state, 805.0);
+        assert_eq!(text(&s, "Recoverable jobs").min, pos2(0.0, 79.0));
+        assert_rect_within(&s, [105.53, 74.0, 178.81, 26.0], 0.05);
+    }
+
+    /// Edge with MX-2036's checkpoint at 10%: listed, but with no row on the 20% grid,
+    /// so the Checkpoints card is empty and the buttons say cp-2.
+    #[test]
+    fn recovery_shows_a_checkpoint_off_the_grid() {
+        let mut state = SimulatedWorkspace::new(1).state().clone();
+        state.focus_job = "MX-2036".into();
+        let job = state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2036")
+            .expect("MX-2036");
+        job.checkpoint = 10;
+        let s = recovery_shapes(&state, PAGE);
+        assert_rect(&s, [832.0, 204.0, 320.0, 68.0]);
+        assert_rect(&s, [832.0, 288.0, 320.0, 204.0]);
+        assert_rect_within(&s, [17.0, 577.0, 207.45, 32.0], 0.05);
+        assert_rect(&s, [849.0, 339.0, 286.0, 32.0]);
+        assert_eq!(starting(&s, "Resume unlocks").min, pos2(849.0, 459.0));
+    }
+
     /// Edge following MX-2036, failed at 22% with cp 20; with neither job recoverable,
     /// the empty state; at 672, the aside under the main column.
     #[test]

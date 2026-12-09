@@ -19,16 +19,19 @@ Compared 2026-12-09.
 - Screenshots are taken at 1440 and compare the page area (1152×760).
 - `diff.ps1 -Threshold 16` marks 3.9% of the pixels in Light and 4.0% in Dark: text antialiasing (Edge ClearType, egui grayscale) and icon edges (`components.md`).
 - Side-by-sides at 3× of the chips and at 3× of the action buttons in Dark show the same glyphs, sizes and colors.
+- The page is 831 high and the crop 760: the last rows of State at interruption are covered by unit tests only.
 - The rest is compared by the diff mask only.
 
 Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes in these states:
 - at 1152: not validated, validating, valid, MX-2036, and the empty state;
-- at 672: not validated.
+- at 672: not validated, and four recoverable jobs (the chips wrap);
+- at 805: four chips still fit on the caption's line;
+- MX-2036 with a checkpoint at 10%, which is listed but has no timeline row.
 
 | Region | Edge | App | Result |
 |---|---|---|---|
 | Header | `.ph` 54 high, `.t-sub` 763.22 wide; 36 high (two lines) at 672 | Same | Match |
-| Recoverable jobs | 26px row: caption, 8px, chips 6px apart; chip = mono id (12px 500), 4px, label | `badge::chip_id` | Match (175.72 and 145.80 wide) |
+| Recoverable jobs | 26px row: caption, 8px, chips 6px apart; chip = mono id (12px 500), 4px, label. When the chips do not fit beside the caption, `.chips` wraps under it, 8px below, and the chips wrap 6px apart | `badge::chip_id`; `chips` measures the one-line width and wraps with `wrap_row` | Match (175.72 and 145.80 wide; four chips at 672 and 805) |
 | Callout | Warn, 64 high: bold `id · title`, 2px, reason + " Source data was not modified." | Same | Match |
 | Checkpoint validation | Rows 59 apart (28px tile, title over text); footer 53 (button), 39 (verdict), 21 (empty while validating); card 416, 402, 384 | Same | Match |
 | Validate button | `cp-{{cpN}}` is its own flex item: 6px after "cp-" | Label split with `BINDING` | Match (212.84 wide) |
@@ -54,6 +57,8 @@ Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes in these sta
 - `start_blocker` blocks a new start only for an interrupted wizard job that Recovery lists (`NeedsRecovery`).
   - Interrupted before its first checkpoint, the job is started over: there is nothing to resume from, and Recovery would not list it. As `startJob` does, the new run replaces the old record (MX-2044), as it already did for a finished one.
   - A failed wizard job does not block, as before.
+  - Dashboard's "interrupted" row and Progress's Open Recovery still appear for such a job, as in the mockup, which filters on the status only. Recover then shows the first recoverable job, or the empty state; the user starts over from New Migration.
+- A checkpoint off the 20% grid (5, 10 or 15%) is listed, with no timeline row and a button reading cp-1, cp-2 or cp-3, as the mockup's loop (`p += 20`) does.
 
 ### Deviations
 
