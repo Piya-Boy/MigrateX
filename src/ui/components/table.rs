@@ -297,7 +297,10 @@ impl<'a> Table<'a> {
         // (`tr:last-child td{border-bottom:0}`).
         let lines = self.rows.max(1) as f32;
         let height = 2.0 * frame + (0..=self.rows).map(row_height).sum::<f32>() + lines * BORDER;
-        let (rect, response) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
+        // Columns that cannot shrink to the container make the table wider than it.
+        let wide = widths.iter().sum::<f32>() + 2.0 * frame;
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(total.max(wide), height), Sense::hover());
         let p = theme::palette(ui);
         let mut x = vec![rect.left() + frame; n + 1];
         for c in 0..n {
