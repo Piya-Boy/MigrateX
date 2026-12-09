@@ -10,7 +10,9 @@ Compared 2026-12-09.
 
 **App capture.** The app at 1440×900 and 96 DPI, driven by `capture.ps1`: the theme, the active-job pill, simulation speed 4×, 14 seconds, the note's Continue to Verification, Verify destination, 9 seconds, Continue to Results. It follows MX-2041, which ends with warnings.
 
-**Measurement.** The probe at 1464 gives the 1152px page and 984 the 672px minimum. Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes within 0.05:
+**Measurement.**
+- The probe at 1464 gives the 1152px page and 984 the 672px minimum.
+- Screenshots are shot at 1440 (Edge measures 24px wider than it shoots) and compare the page area under the stepper (1152×640). The Edge board follows MX-2041 as `status: 'warning', pct: 100`. `diff.ps1 -Threshold 16` marks 4.3% of the pixels in Light (31909 of 737280) and 4.4% in Dark (32524): text antialiasing and icon edges (`components.md`). The masks show only glyph outlines, no displaced box. - Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes within 0.05:
 - at 1152: MX-2039 (header, callout, five stats with their dots, items card, badges, both bottom cards, the three step buttons), the failed state (Retry button, row heights) and the retried state;
 - at 672: the header buttons wrap, the bottom cards stay side by side at 328.
 
@@ -27,7 +29,7 @@ Compared 2026-12-09.
 
 ### Findings
 
-- **Retry belongs to its job** (`WorkspaceState::retried`, keyed by job and item). The mockup keys it by item alone, so retrying Node.js on one job fixes it on every job. Resuming or cancelling the job drops its retries, since it runs its items again. (The mockup clears them on `startJob` and `newMigration`; a started job has a fresh id here, so there is nothing to clear.)
+- **Retry belongs to its job** (`WorkspaceState::retried`, keyed by job and item). The mockup keys it by item alone, so retrying Node.js on one job fixes it on every job. Resuming, cancelling or starting the job over drops its retries: the wizard starts MX-2044 every time (`NEW_JOB`), so an old run's retry must not turn the new run's failure into a success. (The mockup clears them on `startJob` and `newMigration`.)
 - **Retry feeds `job_results`**: a failed item that was retried reads Completed ("Succeeded on retry using the local package cache."), so Verification, the stats and the table follow it. The job's own status stays as it ended, as in the mockup (a Completed job with a failed item still shows the Completed callout).
 - **Only a failed item retries** (`retry_item`). The seeded jobs have no failed item: Node.js with Reinstall is the one outcome that fails (`item_outcome`), and the wizard can select it. The simulator test and the app-shell test add it with `SimulatedWorkspace::with_failing_job`.
 - **Copy summary** puts "{id} {title}: {ok} completed, {warn} with warnings, {fail} failed, {skip} skipped, {n} unsupported. (Simulated)" on the clipboard and toasts "Copied to clipboard.".
@@ -39,8 +41,7 @@ Compared 2026-12-09.
 
 ### Not compared
 
-- The screenshot was looked at, not diffed against an Edge screenshot (no pixel-difference figure for this page). The geometry above is pinned by tests.
-- Dark was not captured.
+- The screenshots are of the passing state only (MX-2041 with warnings); the failed and retried states are compared by box, not by pixel.
 - The probe cannot press Retry, so the toast and the retried state come from `retried` set in the board's state.
 
 ### Hand-offs

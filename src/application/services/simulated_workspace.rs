@@ -1719,6 +1719,8 @@ impl Workspace for SimulatedWorkspace {
         if self.state.verification.job == id {
             self.state.verification = JobRun::default();
         }
+        // The wizard always starts MX-2044: a run started over has not retried anything.
+        self.state.retried.retain(|(job, _)| *job != id);
         self.state.wizard_job = Some(id.clone());
         self.log(format!("{id} started: {title}."), EventKind::Info, &id);
         self.state.unread_notifications += 1;
@@ -2886,6 +2888,21 @@ mod tests {
             .status = JobStatus::Interrupted;
         ws.cancel_job("MX-2040").expect("cancelled");
         assert!(!ws.state().is_retried("MX-2040", "node"));
+        assert!(ws.state().is_retried("MX-2039", "node"));
+    }
+
+    /// The wizard starts MX-2044 every time, so a retry from an earlier run of it must not
+    /// carry over; another job's stays.
+    #[test]
+    fn starting_a_job_over_forgets_its_retries() {
+        let mut ws = ready_but_conflicts();
+        ws.resolve_safest(Some("d3"));
+        ws.start_job("d1", "d3", "LAN").expect("starts");
+        ws.cancel_job(NEW_JOB).expect("cancelled");
+        ws.state.retried.push((NEW_JOB.into(), "node".into()));
+        ws.state.retried.push(("MX-2039".into(), "node".into()));
+        ws.start_job("d1", "d3", "LAN").expect("starts again");
+        assert!(!ws.state().is_retried(NEW_JOB, "node"));
         assert!(ws.state().is_retried("MX-2039", "node"));
     }
 
