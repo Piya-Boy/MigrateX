@@ -128,6 +128,8 @@ pub struct Inline<'a> {
     pub text_up: bool,
     /// The label's first part in its own face: a chip's `.t-mono` job id.
     pub first: Option<TextSpec>,
+    /// Content against the left padding (`justify-content:flex-start`), not centered.
+    pub start: bool,
 }
 
 /// What an [`Inline`] box shows before its label.
@@ -233,7 +235,11 @@ impl Inline<'_> {
                     );
                 }
             }
-            let mut x = rect.center().x - content_w / 2.0;
+            let mut x = if self.start {
+                rect.left() + self.pad_x + border_w / 2.0
+            } else {
+                rect.center().x - content_w / 2.0
+            };
             let mark = |x: f32, mark: Lead| {
                 let size = mark.width();
                 let r =

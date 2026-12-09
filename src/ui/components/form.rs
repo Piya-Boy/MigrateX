@@ -684,6 +684,7 @@ fn seg_in(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>], stretch: bool) 
                         square: false,
                         text_up: false,
                         first: None,
+                        start: false,
                     }
                     .show(
                         ui,

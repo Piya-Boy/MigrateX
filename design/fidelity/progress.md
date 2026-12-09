@@ -34,7 +34,7 @@ Side-by-sides at 2× of the left half of the header, the note and the job card's
   - Node.js fails on Reinstall;
   - the job fails when every item restored failed, and ends with warnings when any warned or failed.
 
-  This closes the Final Confirmation hand-off. MX-2041 still ends "completed with warnings". The retry Results offers (`retried`) comes with Results.
+  This closes the Final Confirmation hand-off. MX-2041 still ends "completed with warnings". The retry Results offers (`retried`) is built (`results.md`).
 - **The page follows the focused job.** It shows `focusJob`: MX-2041 at first, MX-2044 once the wizard starts it, the one picked under Other jobs. The focused job runs at 2.2% a second, the others at 0.8%. At 4× (`speed`) both run four times faster; diagnostics, the scan and validation keep their pace, as in the mockup. Every second a job runs adds to its Elapsed.
 - **Actions.** Pause and Resume, as on the Dashboard. Simulate interruption stops a running job with "Destination connection lost at N% (simulated)." and a warning toast. Cancel job asks first ("Cancel MX-2041?", the mockup's text, danger) and cancels a running or paused job at its checkpoint: its progress stays. Each is logged; interrupt and cancel as warnings.
 - **The gate.** Continue to Verification waits with the mockup's five reasons:
@@ -63,5 +63,5 @@ Side-by-sides at 2× of the left half of the header, the note and the job card's
 
 ### Hand-offs
 
-- Results follows the focused job and its items' outcomes (`job_results`), with the retry (`retried`). Verification is built (`verify.md`).
+- Results follows the focused job and its items' outcomes (`job_results`), with the retry (`retried`). Verification and Results are built (`verify.md`, `results.md`).
 - The engine reports real item states and outcomes instead of `job_items` and `final_status`, which simulate them.

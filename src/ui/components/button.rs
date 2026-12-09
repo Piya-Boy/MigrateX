@@ -96,6 +96,8 @@ pub struct Button<'a> {
     size: Option<(f32, f32)>,
     /// Stretched to the width available (a flex column's `align-items:stretch`).
     full_width: bool,
+    /// Content against the left padding (`justify-content:flex-start`).
+    start: bool,
     enabled: bool,
     color: Option<Color32>,
 }
@@ -110,6 +112,7 @@ impl<'a> Button<'a> {
             small: false,
             size: None,
             full_width: false,
+            start: false,
             enabled: true,
             color: None,
         }
@@ -167,6 +170,12 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// The content at the left, not centered: `justify-content:flex-start`.
+    pub fn align_start(mut self) -> Self {
+        self.start = true;
+        self
+    }
+
     /// `false` is the `[disabled]` attribute: faded, no hover, not clickable.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
@@ -209,6 +218,7 @@ impl<'a> Button<'a> {
             square: self.label.is_empty(),
             text_up: false,
             first: None,
+            start: self.start,
         }
         .show(
             ui,
@@ -262,6 +272,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, size: f32, side: f32) -> Respo
         square: true,
         text_up: false,
         first: None,
+        start: false,
     }
     .show(
         ui,

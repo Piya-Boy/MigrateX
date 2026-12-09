@@ -179,27 +179,61 @@ pub fn item_outcome(id: &str, method: Method) -> (ItemOutcome, &'static str) {
 pub struct JobResult {
     pub id: String,
     pub name: String,
+    pub category: String,
+    pub size_mb: u64,
     pub method: Method,
     pub outcome: ItemOutcome,
     pub message: &'static str,
 }
 
-/// Every item of `job`, skipped ones too, with how its restore ended.
+/// What a failed item says once its retry succeeded (`outcome`, `retried`).
+const RETRIED_NOTE: &str = "Succeeded on retry using the local package cache.";
+
+/// Every item of `job`, skipped ones too, with how its restore ended. A failed item
+/// whose retry succeeded (`WorkspaceState::retried`) reads Succeeded.
 pub fn job_results(state: &WorkspaceState, job: &JobSummary) -> Vec<JobResult> {
     job.items
         .iter()
         .filter_map(|(id, method)| {
             let item = state.items.iter().find(|i| &i.id == id)?;
-            let (outcome, message) = item_outcome(id, *method);
+            let (outcome, message) = match item_outcome(id, *method) {
+                (ItemOutcome::Fail, _) if state.is_retried(&job.id, id) => {
+                    (ItemOutcome::Ok, RETRIED_NOTE)
+                }
+                other => other,
+            };
             Some(JobResult {
                 id: id.clone(),
                 name: item.name.clone(),
+                category: item.category.clone(),
+                size_mb: item.size_mb,
                 method: *method,
                 outcome,
                 message,
             })
         })
         .collect()
+}
+
+/// How many results ended each way (`counts`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResultCounts {
+    pub ok: usize,
+    pub warn: usize,
+    pub fail: usize,
+    pub skip: usize,
+}
+
+impl ResultCounts {
+    pub fn of(results: &[JobResult]) -> Self {
+        let count = |o| results.iter().filter(|r| r.outcome == o).count();
+        Self {
+            ok: count(ItemOutcome::Ok),
+            warn: count(ItemOutcome::Warn),
+            fail: count(ItemOutcome::Fail),
+            skip: count(ItemOutcome::Skip),
+        }
+    }
 }
 
 /// Recovery lists a job that stopped short, interrupted or failed, once it wrote a
@@ -1174,11 +1208,19 @@ pub struct WorkspaceState {
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
     pub verification: JobRun,
+    /// Failed items whose retry succeeded, as (job, item) (`retried`; the mockup keys it by
+    /// item alone, so a retry there fixes the item in every job).
+    pub retried: Vec<(String, String)>,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
 
 impl WorkspaceState {
+    /// Whether item `item` of job `job` was retried.
+    pub fn is_retried(&self, job: &str, item: &str) -> bool {
+        self.retried.iter().any(|(j, i)| j == job && i == item)
+    }
+
     pub fn job_counts(&self) -> JobCounts {
         let count =
             |f: &dyn Fn(JobStatus) -> bool| self.jobs.iter().filter(|j| f(j.status)).count();
@@ -1244,6 +1286,10 @@ pub trait Workspace {
     /// and starts over when it already has. Read-only; refused for a job still running or
     /// stopped short.
     fn verify_job(&mut self, id: &str);
+
+    /// Retries failed item `item` of job `job` from the local package cache (`retryItem`);
+    /// it succeeds in the simulation. Refused for an item that did not fail.
+    fn retry_item(&mut self, job: &str, item: &str) -> Option<Notice>;
 
     /// Runs recoverable job `id` again from its last checkpoint and follows it
     /// (`resumeFrom`). Refused until that checkpoint is validated.
@@ -1516,6 +1562,7 @@ mod tests {
             speed: 1,
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
+            retried: vec![],
             tick: 0,
         };
         assert_eq!(

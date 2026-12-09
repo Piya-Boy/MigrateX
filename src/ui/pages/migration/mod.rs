@@ -15,6 +15,7 @@ mod package;
 mod preview;
 mod progress;
 mod recovery;
+mod results;
 mod scanner;
 mod start;
 mod transfer;
@@ -323,6 +324,7 @@ pub fn show(
         "progress" => progress::show(ui, page, ws),
         "recovery" => recovery::show(ui, ws),
         "verify" => verify::show(ui, page, ws),
+        "results" => results::show(ui, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -2782,6 +2784,303 @@ mod tests {
             verify::blocker(&other),
             Some(verify::GATE),
             "another job's run"
+        );
+    }
+
+    fn results_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let page = &mut MigrationPage::default();
+        run_on(&ctx, route("results"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("results"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// `ws` following `job`.
+    fn following(job: &str) -> WorkspaceState {
+        let mut state = SimulatedWorkspace::new(1).state().clone();
+        state.focus_job = job.into();
+        state
+    }
+
+    /// MX-2040 as the mockup probes edit it: a skipped, a failed and a guided item.
+    fn failing() -> WorkspaceState {
+        let mut state = following("MX-2040");
+        let job = state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2040")
+            .expect("job");
+        job.items = vec![
+            ("docs".into(), Method::Skip),
+            ("node".into(), Method::Reinstall),
+            ("git".into(), Method::Guided),
+        ];
+        state
+    }
+
+    /// Edge at 1464 on Results, MX-2039 followed (`board_probe.py … 1464 --replace
+    /// "page: 'dashboard', step: 'start'" "page: 'migration', step: 'results'" --replace
+    /// "focusJob: 'MX-2041'" "focusJob: 'MX-2039'"`).
+    #[test]
+    fn results_warning_matches_edge() {
+        let s = results_shapes(&following("MX-2039"), PAGE);
+        let sub = starting(&s, "MX-2039");
+        assert_near(
+            &[sub.min.x, sub.min.y, sub.width()],
+            &[0.0, 122.0, 564.38],
+            0.05,
+        );
+        for rect in [
+            [787.2, 86.0, 140.13, 32.0],
+            [935.33, 86.0, 145.81, 32.0],
+            [1089.14, 86.0, 62.86, 32.0],
+            [0.0, 161.0, 1152.0, 44.0],
+            [0.0, 225.0, 217.59, 74.0],
+            [233.59, 225.0, 217.59, 74.0],
+            [467.19, 225.0, 217.62, 74.0],
+            [700.8, 225.0, 217.59, 74.0],
+            [934.4, 225.0, 217.6, 74.0],
+            [0.0, 319.0, 1152.0, 300.0],
+            [458.08, 408.5, 94.64, 20.0],
+            [458.08, 522.5, 178.23, 20.0],
+            [0.0, 639.0, 568.0, 204.0],
+            [584.0, 639.0, 568.0, 204.0],
+            [17.0, 690.0, 24.0, 24.0],
+            [17.0, 758.0, 24.0, 24.0],
+            [601.0, 690.0, 534.0, 32.0],
+            [601.0, 730.0, 534.0, 32.0],
+            [601.0, 770.0, 534.0, 32.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        let note = starting(&s, "The job finished");
+        assert_near(&[note.min.x, note.width()], &[41.0, 464.48], 0.05);
+        // Each stat captions itself with an 8px dot, 6 before the label.
+        let dots: Vec<_> = s
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(c) if c.radius == 4.0 => Some((c.center.x, c.center.y, c.fill)),
+                _ => None,
+            })
+            .collect();
+        let tones = [Tone::Ok, Tone::Warn, Tone::Err, Tone::Neutral, Tone::Info];
+        for (i, tone) in tones.into_iter().enumerate() {
+            let x = 17.0 + 233.595 * i as f32;
+            let expected = (x, 246.0, tone.solid(&crate::ui::theme::colors::LIGHT));
+            assert!(
+                dots.iter().any(|d| (d.0 - expected.0).abs() < 0.05
+                    && d.1 == expected.1
+                    && d.2 == expected.2),
+                "dot {i}"
+            );
+        }
+        let caption = text(&s, "Completed with warnings");
+        assert_near(&[caption.min.x, caption.min.y], &[260.59, 238.0], 0.05);
+        // Buttons keep their content at the left, 13px in: border and padding.
+        let step = text(&s, "Roll back destination changes");
+        assert_near(&[step.min.x, step.min.y], &[634.0, 698.0], 0.05);
+        let cap = text(&s, "The source PC was never modified by this job.");
+        assert_near(&[cap.min.x, cap.min.y], &[601.0, 810.0], 0.05);
+    }
+
+    /// Edge with a skipped, a failed and a guided item (`failing()`): the failed one
+    /// carries Retry.
+    #[test]
+    fn results_failed_matches_edge() {
+        let s = results_shapes(&failing(), PAGE);
+        for rect in [
+            [0.0, 319.0, 1152.0, 255.0],
+            [412.28, 410.5, 78.8, 20.0],
+            [412.28, 471.5, 66.14, 20.0],
+            [412.28, 532.5, 178.23, 20.0],
+            [1064.98, 468.0, 74.02, 28.0],
+            [0.0, 594.0, 568.0, 204.0],
+            [584.0, 594.0, 568.0, 204.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        text(&s, "Retry");
+        assert_eq!(
+            texts(&s).iter().filter(|t| t.0 == "Retry").count(),
+            1,
+            "only the failed row"
+        );
+    }
+
+    /// The tiles count each way an item ended, and the badges wear that outcome's tone.
+    #[test]
+    fn results_count_and_colour_each_outcome() {
+        use crate::ui::theme::colors::LIGHT;
+        // Skipped, Failed and Guided (a warning): one each, and two unsupported.
+        let s = results_shapes(&failing(), PAGE);
+        let numbers: Vec<_> = (0..5)
+            .map(|i| {
+                let x = 13.0 + 233.595 * i as f32;
+                texts(&s)
+                    .into_iter()
+                    .find(|t| (t.1.min.x - x).abs() < 0.1 && t.1.min.y == 256.0)
+                    .unwrap_or_else(|| panic!("no number in tile {i}"))
+                    .0
+            })
+            .collect();
+        assert_eq!(numbers, ["0", "1", "1", "1", "2"]);
+        for (at, tone) in [
+            ([412.28, 410.5, 78.8, 20.0], Tone::Neutral),
+            ([412.28, 471.5, 66.14, 20.0], Tone::Err),
+            ([412.28, 532.5, 178.23, 20.0], Tone::Warn),
+        ] {
+            assert_eq!(fill_at(&s, at), tone.colors(&LIGHT).1, "{tone:?}");
+        }
+        let ok = results_shapes(&following("MX-2039"), PAGE);
+        assert_eq!(
+            fill_at(&ok, [458.08, 408.5, 94.64, 20.0]),
+            Tone::Ok.colors(&LIGHT).1
+        );
+    }
+
+    /// Edge after Retry (`retried: { node: true }`): the row reads Completed and the
+    /// button is gone.
+    #[test]
+    fn results_retried_matches_edge() {
+        let mut state = failing();
+        state.retried.push(("MX-2040".into(), "node".into()));
+        let s = results_shapes(&state, PAGE);
+        for rect in [
+            [0.0, 319.0, 1152.0, 247.0],
+            [442.81, 408.5, 78.8, 20.0],
+            [442.81, 465.5, 94.66, 20.0],
+            [442.81, 524.5, 178.25, 20.0],
+            [0.0, 586.0, 568.0, 204.0],
+            [584.0, 586.0, 568.0, 204.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        text(&s, "Succeeded on retry using the local package cache.");
+        assert!(texts(&s).iter().all(|t| t.0 != "Retry"));
+        // Another job's retry of the same item does not count.
+        let mut other = failing();
+        other.retried.push(("MX-2039".into(), "node".into()));
+        assert!(
+            texts(&results_shapes(&other, PAGE))
+                .iter()
+                .any(|t| t.0 == "Retry")
+        );
+    }
+
+    /// Edge at 984 (672 page): the header buttons wrap, the table scrolls to fit and the
+    /// bottom cards stack their lines.
+    #[test]
+    fn results_wraps_like_edge() {
+        let s = results_shapes(&following("MX-2039"), 672.0);
+        for rect in [
+            [0.0, 157.0, 140.13, 32.0],
+            [148.13, 157.0, 145.81, 32.0],
+            [301.94, 157.0, 62.86, 32.0],
+            [0.0, 209.0, 672.0, 44.0],
+            [0.0, 473.0, 672.0, 460.0],
+            [262.83, 580.5, 94.64, 20.0],
+            [262.83, 774.5, 178.23, 20.0],
+            [0.0, 953.0, 328.0, 216.0],
+            [344.0, 953.0, 328.0, 216.0],
+            [361.0, 1004.0, 294.0, 32.0],
+            [361.0, 1044.0, 294.0, 32.0],
+            [361.0, 1084.0, 294.0, 32.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        let cap = text(&s, "The source PC was never modified by this job.");
+        assert_near(&[cap.min.x, cap.min.y], &[361.0, 1124.0], 0.05);
+    }
+
+    /// The callout and subtitle follow the job's status, whatever its items.
+    #[test]
+    fn results_callout_follows_the_status() {
+        for (job, label, note) in [
+            (
+                "MX-2040",
+                "Completed",
+                "Everything finished and was verified.",
+            ),
+            (
+                "MX-2036",
+                "Failed",
+                "The job could not complete. Nothing was lost on the source. Review the items below and retry.",
+            ),
+            ("MX-2035", "Cancelled", "The job was cancelled."),
+            (
+                "MX-2038",
+                "Interrupted",
+                "The job is not finished. Open Recovery to resume it.",
+            ),
+            ("MX-2042", "Queued", "The job has not started."),
+            ("MX-2041", "Running", "The job is still running."),
+        ] {
+            let s = results_shapes(&following(job), PAGE);
+            let sub = starting(&s, job);
+            assert!(
+                texts(&s)
+                    .iter()
+                    .any(|t| t.0.starts_with(job) && t.0.ends_with(label)),
+                "{job} subtitle"
+            );
+            let _ = sub;
+            text(&s, note);
+        }
+    }
+
+    /// Copy summary, Open in Reports, Finish, Retry and Next steps each raise their
+    /// intent; Copy summary also puts the summary on the clipboard.
+    #[test]
+    fn results_buttons_raise_their_intents() {
+        let ctx = ctx();
+        let click = |state: &WorkspaceState, label: &str| {
+            let page = &mut MigrationPage::default();
+            run_on(&ctx, route("results"), page, PAGE, vec![], state);
+            let (out, _) = run_on(&ctx, route("results"), page, PAGE, vec![], state);
+            let s: Vec<_> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let at = text(&s, label).center();
+            let mut hit = None;
+            for events in press(at) {
+                let (out, intent) = run_on(&ctx, route("results"), page, PAGE, events, state);
+                if intent.is_some() {
+                    hit = Some((out, intent));
+                }
+            }
+            hit.unwrap_or_else(|| panic!("{label} raised nothing"))
+        };
+        let warned = following("MX-2039");
+        let (out, intent) = click(&warned, "Copy summary");
+        assert_eq!(intent, Some(Intent::Inform(COPIED)));
+        assert!(out.platform_output.commands.contains(&OutputCommand::CopyText(
+            "MX-2039 Laptop baseline to WORKSTATION-NEW: 2 completed, 2 with warnings, 0 failed, 0 skipped, 2 unsupported. (Simulated)"
+                .into()
+        )));
+        assert_eq!(
+            click(&warned, "Open in Reports").1,
+            Some(Intent::Go(Route::page(Page::Reports)))
+        );
+        assert_eq!(
+            click(&warned, "Finish").1,
+            Some(Intent::Go(Route::page(Page::Dashboard)))
+        );
+        assert_eq!(
+            click(&warned, "Roll back destination changes").1,
+            Some(Intent::Confirm(crate::ui::pages::Confirmation::RollBack))
+        );
+        assert_eq!(
+            click(&warned, "Start another migration").1,
+            Some(Intent::NewMigration)
+        );
+        assert_eq!(
+            click(&warned, "Open Job Center").1,
+            Some(Intent::Go(Route::page(Page::Jobs)))
+        );
+        assert_eq!(
+            click(&failing(), "Retry").1,
+            Some(Intent::RetryItem {
+                job: "MX-2040".into(),
+                item: "node".into()
+            })
         );
     }
 
