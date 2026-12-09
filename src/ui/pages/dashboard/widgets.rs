@@ -886,8 +886,7 @@ fn active_job(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             .show(ui)
             .clicked()
         {
-            // PLACEHOLDER: the progress screen follows this job once it is built.
-            *intent = route(Page::Migration, "progress");
+            *intent = Some(Intent::OpenProgress(job.id.clone()));
         }
     });
 }

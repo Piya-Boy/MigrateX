@@ -24,7 +24,7 @@ Compared 2026-12-09.
 
 ### Deviations
 
-- PLACEHOLDER: steps 14 to 16 (10 since `validate.md`, 11 since `preview.md`, 12 since `conflicts.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 15 and 16 (10 since `validate.md`, 11 since `preview.md`, 12 since `conflicts.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - PLACEHOLDER: the Cloud method stays unavailable until Settings → Connections can enable a provider.
 - The mockup's method grid is `role="group" aria-label="Transfer method"`; the app announces each option but not the group label (as the seg in `deps.md`).
 

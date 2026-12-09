@@ -29,7 +29,7 @@ Compared 2026-12-09.
 
 - **Resolutions belong to a destination.** The mockup keeps `w.conf` when the destination changes. The app forgets the resolutions made for another destination, so after a change the conflicts show as unresolved again (`conflicts_destination`, from Final Confirmation). They describe what exists on one destination. Added to Q-013.
 - **Choose the safest never overwrites.** The mockup falls back to a conflict's first option when none is safe (`|| c.opts[0]`), which could pick Overwrite on a conflict the user never looked at. The app leaves such a conflict unresolved, and the gate still counts it (`SPEC.md` §12: no silent overwrite). Every fixture conflict offers Keep destination, so nothing visible changes. Raised as Q-013.
-- PLACEHOLDER: steps 14 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 15 and 16 stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Not Compared
 

@@ -207,6 +207,16 @@ impl TextSpec {
         let mut next = breaks.iter().copied().peekable();
         for run in runs {
             let weight = if run.bold { BOLD } else { self.weight };
+            let spec = if run.mono {
+                TextSpec {
+                    size: MONO_SIZE,
+                    face: Face::Mono,
+                    letter_spacing: 0.0,
+                    ..self
+                }
+            } else {
+                self
+            };
             let mut text = String::with_capacity(run.text.len() + breaks.len());
             for c in run.text.chars() {
                 if next.peek() == Some(&index) {
@@ -221,7 +231,14 @@ impl TextSpec {
                 }
                 index += 1;
             }
-            job.append(&text, 0.0, self.format(run.color.unwrap_or(color), weight));
+            let mut format = spec.format(run.color.unwrap_or(color), weight);
+            if runs.iter().any(|r| r.mono) {
+                format.valign = Align::TOP;
+                if run.mono {
+                    format.line_height = self.line_height.map(|h| h + MONO_LINE_EXTRA);
+                }
+            }
+            job.append(&text, 0.0, format);
         }
         job
     }
@@ -254,6 +271,13 @@ impl TextSpec {
 /// Weight `<b>` renders at. It asks for 700, but the mockups load Inter only up to 600,
 /// and the browser uses the 600 face (same advance widths as `font-weight:600`).
 pub const BOLD: f32 = 600.0;
+/// `.t-mono`'s `font-size:12px`.
+const MONO_SIZE: f32 = 12.0;
+/// A `.t-mono` run deepens its 13px paragraph's line by a pixel. Chrome rounds each
+/// font's ascent and descent to whole pixels: on a 13px Inter line JetBrains Mono 12
+/// reaches 1 lower (descent 4 against 3) and no higher, so `.t-sub` (13/18) with an ID
+/// is 19 tall (Migration Progress's subtitle). The Inter runs keep the top of the line.
+const MONO_LINE_EXTRA: f32 = 1.0;
 
 /// A run of text in a paragraph: plain, or bold as `<b>`, in the paragraph's color or
 /// its own.
@@ -262,6 +286,8 @@ pub struct Run<'a> {
     pub text: &'a str,
     pub bold: bool,
     pub color: Option<Color32>,
+    /// `<span class="t-mono">`: JetBrains Mono 12px on the paragraph's line.
+    pub mono: bool,
 }
 
 impl<'a> Run<'a> {
@@ -270,6 +296,7 @@ impl<'a> Run<'a> {
             text,
             bold: false,
             color: None,
+            mono: false,
         }
     }
 
@@ -278,6 +305,7 @@ impl<'a> Run<'a> {
             text,
             bold: true,
             color: None,
+            mono: false,
         }
     }
 
@@ -287,6 +315,17 @@ impl<'a> Run<'a> {
             text,
             bold: false,
             color: Some(color),
+            mono: false,
+        }
+    }
+
+    /// An ID in `.t-mono` inside a paragraph.
+    pub const fn mono(text: &'a str) -> Self {
+        Self {
+            text,
+            bold: false,
+            color: None,
+            mono: true,
         }
     }
 }
@@ -401,6 +440,25 @@ cc dd",
             ),
             [3, 9]
         );
+    }
+
+    /// A `.t-mono` run deepens the line by a pixel at the bottom: the Inter text keeps
+    /// the place it has without it.
+    #[test]
+    fn a_mono_run_deepens_the_line_below() {
+        let ctx = eframe::egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let plain = T_SUB.rich(ui, &[Run::plain("a")], Color32::BLACK, None);
+            let runs = [Run::mono("MX-1"), Run::plain("a")];
+            let mixed = T_SUB.rich(ui, &runs, Color32::BLACK, None);
+            assert_eq!(plain.size().y, 18.0);
+            assert_eq!(mixed.size().y, 19.0);
+            let y = |g: &Galley| g.rows[0].glyphs.last().expect("a").pos.y;
+            assert_eq!(y(&mixed), y(&plain));
+            let mono = mixed.job.sections[0].format.font_id.clone();
+            assert_eq!((mono.size, mono.family), (12.0, FontFamily::Monospace));
+        });
+        out.textures_delta.clear();
     }
 
     /// Laid out at 0, a paragraph is as wide as its widest piece (min-content); the

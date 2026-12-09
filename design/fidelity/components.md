@@ -58,6 +58,7 @@ Compared: a fragment with each class, rendered by `scripts/fidelity/probe.py` in
 - `<b>` asks for weight 700, but the mockups load Inter only up to 600, so it renders the 600 face. `typography::BOLD` is 600.
 - `.stat b`, `.t-num`, and `.tbl .num` use `tabular-nums`. Inter's tabular figures differ in width (1328/2048 em) and in design: the tabular `1` has a foot. The browser applies all of Inter's `tnum`, which also gives the hyphen the figure width and the space 550/2048 em (Inter's own is 576): in the probe, Validation's Package value (15px, 600, -0.15px letter spacing) is 105.11 wide as eleven zeros and 143.89 with a space between each, 3.878 a space, so 4.028 = 550/2048 em before the spacing; a no-break space measures the same. The app draws all 38 characters the feature covers from `assets/fonts/InterTabularFigures.ttf`: "dev-workstation-2026-12" in Validation's Package stat now spans the same ink as Edge (x 14 to 208).
 - A button inside `.empty` inherits `text2` (`color:inherit`), so `Button::color` sets the label color from the parent.
+- A `.t-mono` ID inside a 13px paragraph (`Run::mono`) is JetBrains Mono 12px and makes the line a pixel deeper: Chrome rounds each font's ascent and descent to whole pixels, and the mono descent is 4 against Inter's 3. Migration Progress's `.t-sub` is 19 high, not 18 (2026-12-09).
 - `.callout .ci` has a 1px top margin, so the icon sits 1px below the first line's top.
 - A transparent border still takes 1px, and the background shows under it (`.callout.info`, `.tl-d.ok`, and the other tones). The app draws these with no stroke: callouts take the 1px into their padding, and toned timeline dots fill the whole 24px circle. The first port filled the dots to 23px; sampling the dot edge found it.
 - A CSS `margin-top` after a flex `gap` maps to `ui.add_space(margin)`: egui has already added the item spacing (the gap) when the next item starts. For `.stat`'s `margin-top:6px` bar that is `add_space(6.0)` with the 2px gap.
@@ -91,6 +92,7 @@ Compared: a fragment with each control (`.field` with a select and an input, a p
 
 - `:is(.mx,.page) button{color:inherit;font-size:13px}` outranks `.tab`: tabs render 13px in `text`. `.seg button` comes later with the same specificity and keeps 12px `text2`.
 - `.cnt` inherits the tab's weight 500.
+- A `.seg` in a `.col` (Migration Progress's speed) is stretched across the column by `align-items:stretch`; its buttons stay at the start (`form::seg_stretched`, 2026-12-09).
 - `.input` comes after `.t-mono` in `shared.css`, so a mono input is 13px, not 12px.
 - `.opt:hover:not([disabled])` outranks `.opt.on`: a hovered selected option shows a `border2` border while its 1px `primary` inset shadow stays.
 - Chromium pads a `<select>`'s text 4px inside its own padding (15px from the box edge).

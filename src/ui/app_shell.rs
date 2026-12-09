@@ -75,6 +75,8 @@ const ACTION_TOAST_TICKS: u64 = 4;
 const PASSPHRASE_GENERATED: &str =
     "Passphrase generated. Store it somewhere safe: MigrateX cannot recover it.";
 /// Start was reached without Final Confirmation's approval.
+/// `cancel`'s confirmation, word for word.
+const CANCEL_JOB_BODY: &str = "The job stops at the current checkpoint. Items already written                                to the destination stay there; MigrateX will not delete them.                                The source is not affected.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
@@ -159,7 +161,9 @@ impl Shell {
         if !migration::approved(page, ws.state()) {
             return refused(NOT_APPROVED);
         }
-        match ws.start_job(&source, &destination) {
+        // `tmap[w.transfer.method] || 'LAN'`.
+        let transfer = page.transfer.method.map_or("LAN", |m| m.label());
+        match ws.start_job(&source, &destination, transfer) {
             Ok(notice) => {
                 let go = self.pages.migration.start();
                 self.apply(go, ws);
@@ -275,6 +279,28 @@ impl Shell {
                     });
                 }
             }
+            Intent::InterruptJob(job) => {
+                if let Some(notice) = ws.interrupt_job(&job) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::CancelJob(job) => {
+                if let Some(notice) = ws.cancel_job(&job) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::FocusJob(job) => ws.focus_job(&job),
+            Intent::OpenProgress(job) => {
+                ws.focus_job(&job);
+                self.go(Route::new(Page::Migration, "progress"));
+            }
+            Intent::SetSpeed(speed) => ws.set_speed(speed),
         }
     }
 
@@ -307,7 +333,9 @@ impl Shell {
             pos2(left, full.top()),
             pos2(full.right(), full.top() + TOP_HEIGHT),
         );
-        self.top_bar(ui, top, expanded, ws.state());
+        if let Some(intent) = self.top_bar(ui, top, expanded, ws.state()) {
+            self.apply(intent, ws);
+        }
         let mut content = Rect::from_min_max(pos2(left, top.bottom()), full.max);
         // `footer.foot` follows `main.content`: the content area ends above it.
         if migration::has_footer(self.route) {
@@ -332,7 +360,14 @@ impl Shell {
         self.show_toasts(ui);
     }
 
-    fn top_bar(&mut self, ui: &mut Ui, rect: Rect, expanded: bool, state: &WorkspaceState) {
+    /// Returns what the bar asks of the workspace: following the active job.
+    fn top_bar(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        expanded: bool,
+        state: &WorkspaceState,
+    ) -> Option<Intent> {
         let p = theme::palette(ui);
         ui.painter().rect_filled(rect, 0, p.surface);
         ui.painter().rect_filled(
@@ -398,7 +433,7 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         actions.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.top_actions(&mut actions, state, rect.width());
+        self.top_actions(&mut actions, state, rect.width())
     }
 
     /// `.crumbs`: 13px `text3`, parts 6 apart with 12px chevrons; links are `.lnk.faint`
@@ -524,7 +559,12 @@ impl Shell {
     /// The right-hand group, in document order: the Simulated badge, the connection and
     /// active job pills, notifications, theme, and the application menu. `bar_width` is
     /// the top bar's.
-    fn top_actions(&mut self, ui: &mut Ui, state: &WorkspaceState, bar_width: f32) {
+    fn top_actions(
+        &mut self,
+        ui: &mut Ui,
+        state: &WorkspaceState,
+        bar_width: f32,
+    ) -> Option<Intent> {
         let sim = badge::sim_badge(ui, Some(Lead::Icon(Icon::Shield, 12.0)), "Simulated");
         overlay::tip(
             ui,
@@ -534,6 +574,7 @@ impl Shell {
         );
 
         let mut go = None;
+        let mut focus = None;
         // `.ct-hide`: `@container (max-width:980px){display:none}`. The mockup gives it no
         // container, so the browser never hides it and the bar overflows a narrow window;
         // the app hides it when the bar itself is that narrow (design/fidelity/main-shell.md).
@@ -566,8 +607,9 @@ impl Shell {
             let pill = badge::pill(ui, &label, Some(Lead::Icon(icon, 13.0)));
             button_name(&pill, &format!("Active job {label}"));
             if pill.clicked() {
-                // PLACEHOLDER: the progress screen follows this job once it is built.
-                go = Some(Route::new(Page::Migration, "progress"));
+                // `goProgress`. The pill names this job, so Migration Progress follows it
+                // (design/fidelity/progress.md).
+                focus = Some(Intent::OpenProgress(job.id.clone()));
             }
         }
 
@@ -642,6 +684,7 @@ impl Shell {
         if dialog.is_some() {
             self.dialog = dialog;
         }
+        focus
     }
 
     /// `.content`: `bg`, scrolling, padding 24; the `.page` inside is at most 1440 wide
@@ -815,6 +858,25 @@ impl Shell {
                     }
                 });
             }
+            Dialog::Confirm(Confirmation::CancelJob) => {
+                let title = format!("Cancel {}?", state.focus_job);
+                overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
+                overlay::modal_body(ui, |ui| {
+                    overlay::modal_text(ui, CANCEL_JOB_BODY);
+                });
+                overlay::modal_footer(ui, |ui| {
+                    if Button::new("Cancel").show(ui).clicked() {
+                        close = true;
+                    }
+                    if Button::new("Cancel job")
+                        .kind(Kind::Danger)
+                        .show(ui)
+                        .clicked()
+                    {
+                        yes = true;
+                    }
+                });
+            }
             Dialog::Confirm(Confirmation::ApproveAgent) => {
                 let title = format!("Start the MigrateX Agent on {destination_name}?");
                 overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -850,6 +912,9 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::StartMigration) => {
                     intent = Some(Intent::StartMigration);
+                }
+                Dialog::Confirm(Confirmation::CancelJob) => {
+                    intent = Some(Intent::CancelJob(state.focus_job.clone()));
                 }
                 Dialog::About | Dialog::Quit => {}
             }
@@ -1763,6 +1828,91 @@ mod tests {
         let toast = &shell.toasts.last().expect("a toast").notice;
         assert_eq!(toast.kind, EventKind::Err);
         assert!(toast.text.starts_with("The migration did not start."));
+    }
+
+    /// Cancel job asks first, names the job the page follows, and cancels only on the
+    /// dialog's own button.
+    #[test]
+    fn a_job_is_cancelled_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::Confirm(Confirmation::CancelJob), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Cancel MX-2041?");
+        text_rect(&shapes, CANCEL_JOB_BODY);
+        let cancel = texts(&shapes)
+            .into_iter()
+            .find(|(t, _)| t == "Cancel")
+            .expect("Cancel")
+            .1;
+        click(&ctx, &mut shell, cancel.center());
+        assert_eq!(shell.dialog, None);
+        assert!(shell.toasts.is_empty(), "Cancel keeps the job");
+        shell.apply(Intent::Confirm(Confirmation::CancelJob), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel job").center());
+        assert_eq!(shell.dialog, None);
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.text, "MX-2041 cancelled (simulated).");
+        // Applied to a workspace, the intent cancels that job only.
+        shell.apply(Intent::CancelJob("MX-2041".into()), &mut ws);
+        let status = |ws: &SimulatedWorkspace, id: &str| {
+            ws.state()
+                .jobs
+                .iter()
+                .find(|j| j.id == id)
+                .expect("job")
+                .status
+        };
+        assert_eq!(status(&ws, "MX-2041"), JobStatus::Cancelled);
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::InterruptJob("MX-2041".into()), &mut ws);
+        assert_eq!(status(&ws, "MX-2041"), JobStatus::Interrupted);
+        assert_eq!(
+            shell.toasts.last().expect("a toast").notice.text,
+            "MX-2041 interrupted (simulated)."
+        );
+        shell.apply(Intent::SetSpeed(4), &mut ws);
+        assert_eq!(ws.state().speed, 4);
+        shell.apply(Intent::FocusJob("MX-2038".into()), &mut ws);
+        assert_eq!(ws.state().focus_job, "MX-2038");
+        shell.apply(Intent::OpenProgress("MX-2041".into()), &mut ws);
+        assert_eq!(ws.state().focus_job, "MX-2041");
+        assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
+    }
+
+    /// The active-job pill opens Migration Progress on the job it names.
+    #[test]
+    fn the_job_pill_follows_its_job() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.focus_job("MX-2038");
+        let run = |shell: &mut Shell, ws: &mut SimulatedWorkspace, events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| shell.show(ui, ws));
+            out.textures_delta.clear();
+            out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>()
+        };
+        run(&mut shell, &mut ws, vec![]);
+        let shapes = run(&mut shell, &mut ws, vec![]);
+        let at = text_rect(&shapes, "MX-2041 · 43%").center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut shell, &mut ws, vec![Event::PointerMoved(at)]);
+        run(&mut shell, &mut ws, vec![button(true)]);
+        run(&mut shell, &mut ws, vec![button(false)]);
+        assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
+        assert_eq!(ws.state().focus_job, "MX-2041");
     }
 
     #[test]

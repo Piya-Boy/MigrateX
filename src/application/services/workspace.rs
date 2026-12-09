@@ -49,6 +49,83 @@ pub struct JobSummary {
     pub pct: f32,
     /// The last checkpoint, in percent (a multiple of 5).
     pub checkpoint: u32,
+    /// The items it migrates, by catalog id, with their methods (`ids`, `methods`).
+    pub items: Vec<(String, Method)>,
+    /// How the package travels (`transfer`).
+    pub transfer: String,
+    /// Seconds it has run (`elapsed`).
+    pub elapsed: u64,
+    /// Why it stopped, when it was interrupted or failed (`reason`).
+    pub reason: Option<String>,
+}
+
+/// Where an item of a job stands (`jobItems` `state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemState {
+    Pending,
+    Running,
+    Paused,
+    Interrupted,
+    Failed,
+    /// Part done when the job was cancelled.
+    Stopped,
+    Done,
+}
+
+/// One item of a job, as Migration Progress shows it (`jobItems`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobItem {
+    pub id: String,
+    pub name: String,
+    pub method: Method,
+    pub size_mb: u64,
+    /// Its share of the job done, 0 to 100, unrounded.
+    pub pct: f32,
+    pub state: ItemState,
+}
+
+/// The items of `job` it restores, with their progress (`jobItems`). Each item takes a
+/// share of the job by its weight, `20 + sqrt(size)` (`weight`). An item set to Skip
+/// is not restored: it takes no share and is not listed (Q-014).
+pub fn job_items(state: &WorkspaceState, job: &JobSummary) -> Vec<JobItem> {
+    let items: Vec<(&CatalogItem, Method)> = job
+        .items
+        .iter()
+        .filter(|(_, m)| *m != Method::Skip)
+        .filter_map(|(id, m)| state.items.iter().find(|i| &i.id == id).map(|i| (i, *m)))
+        .collect();
+    let weight = |i: &CatalogItem| 20.0 + (i.size_mb as f64).sqrt();
+    let total: f64 = items.iter().map(|(i, _)| weight(i)).sum();
+    let mut acc = 0.0;
+    items
+        .into_iter()
+        .map(|(i, method)| {
+            let w = weight(i);
+            let pct = ((f64::from(job.pct) / 100.0 * total - acc) / w * 100.0).clamp(0.0, 100.0);
+            acc += w;
+            let state = if job.pct >= 100.0 || pct >= 100.0 {
+                ItemState::Done
+            } else if pct > 0.0 {
+                match job.status {
+                    JobStatus::Running => ItemState::Running,
+                    JobStatus::Paused => ItemState::Paused,
+                    JobStatus::Interrupted => ItemState::Interrupted,
+                    JobStatus::Failed => ItemState::Failed,
+                    _ => ItemState::Stopped,
+                }
+            } else {
+                ItemState::Pending
+            };
+            JobItem {
+                id: i.id.clone(),
+                name: i.name.clone(),
+                method,
+                size_mb: i.size_mb,
+                pct: pct as f32,
+                state,
+            }
+        })
+        .collect()
 }
 
 /// Job totals for the Migration Overview (`jobsC`).
@@ -738,6 +815,9 @@ pub enum StartBlocker {
     /// The migration the wizard started is still running or paused: starting it again
     /// would throw away its progress and checkpoints.
     AlreadyRunning,
+    /// The migration the wizard started was interrupted: starting again would throw
+    /// away the checkpoint Recovery resumes from.
+    NeedsRecovery,
 }
 
 impl StartBlocker {
@@ -751,6 +831,9 @@ impl StartBlocker {
                 "Package validation failed. Fix the failed check and validate again."
             }
             StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
+            StartBlocker::NeedsRecovery => {
+                "This migration was interrupted. Recover it from its checkpoint first."
+            }
             StartBlocker::AlreadyRunning => {
                 "This migration is already running. Pause, cancel or recover it on Migration                  Progress."
             }
@@ -761,13 +844,15 @@ impl StartBlocker {
 /// The first reason the selection may not be migrated to `destination` (by id), if any.
 pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Option<StartBlocker> {
     let v = &state.validation;
-    let running = state
+    let wizard_job = state
         .wizard_job
         .as_deref()
         .and_then(|id| state.jobs.iter().find(|j| j.id == id))
-        .is_some_and(|j| j.status.is_active());
-    if running {
+        .map(|j| j.status);
+    if wizard_job.is_some_and(JobStatus::is_active) {
         Some(StartBlocker::AlreadyRunning)
+    } else if wizard_job == Some(JobStatus::Interrupted) {
+        Some(StartBlocker::NeedsRecovery)
     } else if !state
         .items
         .iter()
@@ -949,6 +1034,10 @@ pub struct WorkspaceState {
     pub conflicts_destination: Option<String>,
     /// The job the wizard started last (`w.jobId`).
     pub wizard_job: Option<String>,
+    /// The job Migration Progress follows (`focusJob`).
+    pub focus_job: String,
+    /// The simulation's speed, 1 or 4 (`speed`).
+    pub speed: u32,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -1000,6 +1089,19 @@ pub trait Workspace {
 
     /// Pauses a running job or resumes a paused one; other jobs stay as they are.
     fn set_paused(&mut self, job_id: &str, paused: bool) -> Option<Notice>;
+
+    /// Stops a running job as if the destination's connection were lost (`interrupt`).
+    fn interrupt_job(&mut self, job_id: &str) -> Option<Notice>;
+
+    /// Cancels a running or paused job at its last checkpoint (`cancel`). What it
+    /// already wrote to the destination stays there.
+    fn cancel_job(&mut self, job_id: &str) -> Option<Notice>;
+
+    /// Follows job `id` (`focusJob`): Migration Progress shows it, and it runs faster.
+    fn focus_job(&mut self, id: &str);
+
+    /// The simulation's speed, 1× or 4× (`speed`).
+    fn set_speed(&mut self, speed: u32);
 
     /// Starts the read-only diagnostics of `device` over (`run('diag')`). Nothing on the
     /// device changes.
@@ -1060,7 +1162,12 @@ pub trait Workspace {
 
     /// Starts migrating the selection from `source` to `destination` (`startJob`), or
     /// refuses with the first `start_blocker`. Returns the toast to show.
-    fn start_job(&mut self, source: &str, destination: &str) -> Result<Notice, StartBlocker>;
+    fn start_job(
+        &mut self,
+        source: &str,
+        destination: &str,
+        transfer: &str,
+    ) -> Result<Notice, StartBlocker>;
 
     /// Sets or clears a selected item's method. A method the item does not offer, or an
     /// item not selected, is refused. Deselecting an item clears its method.
@@ -1120,6 +1227,10 @@ mod tests {
             status,
             pct: 0.0,
             checkpoint: 0,
+            items: vec![],
+            transfer: String::new(),
+            elapsed: 0,
+            reason: None,
         }
     }
 
@@ -1249,6 +1360,8 @@ mod tests {
             conflicts: vec![],
             conflicts_destination: None,
             wizard_job: None,
+            focus_job: String::new(),
+            speed: 1,
             tick: 0,
         };
         assert_eq!(

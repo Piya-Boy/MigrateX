@@ -28,6 +28,16 @@ pub enum Intent {
         job: String,
         paused: bool,
     },
+    /// Stop a running job as if its connection were lost (`jobAct(id, 'interrupt')`).
+    InterruptJob(String),
+    /// Cancel a running or paused job (`jobAct(id, 'cancel')`), once confirmed.
+    CancelJob(String),
+    /// Follow this job on Migration Progress (`focus`).
+    FocusJob(String),
+    /// Follow this job and open Migration Progress (the Active Job widget's `open`).
+    OpenProgress(String),
+    /// Run the simulation at 1× or 4× (`speed`).
+    SetSpeed(u32),
     /// An info toast with this text (`toast(msg, 'info')`).
     Inform(&'static str),
     /// Ask before acting (`confirm`); the shell words the dialog from the state.
@@ -84,6 +94,8 @@ pub enum Confirmation {
     DisableBackups,
     /// Start the migration Final Confirmation approved (`start`).
     StartMigration,
+    /// Cancel the job Migration Progress follows (`cancel`).
+    CancelJob,
 }
 
 /// The pages' view state, kept while the user moves between them.
