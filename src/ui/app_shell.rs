@@ -82,6 +82,11 @@ const CANCEL_JOB_BODY: &str = "The job stops at the current checkpoint. Items al
 const DISCARD_JOB_BODY: &str = "Partially written files in the staging folder are removed and \
      the job is cancelled. Items that completed before the interruption stay on the \
      destination. The source is not touched.";
+/// Results' `rollback` confirmation, word for word.
+const ROLL_BACK_BODY: &str = "MigrateX restores backed-up files and removes what this job \
+     installed or created, using the restore point and backup copies. Files you changed after \
+     the job are listed first and are not removed.\n\n(Simulated)";
+const ROLLBACK_PLANNED: &str = "Rollback plan prepared (simulated). Review it in the Job Center.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
@@ -315,6 +320,14 @@ impl Shell {
             Intent::ResumeFrom(job) => {
                 if let Some(notice) = ws.resume_from(&job) {
                     self.go(Route::new(Page::Migration, "progress"));
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::RetryItem { job, item } => {
+                if let Some(notice) = ws.retry_item(&job, &item) {
                     self.toasts.push(Toast {
                         notice,
                         ttl: ACTION_TOAST_TICKS,
@@ -924,6 +937,29 @@ impl Shell {
                         }
                     });
                 }
+                Dialog::Confirm(Confirmation::RollBack) => {
+                    overlay::modal_header(
+                        ui,
+                        Tone::Err,
+                        Icon::Alert,
+                        "Roll back destination changes?",
+                    );
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, ROLL_BACK_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Roll back")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
                 Dialog::Confirm(Confirmation::ApproveAgent) => {
                     let title = format!("Start the MigrateX Agent on {destination_name}?");
                     overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -966,6 +1002,9 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::DiscardJob(job)) => {
                     intent = Some(Intent::CancelJob(job.clone()));
+                }
+                Dialog::Confirm(Confirmation::RollBack) => {
+                    intent = Some(Intent::Inform(ROLLBACK_PLANNED));
                 }
                 Dialog::About | Dialog::Quit => {}
             }
@@ -1901,6 +1940,7 @@ mod tests {
             DISCARD_JOB_BODY,
             INCLUDE_SECRETS_BODY,
             DISABLE_BACKUPS_BODY,
+            ROLL_BACK_BODY,
         ];
         for text in reasons.iter().chain(&texts) {
             assert!(!text.contains("  "), "{text:?}");
@@ -2009,6 +2049,62 @@ mod tests {
         assert_eq!(shell.dialog, None);
         let toast = &shell.toasts.last().expect("a toast").notice;
         assert_eq!(toast.text, "MX-2038 cancelled (simulated).");
+    }
+
+    /// Results' Roll back asks first and only plans the rollback from the dialog's own
+    /// button (`rollback`).
+    #[test]
+    fn a_rollback_is_planned_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let roll_back = || Intent::Confirm(Confirmation::RollBack);
+        shell.apply(roll_back(), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Roll back destination changes?");
+        // Results.dc.html's `rollback` body, word for word.
+        assert_eq!(
+            ROLL_BACK_BODY,
+            "MigrateX restores backed-up files and removes what this job installed or \
+             created, using the restore point and backup copies. Files you changed after the \
+             job are listed first and are not removed.\n\n(Simulated)"
+        );
+        text_rect(&shapes, &ROLL_BACK_BODY.replace('\n', " "));
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
+        assert_eq!(shell.dialog, None);
+        assert!(shell.toasts.is_empty(), "Cancel changes nothing");
+        shell.apply(roll_back(), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(&ctx, &mut shell, text_rect(&shapes, "Roll back").center());
+        assert_eq!(shell.dialog, None);
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(
+            toast.text,
+            "Rollback plan prepared (simulated). Review it in the Job Center."
+        );
+        assert_eq!(toast.kind, EventKind::Info);
+    }
+
+    /// Retry fixes the failed item it names, toasts once, and ignores an item that did
+    /// not fail.
+    #[test]
+    fn a_failed_item_is_retried_from_its_row() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::with_failing_job();
+        let retry = |item: &str| Intent::RetryItem {
+            job: "MX-2040".into(),
+            item: item.into(),
+        };
+        shell.apply(retry("docs"), &mut ws);
+        assert!(shell.toasts.is_empty(), "docs did not fail");
+        assert!(ws.state().retried.is_empty());
+        shell.apply(retry("node"), &mut ws);
+        assert!(ws.state().is_retried("MX-2040", "node"));
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.text, "Retry succeeded (simulated). Item re-verified.");
+        assert_eq!(toast.kind, EventKind::Ok);
+        shell.apply(retry("node"), &mut ws);
+        assert_eq!(shell.toasts.len(), 1, "once");
     }
 
     /// Recovery's intents: a chip forgets the validation, Resume opens Migration

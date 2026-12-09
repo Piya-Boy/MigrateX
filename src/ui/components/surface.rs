@@ -328,6 +328,28 @@ pub fn stat_with(
     body: impl FnOnce(&mut Ui),
 ) -> Response {
     let p = theme::palette(ui);
+    stat_box(ui, min_height, |ui| {
+        super::text::text(ui, typography::T_CAP, p.text3, label);
+        body(ui);
+    })
+}
+
+/// A `.stat` captioned by a `.dot` of `tone` and a label, 6 apart (`.row.t-cap`), over the
+/// 24px number: Migration Results' tiles.
+pub fn stat_dot(ui: &mut Ui, tone: Tone, label: &str, value: &str, min_height: f32) -> Response {
+    let p = theme::palette(ui);
+    stat_box(ui, min_height, |ui| {
+        row(ui, 16.0, 6.0, |ui| {
+            super::badge::dot(ui, tone);
+            super::text::text(ui, typography::T_CAP, p.text3, label);
+        });
+        super::text::text(ui, typography::T_STAT, p.text, value);
+    })
+}
+
+/// The `.stat` box: padded and bordered, its children 2 apart.
+fn stat_box(ui: &mut Ui, min_height: f32, body: impl FnOnce(&mut Ui)) -> Response {
+    let p = theme::palette(ui);
     Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0, p.border))
@@ -338,7 +360,6 @@ pub fn stat_with(
                 // `min_height` is the border box: 12px padding and a 1px border each side.
                 ui.set_min_height((min_height - 2.0 * (12.0 + 1.0)).max(0.0));
                 ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                super::text::text(ui, typography::T_CAP, p.text3, label);
                 body(ui);
             });
         })

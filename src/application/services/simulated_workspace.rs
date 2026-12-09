@@ -15,6 +15,8 @@ use super::workspace::{
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
 const FOCUS_JOB: &str = "MX-2041";
+/// Retry's toast (`retryItem`).
+const RETRY_SUCCEEDED: &str = "Retry succeeded (simulated). Item re-verified.";
 /// The id the mockup gives the migration the wizard starts (`startJob`).
 const NEW_JOB: &str = "MX-2044";
 const FOCUS_RATE: f32 = 2.2;
@@ -921,6 +923,25 @@ impl SimulatedWorkspace {
             .filter(|d| d.needs_decision())
     }
 
+    /// MX-2040 holding a skipped, a failed and a guided item: the seeded jobs have none
+    /// that fails, and Results needs one to retry.
+    #[cfg(test)]
+    pub fn with_failing_job() -> Self {
+        let mut ws = Self::new(1);
+        let job = ws
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2040")
+            .expect("job");
+        job.items = vec![
+            ("docs".into(), Method::Skip),
+            ("node".into(), Method::Reinstall),
+            ("git".into(), Method::Guided),
+        ];
+        ws
+    }
+
     /// The fixture as the Dashboard mockup shows it; `seed` drives the metric jitter.
     pub fn new(seed: u64) -> Self {
         let metric = |samples: &[f32], max: f32| Metric {
@@ -1082,6 +1103,7 @@ impl SimulatedWorkspace {
             speed: 1,
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
+            retried: vec![],
             conflicts: CONFLICTS
                 .iter()
                 .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
@@ -1387,10 +1409,11 @@ impl Workspace for SimulatedWorkspace {
         })?;
         job.status = JobStatus::Cancelled;
         let id = job.id.clone();
-        // A cancelled job is not finished: what was verified on it is gone.
+        // A cancelled job is not finished: what was verified or retried on it is gone.
         if self.state.verification.job == id {
             self.state.verification = JobRun::default();
         }
+        self.state.retried.retain(|(job, _)| *job != id);
         self.log(format!("{id} cancelled."), EventKind::Warn, &id);
         Some(Notice {
             text: format!("{id} cancelled (simulated)."),
@@ -1439,6 +1462,25 @@ impl Workspace for SimulatedWorkspace {
         }
     }
 
+    fn retry_item(&mut self, job: &str, item: &str) -> Option<Notice> {
+        let failed = self
+            .state
+            .jobs
+            .iter()
+            .find(|j| j.id == job)
+            .map(|j| job_results(&self.state, j))?
+            .iter()
+            .any(|r| r.id == item && r.outcome == ItemOutcome::Fail);
+        if !failed {
+            return None;
+        }
+        self.state.retried.push((job.to_owned(), item.to_owned()));
+        Some(Notice {
+            text: RETRY_SUCCEEDED.to_owned(),
+            kind: EventKind::Ok,
+        })
+    }
+
     fn resume_from(&mut self, id: &str) -> Option<Notice> {
         if self.state.checkpoint_validation.of(id).0 != RunStatus::Done {
             return None;
@@ -1455,6 +1497,8 @@ impl Workspace for SimulatedWorkspace {
         if self.state.verification.job == id {
             self.state.verification = JobRun::default();
         }
+        // It runs its items again, so an earlier retry says nothing about the new run.
+        self.state.retried.retain(|(job, _)| job != id);
         Some(Notice {
             text: format!("Resumed {id} from its validated checkpoint."),
             kind: EventKind::Info,
@@ -2774,6 +2818,75 @@ mod tests {
         ws.advance(1);
         ws.cancel_job("MX-2036").expect("cancelled");
         assert_eq!(ws.state().verification, JobRun::default());
+    }
+
+    /// Retry fixes a failed item of the job it is pressed on, once (`retryItem`).
+    #[test]
+    fn retrying_a_failed_item_succeeds_once() {
+        use crate::application::services::workspace::{ResultCounts, job_results};
+        let counts = |ws: &SimulatedWorkspace| {
+            let job = ws
+                .state()
+                .jobs
+                .iter()
+                .find(|j| j.id == "MX-2040")
+                .expect("job");
+            ResultCounts::of(&job_results(ws.state(), job))
+        };
+        let mut ws = SimulatedWorkspace::with_failing_job();
+        assert_eq!(counts(&ws).fail, 1);
+        // Only a failed item retries.
+        assert_eq!(ws.retry_item("MX-2040", "docs"), None);
+        assert_eq!(ws.retry_item("MX-2040", "git"), None);
+        // A retry on record for an item that did not fail changes nothing.
+        ws.state.retried.push(("MX-2040".into(), "docs".into()));
+        assert_eq!(counts(&ws).skip, 1);
+        ws.state.retried.pop();
+        assert_eq!(ws.retry_item("MX-9999", "node"), None);
+        let notice = ws.retry_item("MX-2040", "node").expect("retried");
+        assert_eq!(
+            notice.text,
+            "Retry succeeded (simulated). Item re-verified."
+        );
+        assert_eq!(notice.kind, EventKind::Ok);
+        let after = counts(&ws);
+        assert_eq!((after.fail, after.ok), (0, 1));
+        assert_eq!(ws.retry_item("MX-2040", "node"), None, "already fixed");
+        // The same item on another job is a different item.
+        assert!(!ws.state().is_retried("MX-2039", "node"));
+    }
+
+    /// A retry belongs to its job's run: resuming or cancelling the job drops it, and
+    /// another job's stays.
+    #[test]
+    fn a_retry_goes_with_its_run() {
+        let mut ws = SimulatedWorkspace::with_failing_job();
+        ws.retry_item("MX-2040", "node");
+        ws.state.retried.push(("MX-2039".into(), "node".into()));
+        ws.cancel_job("MX-2038");
+        assert_eq!(ws.state().retried.len(), 2, "another job's cancel");
+        let job = ws
+            .state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2038")
+            .expect("job");
+        job.status = JobStatus::Interrupted;
+        ws.state.retried.push(("MX-2038".into(), "node".into()));
+        ws.validate_checkpoint("MX-2038");
+        ws.advance(5);
+        ws.resume_from("MX-2038").expect("resumed");
+        assert!(!ws.state().is_retried("MX-2038", "node"));
+        assert!(ws.state().is_retried("MX-2040", "node"));
+        ws.state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2040")
+            .expect("job")
+            .status = JobStatus::Interrupted;
+        ws.cancel_job("MX-2040").expect("cancelled");
+        assert!(!ws.state().is_retried("MX-2040", "node"));
+        assert!(ws.state().is_retried("MX-2039", "node"));
     }
 
     /// Guided and failed items end the way the mockup says (`outcome`).

@@ -54,4 +54,4 @@ Unit tests in `src/ui/pages/migration/mod.rs` pin the probe's boxes:
 
 ### Hand-offs
 
-- Results retries an item (`retried`): a retried item turns Succeeded, and `job_results` and Verification must follow it.
+- Done in Results (`results.md`): a retried item turns Succeeded in `job_results`, so Verification follows it.

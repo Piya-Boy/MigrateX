@@ -93,6 +93,7 @@ fn badge_box<'a>(icon: Option<Lead>, label: &'a str, border: Border) -> Inline<'
         square: false,
         text_up: true,
         first: None,
+        start: false,
     }
 }
 
@@ -138,6 +139,7 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
         square: false,
         text_up: false,
         first: None,
+        start: false,
     }
     .show(
         ui,
@@ -210,6 +212,7 @@ fn chip_with(
         square: false,
         text_up: false,
         first,
+        start: false,
     }
     .show(
         ui,
@@ -252,6 +255,7 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
         square: false,
         text_up: false,
         first: None,
+        start: false,
     }
     .show(
         ui,

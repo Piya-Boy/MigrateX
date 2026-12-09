@@ -43,6 +43,11 @@ pub enum Intent {
     },
     /// Validate the last checkpoint of this recoverable job (`run('rec')`).
     ValidateCheckpoint(String),
+    /// Retry a failed item of a job from the local package cache (`retryItem`).
+    RetryItem {
+        job: String,
+        item: String,
+    },
     /// Verify this finished job on the destination (`run('verify')`).
     VerifyJob(String),
     /// Show this job on Recovery, its checkpoint not validated (`focus`, `resetSim`).
@@ -111,6 +116,8 @@ pub enum Confirmation {
     CancelJob,
     /// Discard this job's partial data and cancel it (Recovery's `rollback`).
     DiscardJob(String),
+    /// Roll back what the followed job changed on the destination (Results' `rollback`).
+    RollBack,
 }
 
 /// The pages' view state, kept while the user moves between them.
