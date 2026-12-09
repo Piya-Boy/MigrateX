@@ -1,7 +1,8 @@
 //! The migration wizard (`Main.dc.html` `wiz`): the stepper above each step, the
-//! `.foot` bar under the content, and the steps. New Migration is ported
-//! (`NewMigration.dc.html`); the other steps are PLACEHOLDER cards whose Continue stays
-//! disabled, so no step is reached before the ones it depends on exist (roadmap item 1).
+//! `.foot` bar under the content, and the steps. New Migration through Final
+//! Confirmation are ported; Migration Progress, Verification and Results are
+//! PLACEHOLDER cards whose Continue stays disabled, so no step is reached before the
+//! ones it depends on exist (roadmap item 1).
 
 mod backup;
 mod confirm;
@@ -2312,6 +2313,13 @@ mod tests {
         assert_eq!(
             confirm::reason(&page, ws.state()),
             (StartBlocker::ConflictsUnresolved.reason(), false)
+        );
+        // Started, Final Confirmation cannot start it over, whatever route shows it.
+        let mut ws = confirm_ws();
+        ws.start_job("d1", "d3").expect("starts");
+        assert_eq!(
+            confirm::reason(&page, ws.state()),
+            (StartBlocker::AlreadyRunning.reason(), false)
         );
         assert_eq!(
             confirm::start_question(&page, confirm_ws().state()),

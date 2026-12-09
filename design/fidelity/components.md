@@ -25,7 +25,7 @@ The rendered mockups differ from a plain reading of the class rules. Computed st
 
 - `:is(.mx,.page) button{color:inherit;font-size:13px}` has specificity (0,1,1). It outranks single-class rules, so every `<button>`, `.btn-p` and `.btn-d` included, shows its label in the inherited `text` color at 13px. `.btn-s`, `.chip`, `.pill`, and `.st` declare 12px but render at 13px; `.icon-btn`, `.chip`, `.pill`, `.tab`, and `.nav` declare `text2` but render in `text`. Two-class rules such as `.chip.on`, `.st.cur`, and `.seg button` still apply.
 - `box-sizing:border-box` with an auto width adds the 1px border to the width on both sides, transparent borders included (`.btn-g`).
-- `[disabled]` fades the whole button at once (`opacity:.45`). A primary or danger button's border is the fill's color, so the app no longer draws it: drawn faded over the faded fill, it showed a darker 1px edge (Final Confirmation's Start, 2026-12-09). An inline `height` and `font-size` (`Button::size`) and a stretched width (`Button::full_width`) are supported.
+- `[disabled]` fades the whole button at once (`opacity:.45`). A primary or danger button's border is the fill's color, so the app no longer draws it: drawn faded over the faded fill, it showed a darker 1px edge. Compared on Final Confirmation's Start (2026-12-09). An inline `height` and `font-size` (`Button::size`) and a stretched width (`Button::full_width`) are supported.
 
 ### Approximations
 

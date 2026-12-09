@@ -30,7 +30,7 @@ A side-by-side of the route row and of Start at 2× shows no other difference. U
 ### Findings
 
 - **The `<b>` names render at 600.** The mockups load Inter only up to 600 (`components.md`). At 700 the names were 1.1px wider than Edge's.
-- **A disabled primary button has no darker edge.** Its border is the fill's color, and Edge fades the whole button. The app drew the faded border over the faded fill, which left a darker 1px edge. A border the fill's color is no longer drawn (`Inline`). This fixes every disabled primary and danger button.
+- **A disabled primary button has no darker edge.** Its border is the fill's color, and Edge fades the whole button. The app drew the faded border over the faded fill, which left a darker 1px edge. A border the fill's color is no longer drawn (`Inline`). Compared on Final Confirmation's Start. Conflict Resolution's screenshots, re-taken after the change, still differ by 3.8% Light and 3.9% Dark, but their crop shows no primary or danger button.
 - **The list follows the mockup's formulas.** Methods counts the items to migrate per method, in the order each method first appears. Conflicts counts the resolutions made for this destination. Dependencies counts the approved and skipped ones of those needed. "Package …, encrypted" holds: the package is always encrypted (`package.md`).
 - **Start asks once more, then the workspace checks again.** Start opens "Start the migration?" (`Confirmation::StartMigration`) with the mockup's question. Its Start migration runs `Workspace::start_job`. That re-checks `start_blocker`, so nothing starts that the wizard would not allow:
   - nothing to migrate;
@@ -55,6 +55,7 @@ A side-by-side of the route row and of Start at 2× shows no other difference. U
 
 ### Deviations
 
+- **A running migration cannot be started over.** `startJob` replaces MX-2044 whatever its state, so a second Start would throw away a running job's progress and checkpoints. The workspace refuses while the job the wizard started is running or paused (`StartBlocker::AlreadyRunning`), and Final Confirmation shows why with Start disabled. Once the job has ended, a new start replaces it, as in the mockup.
 - **A reason the user cannot fix here comes first.** When `start_blocker` refuses, its reason replaces "Tick all three statements…", and Start stays disabled. The mockup reaches Confirm only through the footer gates and has no such state. On the capture path nothing refuses, so nothing visible changes.
 - The callout keeps the mockup's "In this prototype every step is simulated…": it is true of this build. The dialog leaves out "(Simulated: no real changes happen.)", as Quit does.
 - The aside is not sticky (`position:sticky;top:0`), as on Package Configuration. At 1152 the page scrolls 17px at most.

@@ -1812,6 +1812,10 @@ mod tests {
         assert_eq!(ws.state().jobs[0].id, "MX-2044");
         assert!(shell.pages.migration.started);
         assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
+        let started = ws.state().jobs.clone();
+        shell.apply(Intent::StartMigration, &mut ws);
+        assert_eq!(last(&shell).kind, EventKind::Err, "not started over");
+        assert_eq!(ws.state().jobs, started);
         shell.apply(Intent::NewMigration, &mut ws);
         assert!(!shell.pages.migration.started);
         assert_eq!(shell.pages.migration.confirm.ack, [false; 3]);

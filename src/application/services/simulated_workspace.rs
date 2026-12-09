@@ -1030,6 +1030,7 @@ impl SimulatedWorkspace {
                 })
                 .collect(),
             conflicts_destination: None,
+            wizard_job: None,
             conflicts: CONFLICTS
                 .iter()
                 .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
@@ -1458,6 +1459,7 @@ impl Workspace for SimulatedWorkspace {
             },
         );
         self.focus = id.clone();
+        self.state.wizard_job = Some(id.clone());
         self.log(format!("{id} started: {title}."), EventKind::Info, &id);
         self.state.unread_notifications += 1;
         self.refresh_tasks();
@@ -2227,8 +2229,29 @@ mod tests {
             (pct(&ws) - before - RATE).abs() < 1e-4,
             "MX-2041 slows down"
         );
+        // Running or paused, it cannot be started over: its progress would be lost.
+        let jobs = ws.state().jobs.clone();
+        let activity = ws.state().activity.clone();
+        let unread = ws.state().unread_notifications;
+        assert_eq!(ws.start_job("d1", "d3"), Err(StartBlocker::AlreadyRunning));
+        ws.set_paused("MX-2044", true).expect("paused");
+        let jobs_paused = ws.state().jobs.clone();
+        assert_eq!(ws.start_job("d1", "d3"), Err(StartBlocker::AlreadyRunning));
+        assert_eq!(ws.state().jobs, jobs_paused);
+        assert_eq!(jobs[0].pct, FOCUS_RATE);
+        assert_eq!(ws.state().unread_notifications, unread);
+        assert_eq!(
+            ws.state().activity.len(),
+            activity.len() + 1,
+            "only the pause"
+        );
+        // Once it has ended, a new run replaces it (`startJob`'s filter).
+        ws.set_paused("MX-2044", false).expect("resumed");
+        ws.advance(60);
+        assert!(!ws.state().jobs[0].status.is_active());
         ws.start_job("d1", "d3").expect("again");
         assert_eq!(ws.state().jobs.len(), count + 1, "replaced, not added");
+        assert_eq!(ws.state().jobs[0].pct, 0.0);
     }
 
     /// Choose the safest never overwrites: a conflict offering only Overwrite stays for

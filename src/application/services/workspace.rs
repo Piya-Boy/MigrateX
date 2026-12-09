@@ -735,6 +735,9 @@ pub enum StartBlocker {
     /// The validation found a failed check (Q-011).
     ValidationFailed,
     ConflictsUnresolved,
+    /// The migration the wizard started is still running or paused: starting it again
+    /// would throw away its progress and checkpoints.
+    AlreadyRunning,
 }
 
 impl StartBlocker {
@@ -748,6 +751,9 @@ impl StartBlocker {
                 "Package validation failed. Fix the failed check and validate again."
             }
             StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
+            StartBlocker::AlreadyRunning => {
+                "This migration is already running. Pause, cancel or recover it on Migration                  Progress."
+            }
         }
     }
 }
@@ -755,7 +761,14 @@ impl StartBlocker {
 /// The first reason the selection may not be migrated to `destination` (by id), if any.
 pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Option<StartBlocker> {
     let v = &state.validation;
-    if !state
+    let running = state
+        .wizard_job
+        .as_deref()
+        .and_then(|id| state.jobs.iter().find(|j| j.id == id))
+        .is_some_and(|j| j.status.is_active());
+    if running {
+        Some(StartBlocker::AlreadyRunning)
+    } else if !state
         .items
         .iter()
         .any(|i| i.selected && i.method != Some(Method::Skip))
@@ -934,6 +947,8 @@ pub struct WorkspaceState {
     /// The destination the conflict resolutions were made for, by id: they do not hold
     /// for another one (`conflicts_for`).
     pub conflicts_destination: Option<String>,
+    /// The job the wizard started last (`w.jobId`).
+    pub wizard_job: Option<String>,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -1233,6 +1248,7 @@ mod tests {
             dependencies: vec![],
             conflicts: vec![],
             conflicts_destination: None,
+            wizard_job: None,
             tick: 0,
         };
         assert_eq!(
