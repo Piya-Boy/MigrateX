@@ -14,6 +14,7 @@ mod methods;
 mod package;
 mod preview;
 mod progress;
+mod recovery;
 mod scanner;
 mod start;
 mod transfer;
@@ -315,6 +316,7 @@ pub fn show(
         "conflicts" => conflicts::show(ui, page, ws),
         "confirm" => confirm::show(ui, page, ws),
         "progress" => progress::show(ui, page, ws),
+        "recovery" => recovery::show(ui, ws),
         _ => {
             placeholder(ui, route);
             None
@@ -2405,6 +2407,228 @@ mod tests {
         assert!(!page.started, "a new migration unlocks them");
     }
 
+    fn recovery_shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let ctx = ctx();
+        let page = &mut MigrationPage::default();
+        run_on(&ctx, route("recovery"), page, width, vec![], ws);
+        let (out, _) = run_on(&ctx, route("recovery"), page, width, vec![], ws);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge at 1464 on Recovery, MX-2041 followed: it runs, so the page shows the first
+    /// recoverable job, MX-2038, its checkpoint not validated (`board_probe.py … 1464
+    /// --replace "page: 'dashboard', step: 'start'" "page: 'migration', step:
+    /// 'recovery'"`).
+    #[test]
+    fn recovery_matches_edge_at_1152() {
+        let ws = SimulatedWorkspace::new(1);
+        let s = recovery_shapes(ws.state(), PAGE);
+        let sub = starting(&s, "Interrupted or failed jobs are recoverable");
+        assert_near(
+            &[sub.min.x, sub.min.y, sub.width()],
+            &[0.0, 36.0, 763.22],
+            0.05,
+        );
+        assert_eq!(text(&s, "Recoverable jobs").min, pos2(0.0, 79.0));
+        assert_rect_within(&s, [105.53, 74.0, 175.72, 26.0], 0.05);
+        assert_rect_within(&s, [287.25, 74.0, 145.8, 26.0], 0.05);
+        let id = text(&s, "MX-2038");
+        assert_near(
+            &[id.min.x, id.min.y, id.width()],
+            &[116.53, 79.0, 50.41],
+            0.05,
+        );
+        assert_rect(&s, [0.0, 120.0, 1152.0, 64.0]);
+        assert_eq!(
+            text(&s, "MX-2038 · Studio PC config restore").min,
+            pos2(41.0, 133.0)
+        );
+        let reason = "Destination connection lost at 61% (cable unplugged). Source data was not \
+                      modified.";
+        assert_eq!(text(&s, reason).min, pos2(41.0, 153.0));
+        assert_rect(&s, [0.0, 204.0, 816.0, 416.0]);
+        assert_rect(&s, [0.0, 636.0, 816.0, 195.0]);
+        assert_rect(&s, [832.0, 204.0, 320.0, 204.0]);
+        assert_rect(&s, [832.0, 424.0, 320.0, 204.0]);
+        assert_rect_within(&s, [707.05, 219.0, 91.95, 20.0], 0.05);
+        for (i, title) in [
+            "Manifest and checkpoint index",
+            "Hash of the last written chunk",
+            "Partial files on the destination",
+            "Destination reachable and agent version",
+            "Free space for the remaining items",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 265.0 + 59.0 * i as f32;
+            assert_rect(&s, [17.0, y, 28.0, 28.0]);
+            assert_eq!(text(&s, title).min, pos2(57.0, y), "{title}");
+        }
+        assert_eq!(text(&s, "Not checked yet").min, pos2(57.0, 285.0));
+        assert_rect_within(&s, [17.0, 577.0, 212.84, 32.0], 0.05);
+        for (i, (name, caption, width)) in [
+            ("Visual Studio Code", "Complete", 54.53),
+            ("Rust toolchain (rustup)", "Complete", 54.53),
+            (r"Projects (D:\Dev)", "Partial (50%)", 74.19),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 679.0 + 45.0 * i as f32;
+            assert_rect(&s, [17.0, y + 9.0, 26.0, 26.0]);
+            assert_eq!(text(&s, name).min, pos2(55.0, y + 12.0), "{name}");
+            let c = texts(&s)
+                .into_iter()
+                .filter(|t| t.0 == caption)
+                .nth(usize::from(i == 1))
+                .expect("caption")
+                .1;
+            assert_near(
+                &[c.max.x, c.min.y, c.width()],
+                &[799.0, y + 14.0, width],
+                0.05,
+            );
+        }
+        for (i, title) in ["cp-4 at 20%", "cp-8 at 40%", "cp-12 at 60%"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(text(&s, title).min, pos2(885.0, 255.0 + 50.0 * i as f32));
+        }
+        assert_eq!(
+            text(&s, "Latest checkpoint. Used for recovery.").min,
+            pos2(885.0, 375.0)
+        );
+        for y in [475.0, 515.0, 555.0] {
+            assert_rect(&s, [849.0, y, 286.0, 32.0]);
+        }
+        assert_eq!(
+            text(&s, "Resume unlocks after the checkpoint is validated.").min,
+            pos2(849.0, 595.0)
+        );
+    }
+
+    /// Edge with `sims.rec` running (`rec: 999` keeps it there) and done: the footer
+    /// holds nothing, then the verdict; the hint wraps to two lines.
+    #[test]
+    fn recovery_validation_matches_edge() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.validate_checkpoint("MX-2038");
+        ws.advance(2);
+        let s = recovery_shapes(ws.state(), PAGE);
+        assert_rect(&s, [0.0, 204.0, 816.0, 384.0]);
+        assert_rect(&s, [0.0, 604.0, 816.0, 195.0]);
+        assert_rect(&s, [832.0, 424.0, 320.0, 204.0]);
+        assert_rect_within(&s, [726.27, 219.0, 72.73, 20.0], 0.05);
+        assert_eq!(text(&s, "Checking…").min, pos2(57.0, 403.0));
+        ws.advance(3);
+        let s = recovery_shapes(ws.state(), PAGE);
+        assert_rect(&s, [0.0, 204.0, 816.0, 402.0]);
+        assert_rect(&s, [0.0, 622.0, 816.0, 195.0]);
+        assert_rect(&s, [832.0, 424.0, 320.0, 220.0]);
+        assert_rect_within(&s, [754.84, 219.0, 44.16, 20.0], 0.05);
+        let verdict = text(&s, "Checkpoint is consistent. It is safe to resume.");
+        assert_near(
+            &[verdict.min.x, verdict.min.y, verdict.width()],
+            &[17.0, 577.0, 278.48],
+            0.05,
+        );
+        let hint = starting(&s, "Resuming continues");
+        assert_near(
+            &[hint.min.x, hint.min.y, hint.height()],
+            &[849.0, 595.0, 32.0],
+            0.05,
+        );
+    }
+
+    /// Edge at 984 with MX-2041 interrupted at 43% (cp 40) and MX-2042 at 33% (cp 30):
+    /// four chips do not fit beside the caption, so `.chips` wraps under it, 8px below,
+    /// and its last chip wraps 6px below.
+    #[test]
+    fn recovery_chips_wrap_at_672() {
+        let mut state = SimulatedWorkspace::new(1).state().clone();
+        for (id, pct, cp) in [("MX-2041", 43.0, 40), ("MX-2042", 33.0, 30)] {
+            let job = state.jobs.iter_mut().find(|j| j.id == id).expect(id);
+            (job.status, job.pct, job.checkpoint) = (JobStatus::Interrupted, pct, cp);
+        }
+        let s = recovery_shapes(&state, 672.0);
+        assert_eq!(text(&s, "Recoverable jobs").min, pos2(0.0, 92.0));
+        for rect in [
+            [0.0, 116.0, 178.81, 26.0],
+            [184.81, 116.0, 178.44, 26.0],
+            [369.25, 116.0, 175.72, 26.0],
+            [0.0, 148.0, 145.8, 26.0],
+        ] {
+            assert_rect_within(&s, rect, 0.05);
+        }
+        assert_rect(&s, [0.0, 194.0, 672.0, 64.0]);
+        // Four chips and the caption need 802.3px: a 6px gap between chips fits at 805,
+        // 8px would not.
+        let s = recovery_shapes(&state, 805.0);
+        assert_eq!(text(&s, "Recoverable jobs").min, pos2(0.0, 79.0));
+        assert_rect_within(&s, [105.53, 74.0, 178.81, 26.0], 0.05);
+    }
+
+    /// Edge with MX-2036's checkpoint at 10%: listed, but with no row on the 20% grid,
+    /// so the Checkpoints card is empty and the buttons say cp-2.
+    #[test]
+    fn recovery_shows_a_checkpoint_off_the_grid() {
+        let mut state = SimulatedWorkspace::new(1).state().clone();
+        state.focus_job = "MX-2036".into();
+        let job = state
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == "MX-2036")
+            .expect("MX-2036");
+        job.checkpoint = 10;
+        let s = recovery_shapes(&state, PAGE);
+        assert_rect(&s, [832.0, 204.0, 320.0, 68.0]);
+        assert_rect(&s, [832.0, 288.0, 320.0, 204.0]);
+        assert_rect_within(&s, [17.0, 577.0, 207.45, 32.0], 0.05);
+        assert_rect(&s, [849.0, 339.0, 286.0, 32.0]);
+        assert_eq!(starting(&s, "Resume unlocks").min, pos2(849.0, 459.0));
+    }
+
+    /// Edge following MX-2036, failed at 22% with cp 20; with neither job recoverable,
+    /// the empty state; at 672, the aside under the main column.
+    #[test]
+    fn recovery_states_match_edge() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.focus_job("MX-2036");
+        let s = recovery_shapes(ws.state(), PAGE);
+        assert_rect(&s, [0.0, 636.0, 816.0, 105.0]);
+        assert_rect(&s, [832.0, 204.0, 320.0, 104.0]);
+        assert_rect(&s, [832.0, 324.0, 320.0, 204.0]);
+        assert_rect_within(&s, [17.0, 577.0, 207.97, 32.0], 0.05);
+        assert_eq!(text(&s, "cp-4 at 20%").min, pos2(885.0, 255.0));
+        let partial = starting(&s, "Partial (");
+        assert_near(&[partial.max.x, partial.width()], &[799.0, 74.14], 0.05);
+
+        let s = recovery_shapes(SimulatedWorkspace::new(1).state(), 672.0);
+        let sub = starting(&s, "Interrupted or failed jobs are recoverable");
+        assert_near(&[sub.min.y, sub.height()], &[36.0, 36.0], 0.05);
+        assert_rect_within(&s, [105.53, 92.0, 175.72, 26.0], 0.05);
+        assert_rect(&s, [0.0, 138.0, 672.0, 64.0]);
+        assert_rect(&s, [0.0, 222.0, 672.0, 416.0]);
+        assert_rect(&s, [0.0, 654.0, 672.0, 195.0]);
+        assert_rect(&s, [0.0, 865.0, 672.0, 204.0]);
+        assert_rect(&s, [0.0, 1085.0, 672.0, 204.0]);
+        assert_eq!(text(&s, "cp-12 at 60%").min, pos2(53.0, 1016.0));
+        assert_rect(&s, [17.0, 1216.0, 638.0, 32.0]);
+
+        ws.cancel_job("MX-2038");
+        ws.cancel_job("MX-2036");
+        let s = recovery_shapes(ws.state(), PAGE);
+        assert_rect(&s, [0.0, 74.0, 1152.0, 176.0]);
+        assert_rect(&s, [556.0, 115.0, 40.0, 40.0]);
+        // Centered lines are painted from their center: Edge centers both on 576.
+        let title = text(&s, "Nothing to recover");
+        assert_near(&[title.min.x, title.min.y], &[576.0, 163.0], 0.25);
+        let empty = starting(&s, "No job is interrupted or failed");
+        assert_near(&[empty.min.x, empty.min.y], &[576.0, 191.0], 0.25);
+    }
+
     /// The fixture following MX-2038, interrupted at 61%: nothing on the page moves.
     fn progress_ws() -> SimulatedWorkspace {
         let mut ws = SimulatedWorkspace::new(1);
@@ -2638,6 +2862,62 @@ mod tests {
 
     /// The header's actions follow the job's status; the note, the other jobs and the
     /// speed ask the shell.
+    /// Recovery's controls act on the job it shows: a chip shows another, Validate
+    /// runs the checks, Resume waits for them, Restart only says so, Discard asks.
+    #[test]
+    fn recovery_actions_follow_the_job() {
+        let ctx = ctx();
+        let mut ws = SimulatedWorkspace::new(1);
+        let mut page = MigrationPage::default();
+        let click = |page: &mut MigrationPage, ws: &SimulatedWorkspace, prefix: &str| {
+            run_on(&ctx, route("recovery"), page, PAGE, vec![], ws.state());
+            let (out, _) = run_on(&ctx, route("recovery"), page, PAGE, vec![], ws.state());
+            let s: Vec<_> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let at = starting(&s, prefix).center();
+            press(at)
+                .into_iter()
+                .filter_map(|e| run_on(&ctx, route("recovery"), page, PAGE, e, ws.state()).1)
+                .next()
+        };
+        let job = || "MX-2038".to_owned();
+        assert_eq!(
+            click(&mut page, &ws, "MX-2036"),
+            Some(Intent::PickRecovery("MX-2036".into()))
+        );
+        assert_eq!(
+            click(&mut page, &ws, "MX-2038"),
+            Some(Intent::PickRecovery(job()))
+        );
+        assert_eq!(
+            click(&mut page, &ws, "Validate checkpoint"),
+            Some(Intent::ValidateCheckpoint(job()))
+        );
+        assert_eq!(click(&mut page, &ws, "Resume from"), None, "not validated");
+        assert_eq!(
+            click(&mut page, &ws, "Restart the interrupted item"),
+            Some(Intent::Inform(recovery::RESTART))
+        );
+        assert_eq!(
+            click(&mut page, &ws, "Discard partial data"),
+            Some(Intent::Confirm(crate::ui::pages::Confirmation::DiscardJob(
+                job()
+            )))
+        );
+        ws.validate_checkpoint("MX-2038");
+        ws.advance(5);
+        assert_eq!(
+            click(&mut page, &ws, "Resume from"),
+            Some(Intent::ResumeFrom(job()))
+        );
+        // Validated for MX-2038, Resume stays locked on MX-2036.
+        ws.focus_job("MX-2036");
+        assert_eq!(click(&mut page, &ws, "Resume from"), None);
+        assert_eq!(
+            click(&mut page, &ws, "Validate checkpoint"),
+            Some(Intent::ValidateCheckpoint("MX-2036".into()))
+        );
+    }
+
     #[test]
     fn progress_actions_follow_the_job() {
         let ctx = ctx();

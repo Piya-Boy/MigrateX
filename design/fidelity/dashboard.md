@@ -49,4 +49,4 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 
 - Customize mode while dragging (dimmed card, outline) and the tooltips on the grip, `.seg` buttons, and tools: checked by unit tests against the CSS values, not by screenshot. Customize mode itself was compared by screenshot, Light and Dark, at 1152 (`diff.ps1`: text antialiasing only).
 - Hover and focus states of tiles and rows (`.rowbtn`) were checked in code against `shared.css`, not by screenshot.
-- Device, package, job, and recovery targets open their pages without the item selected until those pages land (marked PLACEHOLDER in the code).
+- Device, package and job targets open their pages without the item selected until those pages land (marked PLACEHOLDER in the code). Recover opens Recovery on its job (2026-12-09, `recovery.md`).

@@ -37,7 +37,7 @@ const APPROVE_AGENT_BODY: &str = "The agent runs on demand for this migration, l
 Nothing is installed permanently.";
 
 /// A shell dialog (`dlg`): About, the Quit confirmation, or a page's confirmation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Dialog {
     About,
     Quit,
@@ -76,7 +76,12 @@ const PASSPHRASE_GENERATED: &str =
     "Passphrase generated. Store it somewhere safe: MigrateX cannot recover it.";
 /// Start was reached without Final Confirmation's approval.
 /// `cancel`'s confirmation, word for word.
-const CANCEL_JOB_BODY: &str = "The job stops at the current checkpoint. Items already written                                to the destination stay there; MigrateX will not delete them.                                The source is not affected.";
+const CANCEL_JOB_BODY: &str = "The job stops at the current checkpoint. Items already written \
+     to the destination stay there; MigrateX will not delete them. The source is not affected.";
+/// Recovery's `rollback` confirmation, word for word.
+const DISCARD_JOB_BODY: &str = "Partially written files in the staging folder are removed and \
+     the job is cancelled. Items that completed before the interruption stay on the \
+     destination. The source is not touched.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
@@ -85,7 +90,8 @@ const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be w
 
 /// The Turn off backups confirmation (`toggleOverwrite`).
 const DISABLE_BACKUPS_TITLE: &str = "Turn off backups?";
-const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destination will not      be saved. This cannot be undone from MigrateX.";
+const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destination will not \
+     be saved. This cannot be undone from MigrateX.";
 
 impl Default for Shell {
     fn default() -> Self {
@@ -296,9 +302,23 @@ impl Shell {
                 }
             }
             Intent::FocusJob(job) => ws.focus_job(&job),
-            Intent::OpenProgress(job) => {
+            Intent::OpenJob { job, sub } => {
                 ws.focus_job(&job);
-                self.go(Route::new(Page::Migration, "progress"));
+                self.go(Route::new(Page::Migration, sub));
+            }
+            Intent::ValidateCheckpoint(job) => ws.validate_checkpoint(&job),
+            Intent::PickRecovery(job) => {
+                ws.focus_job(&job);
+                ws.reset_checkpoint_validation();
+            }
+            Intent::ResumeFrom(job) => {
+                if let Some(notice) = ws.resume_from(&job) {
+                    self.go(Route::new(Page::Migration, "progress"));
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
             }
             Intent::SetSpeed(speed) => ws.set_speed(speed),
         }
@@ -609,7 +629,10 @@ impl Shell {
             if pill.clicked() {
                 // `goProgress`. The pill names this job, so Migration Progress follows it
                 // (design/fidelity/progress.md).
-                focus = Some(Intent::OpenProgress(job.id.clone()));
+                focus = Some(Intent::OpenJob {
+                    job: job.id.clone(),
+                    sub: "progress",
+                });
             }
         }
 
@@ -756,7 +779,7 @@ impl Shell {
 
     /// The shell's `.modal` (`dlg`): About, or the Quit confirmation.
     fn dialog(&mut self, ui: &mut Ui, state: &WorkspaceState) -> Option<Intent> {
-        let dialog = self.dialog?;
+        let dialog = self.dialog.clone()?;
         let mut intent = None;
         let ctx = ui.ctx().clone();
         let mut close = false;
@@ -767,139 +790,163 @@ impl Shell {
             .as_deref()
             .and_then(|id| state.devices.iter().find(|d| d.id == id))
             .map_or_else(|| "the destination".to_owned(), |d| d.name.clone());
-        let response = overlay::modal(&ctx, Id::unique("shell-dialog"), false, |ui| match dialog {
-            Dialog::About => {
-                overlay::modal_header(ui, Tone::Info, Icon::Info, "About MigrateX");
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(
-                        ui,
-                        &format!(
-                            "MigrateX {}\nRust + egui, Windows desktop, offline first.\n\n\
+        let response = overlay::modal(
+            &ctx,
+            Id::unique("shell-dialog"),
+            false,
+            |ui| match &dialog {
+                Dialog::About => {
+                    overlay::modal_header(ui, Tone::Info, Icon::Info, "About MigrateX");
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(
+                            ui,
+                            &format!(
+                                "MigrateX {}\nRust + egui, Windows desktop, offline first.\n\n\
                              Every operation in this build is simulated. No files, apps or \
                              settings on this PC are read or changed.",
-                            env!("CARGO_PKG_VERSION")
-                        ),
-                    );
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Close").primary().show(ui).clicked() {
-                        close = true;
-                    }
-                });
-            }
-            Dialog::Quit => {
-                overlay::modal_header(ui, Tone::Err, Icon::Alert, "Quit MigrateX?");
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(
-                        ui,
-                        "Running jobs keep their last checkpoint and can be resumed on next \
+                                env!("CARGO_PKG_VERSION")
+                            ),
+                        );
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Close").primary().show(ui).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Quit => {
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, "Quit MigrateX?");
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(
+                            ui,
+                            "Running jobs keep their last checkpoint and can be resumed on next \
                          start.",
-                    );
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Cancel").show(ui).clicked() {
-                        close = true;
-                    }
-                    if Button::new("Quit").kind(Kind::Danger).show(ui).clicked() {
-                        quit = true;
-                    }
-                });
-            }
-            Dialog::Confirm(Confirmation::IncludeSecrets) => {
-                overlay::modal_header(ui, Tone::Err, Icon::Alert, INCLUDE_SECRETS_TITLE);
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(ui, INCLUDE_SECRETS_BODY);
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Cancel").show(ui).clicked() {
-                        close = true;
-                    }
-                    if Button::new("Include secrets")
-                        .kind(Kind::Danger)
-                        .show(ui)
-                        .clicked()
-                    {
-                        yes = true;
-                    }
-                });
-            }
-            Dialog::Confirm(Confirmation::DisableBackups) => {
-                overlay::modal_header(ui, Tone::Err, Icon::Alert, DISABLE_BACKUPS_TITLE);
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(ui, DISABLE_BACKUPS_BODY);
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Cancel").show(ui).clicked() {
-                        close = true;
-                    }
-                    if Button::new("Turn off backups")
-                        .kind(Kind::Danger)
-                        .show(ui)
-                        .clicked()
-                    {
-                        yes = true;
-                    }
-                });
-            }
-            Dialog::Confirm(Confirmation::StartMigration) => {
-                overlay::modal_header(ui, Tone::Info, Icon::Info, "Start the migration?");
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(
-                        ui,
-                        &migration::start_question(&self.pages.migration, state),
-                    );
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Cancel").show(ui).clicked() {
-                        close = true;
-                    }
-                    if Button::new("Start migration").primary().show(ui).clicked() {
-                        yes = true;
-                    }
-                });
-            }
-            Dialog::Confirm(Confirmation::CancelJob) => {
-                let title = format!("Cancel {}?", state.focus_job);
-                overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(ui, CANCEL_JOB_BODY);
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Cancel").show(ui).clicked() {
-                        close = true;
-                    }
-                    if Button::new("Cancel job")
-                        .kind(Kind::Danger)
-                        .show(ui)
-                        .clicked()
-                    {
-                        yes = true;
-                    }
-                });
-            }
-            Dialog::Confirm(Confirmation::ApproveAgent) => {
-                let title = format!("Start the MigrateX Agent on {destination_name}?");
-                overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
-                overlay::modal_body(ui, |ui| {
-                    overlay::modal_text(ui, APPROVE_AGENT_BODY);
-                });
-                overlay::modal_footer(ui, |ui| {
-                    if Button::new("Cancel").show(ui).clicked() {
-                        close = true;
-                    }
-                    if Button::new("Approve and start")
-                        .primary()
-                        .show(ui)
-                        .clicked()
-                    {
-                        yes = true;
-                    }
-                });
-            }
-        });
+                        );
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Quit").kind(Kind::Danger).show(ui).clicked() {
+                            quit = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::IncludeSecrets) => {
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, INCLUDE_SECRETS_TITLE);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, INCLUDE_SECRETS_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Include secrets")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::DisableBackups) => {
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, DISABLE_BACKUPS_TITLE);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, DISABLE_BACKUPS_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Turn off backups")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::StartMigration) => {
+                    overlay::modal_header(ui, Tone::Info, Icon::Info, "Start the migration?");
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(
+                            ui,
+                            &migration::start_question(&self.pages.migration, state),
+                        );
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Start migration").primary().show(ui).clicked() {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::CancelJob) => {
+                    let title = format!("Cancel {}?", state.focus_job);
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, CANCEL_JOB_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Cancel job")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::DiscardJob(job)) => {
+                    let title = format!("Discard partial data for {job}?");
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, DISCARD_JOB_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Discard and cancel")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::ApproveAgent) => {
+                    let title = format!("Start the MigrateX Agent on {destination_name}?");
+                    overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, APPROVE_AGENT_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Approve and start")
+                            .primary()
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+            },
+        );
         if yes {
             self.dialog = None;
-            match dialog {
+            match &dialog {
                 // The approval holds for this destination only.
                 Dialog::Confirm(Confirmation::ApproveAgent) => {
                     self.pages.migration.choice.agent_approved_for = destination;
@@ -915,6 +962,9 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::CancelJob) => {
                     intent = Some(Intent::CancelJob(state.focus_job.clone()));
+                }
+                Dialog::Confirm(Confirmation::DiscardJob(job)) => {
+                    intent = Some(Intent::CancelJob(job.clone()));
                 }
                 Dialog::About | Dialog::Quit => {}
             }
@@ -1830,6 +1880,38 @@ mod tests {
         assert!(toast.text.starts_with("The migration did not start."));
     }
 
+    /// Text split across lines in the source keeps one space at the break.
+    #[test]
+    fn long_texts_have_single_spaces() {
+        use crate::application::services::workspace::StartBlocker::*;
+        let reasons = [
+            NothingSelected,
+            MethodsUnset,
+            DependenciesPending,
+            NotValidated,
+            ValidationFailed,
+            ConflictsUnresolved,
+            AlreadyRunning,
+            NeedsRecovery,
+        ]
+        .map(|b| b.reason());
+        let texts = [
+            CANCEL_JOB_BODY,
+            DISCARD_JOB_BODY,
+            INCLUDE_SECRETS_BODY,
+            DISABLE_BACKUPS_BODY,
+        ];
+        for text in reasons.iter().chain(&texts) {
+            assert!(!text.contains("  "), "{text:?}");
+        }
+        // BackupCfg.dc.html's `toggleOverwrite` body, word for word.
+        assert_eq!(
+            DISABLE_BACKUPS_BODY,
+            "Files that are overwritten on the destination will not be saved. This cannot be \
+             undone from MigrateX."
+        );
+    }
+
     /// Cancel job asks first, names the job the page follows, and cancels only on the
     /// dialog's own button.
     #[test]
@@ -1840,6 +1922,12 @@ mod tests {
         shell.apply(Intent::Confirm(Confirmation::CancelJob), &mut ws);
         let shapes = settle(&ctx, &mut shell);
         text_rect(&shapes, "Cancel MX-2041?");
+        // Progress.dc.html's `cancel` body, word for word.
+        assert_eq!(
+            CANCEL_JOB_BODY,
+            "The job stops at the current checkpoint. Items already written to the destination \
+             stay there; MigrateX will not delete them. The source is not affected."
+        );
         text_rect(&shapes, CANCEL_JOB_BODY);
         let cancel = texts(&shapes)
             .into_iter()
@@ -1877,9 +1965,86 @@ mod tests {
         assert_eq!(ws.state().speed, 4);
         shell.apply(Intent::FocusJob("MX-2038".into()), &mut ws);
         assert_eq!(ws.state().focus_job, "MX-2038");
-        shell.apply(Intent::OpenProgress("MX-2041".into()), &mut ws);
+        shell.apply(
+            Intent::OpenJob {
+                job: "MX-2041".into(),
+                sub: "progress",
+            },
+            &mut ws,
+        );
         assert_eq!(ws.state().focus_job, "MX-2041");
         assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
+    }
+
+    /// Discard asks first, names the job Recovery shows, and cancels that job only on
+    /// the dialog's own button (`rollback`).
+    #[test]
+    fn partial_data_is_discarded_only_from_the_dialog() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let discard = || Intent::Confirm(Confirmation::DiscardJob("MX-2038".into()));
+        shell.apply(discard(), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        text_rect(&shapes, "Discard partial data for MX-2038?");
+        // Recovery.dc.html's `rollback` body, word for word.
+        assert_eq!(
+            DISCARD_JOB_BODY,
+            "Partially written files in the staging folder are removed and the job is \
+             cancelled. Items that completed before the interruption stay on the destination. \
+             The source is not touched."
+        );
+        text_rect(&shapes, DISCARD_JOB_BODY);
+        click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
+        assert_eq!(shell.dialog, None);
+        assert!(shell.toasts.is_empty(), "Cancel keeps the job");
+        shell.apply(discard(), &mut ws);
+        let shapes = settle(&ctx, &mut shell);
+        click(
+            &ctx,
+            &mut shell,
+            text_rect(&shapes, "Discard and cancel").center(),
+        );
+        assert_eq!(shell.dialog, None);
+        let toast = &shell.toasts.last().expect("a toast").notice;
+        assert_eq!(toast.text, "MX-2038 cancelled (simulated).");
+    }
+
+    /// Recovery's intents: a chip forgets the validation, Resume opens Migration
+    /// Progress only once the checkpoint is validated, and Recover opens Recovery on
+    /// its job.
+    #[test]
+    fn a_job_is_resumed_from_recovery() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let recovery = Route::new(Page::Migration, "recovery");
+        shell.apply(
+            Intent::OpenJob {
+                job: "MX-2036".into(),
+                sub: "recovery",
+            },
+            &mut ws,
+        );
+        assert_eq!(
+            (ws.state().focus_job.as_str(), shell.route),
+            ("MX-2036", recovery)
+        );
+        shell.apply(Intent::ValidateCheckpoint("MX-2038".into()), &mut ws);
+        assert_eq!(ws.state().checkpoint_validation.job, "MX-2038");
+        shell.apply(Intent::PickRecovery("MX-2038".into()), &mut ws);
+        assert_eq!(ws.state().focus_job, "MX-2038");
+        assert_eq!(ws.state().checkpoint_validation.status, RunStatus::Idle);
+        shell.apply(Intent::ResumeFrom("MX-2038".into()), &mut ws);
+        assert_eq!(shell.route, recovery, "not validated");
+        assert!(shell.toasts.is_empty());
+        shell.apply(Intent::ValidateCheckpoint("MX-2038".into()), &mut ws);
+        ws.advance(5);
+        shell.apply(Intent::ResumeFrom("MX-2038".into()), &mut ws);
+        assert_eq!(shell.route, Route::new(Page::Migration, "progress"));
+        assert_eq!(
+            shell.toasts.last().expect("a toast").notice.text,
+            "Resumed MX-2038 from its validated checkpoint."
+        );
     }
 
     /// The active-job pill opens Migration Progress on the job it names.

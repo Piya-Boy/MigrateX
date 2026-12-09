@@ -126,6 +126,8 @@ pub struct Inline<'a> {
     /// labels (`line-height:normal`) and `.count` land on the pixel below there,
     /// as egui rounds.
     pub text_up: bool,
+    /// The label's first part in its own face: a chip's `.t-mono` job id.
+    pub first: Option<TextSpec>,
 }
 
 /// What an [`Inline`] box shows before its label.
@@ -160,7 +162,11 @@ impl Inline<'_> {
             .split(BINDING)
             .map(str::trim)
             .filter(|part| !part.is_empty())
-            .map(|part| self.text.galley(ui, part, Color32::PLACEHOLDER, None))
+            .enumerate()
+            .map(|(i, part)| {
+                let spec = self.first.filter(|_| i == 0).unwrap_or(self.text);
+                spec.galley(ui, part, Color32::PLACEHOLDER, None)
+            })
             .collect();
         let note = self.note.map(|(text, color, margin)| {
             (

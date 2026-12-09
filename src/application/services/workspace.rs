@@ -84,6 +84,43 @@ pub struct JobItem {
     pub state: ItemState,
 }
 
+/// The checks of a checkpoint validation (`total.rec`).
+pub const CHECKPOINT_CHECKS: usize = 5;
+
+/// Recovery's checkpoint validation (`sims.rec`), for the job it was started on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckpointValidation {
+    pub job: String,
+    pub status: RunStatus,
+    /// Checks finished so far; while running, the index of the current one.
+    pub completed: usize,
+}
+
+impl CheckpointValidation {
+    /// The validation as Recovery shows it for `job`: one started on another job does
+    /// not count.
+    pub fn of(&self, job: &str) -> (RunStatus, usize) {
+        if self.job == job {
+            (self.status, self.completed)
+        } else {
+            (RunStatus::Idle, 0)
+        }
+    }
+}
+
+/// Recovery lists a job that stopped short, interrupted or failed, once it wrote a
+/// checkpoint to resume from (`rec`).
+pub fn is_recoverable(job: &JobSummary) -> bool {
+    matches!(job.status, JobStatus::Interrupted | JobStatus::Failed) && job.checkpoint > 0
+}
+
+/// The job Recovery shows: the one followed if it is recoverable, else the first.
+pub fn recovery_job(state: &WorkspaceState) -> Option<&JobSummary> {
+    let mut jobs = state.jobs.iter().filter(|j| is_recoverable(j));
+    let first = jobs.clone().next();
+    jobs.find(|j| j.id == state.focus_job).or(first)
+}
+
 /// The items of `job` it restores, with their progress (`jobItems`). Each item takes a
 /// share of the job by its weight, `20 + sqrt(size)` (`weight`). An item set to Skip
 /// is not restored: it takes no share and is not listed (Q-014).
@@ -280,8 +317,9 @@ pub struct AgentSummary {
 
 /// Where a read-only run stands (`sims`): not started, checking, paused for a
 /// permission, or finished.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunStatus {
+    #[default]
     Idle,
     Running,
     Blocked,
@@ -835,7 +873,8 @@ impl StartBlocker {
                 "This migration was interrupted. Recover it from its checkpoint first."
             }
             StartBlocker::AlreadyRunning => {
-                "This migration is already running. Pause, cancel or recover it on Migration                  Progress."
+                "This migration is already running. Pause, cancel or recover it on Migration \
+                 Progress."
             }
         }
     }
@@ -847,11 +886,10 @@ pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Optio
     let wizard_job = state
         .wizard_job
         .as_deref()
-        .and_then(|id| state.jobs.iter().find(|j| j.id == id))
-        .map(|j| j.status);
-    if wizard_job.is_some_and(JobStatus::is_active) {
+        .and_then(|id| state.jobs.iter().find(|j| j.id == id));
+    if wizard_job.is_some_and(|j| j.status.is_active()) {
         Some(StartBlocker::AlreadyRunning)
-    } else if wizard_job == Some(JobStatus::Interrupted) {
+    } else if wizard_job.is_some_and(|j| j.status == JobStatus::Interrupted && is_recoverable(j)) {
         Some(StartBlocker::NeedsRecovery)
     } else if !state
         .items
@@ -1038,6 +1076,8 @@ pub struct WorkspaceState {
     pub focus_job: String,
     /// The simulation's speed, 1 or 4 (`speed`).
     pub speed: u32,
+    /// Recovery's checkpoint validation (`sims.rec`).
+    pub checkpoint_validation: CheckpointValidation,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -1093,9 +1133,20 @@ pub trait Workspace {
     /// Stops a running job as if the destination's connection were lost (`interrupt`).
     fn interrupt_job(&mut self, job_id: &str) -> Option<Notice>;
 
-    /// Cancels a running or paused job at its last checkpoint (`cancel`). What it
-    /// already wrote to the destination stays there.
+    /// Cancels a running, paused, interrupted or failed job at its last checkpoint
+    /// (`cancel`). What it already wrote to the destination stays there.
     fn cancel_job(&mut self, job_id: &str) -> Option<Notice>;
+
+    /// Validates the last checkpoint of recoverable job `id`, one check a second
+    /// (`run('rec')`). Read-only.
+    fn validate_checkpoint(&mut self, id: &str);
+
+    /// Forgets the checkpoint validation (`resetSim('rec')`).
+    fn reset_checkpoint_validation(&mut self);
+
+    /// Runs recoverable job `id` again from its last checkpoint and follows it
+    /// (`resumeFrom`). Refused until that checkpoint is validated.
+    fn resume_from(&mut self, id: &str) -> Option<Notice>;
 
     /// Follows job `id` (`focusJob`): Migration Progress shows it, and it runs faster.
     fn focus_job(&mut self, id: &str);
@@ -1362,6 +1413,7 @@ mod tests {
             wizard_job: None,
             focus_job: String::new(),
             speed: 1,
+            checkpoint_validation: CheckpointValidation::default(),
             tick: 0,
         };
         assert_eq!(

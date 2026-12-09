@@ -208,6 +208,7 @@ impl<'a> Button<'a> {
             },
             square: self.label.is_empty(),
             text_up: false,
+            first: None,
         }
         .show(
             ui,
@@ -260,6 +261,7 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, size: f32, side: f32) -> Respo
         sense: Sense::click(),
         square: true,
         text_up: false,
+        first: None,
     }
     .show(
         ui,
