@@ -87,18 +87,19 @@ pub struct JobItem {
 /// The checks of a checkpoint validation (`total.rec`).
 pub const CHECKPOINT_CHECKS: usize = 5;
 
-/// Recovery's checkpoint validation (`sims.rec`), for the job it was started on.
+/// A run on one job: Recovery's checkpoint validation (`sims.rec`) and the destination
+/// verification (`sims.verify`). The mockup keeps one run for whichever job is followed;
+/// here it belongs to the job it was started on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CheckpointValidation {
+pub struct JobRun {
     pub job: String,
     pub status: RunStatus,
     /// Checks finished so far; while running, the index of the current one.
     pub completed: usize,
 }
 
-impl CheckpointValidation {
-    /// The validation as Recovery shows it for `job`: one started on another job does
-    /// not count.
+impl JobRun {
+    /// The run as a page shows it for `job`: one started on another job does not count.
     pub fn of(&self, job: &str) -> (RunStatus, usize) {
         if self.job == job {
             (self.status, self.completed)
@@ -106,6 +107,99 @@ impl CheckpointValidation {
             (RunStatus::Idle, 0)
         }
     }
+}
+
+/// Verification needs a finished job: completed, with warnings, or failed.
+pub fn is_finished(job: &JobSummary) -> bool {
+    matches!(
+        job.status,
+        JobStatus::Completed | JobStatus::CompletedWithWarnings | JobStatus::Failed
+    )
+}
+
+/// How an item's restore ends in the simulation (`outcome`): Skip changes nothing, a
+/// guided install waits for the user, and some catalog items end with a warning or
+/// fail on one method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemOutcome {
+    Ok,
+    Warn,
+    Fail,
+    Skip,
+}
+
+/// Items that end with a warning whatever the method (`out: 'warn'`, `warnMsg`).
+const WARN_ITEMS: [(&str, &str); 4] = [
+    (
+        "python",
+        "2 virtualenvs have no requirements.txt and were not recreated.",
+    ),
+    (
+        "docker",
+        "WSL kernel update is pending on the destination. Restart required.",
+    ),
+    (
+        "pg",
+        "PostGIS extension missing on destination. 1 database restored without spatial indexes.",
+    ),
+    ("chrome", "9 extensions need you to sign in again."),
+];
+/// Items that fail on one method (`out: 'fail'`, `failOn`, `failMsg`).
+const FAIL_ITEMS: [(&str, Method, &str); 1] = [(
+    "node",
+    Method::Reinstall,
+    "winget source unreachable and the installer is not in the local package cache.",
+)];
+
+/// How `id` ends when restored with `method`, and what the result says (`outcome`).
+pub fn item_outcome(id: &str, method: Method) -> (ItemOutcome, &'static str) {
+    if method == Method::Skip {
+        return (
+            ItemOutcome::Skip,
+            "Skipped by your choice. Nothing was changed on the destination.",
+        );
+    }
+    if method == Method::Guided {
+        return (
+            ItemOutcome::Warn,
+            "Manual step pending. Follow the guided checklist to finish installation.",
+        );
+    }
+    if let Some((_, _, msg)) = FAIL_ITEMS.iter().find(|(i, m, _)| *i == id && *m == method) {
+        return (ItemOutcome::Fail, msg);
+    }
+    match WARN_ITEMS.iter().find(|(i, _)| *i == id) {
+        Some((_, msg)) => (ItemOutcome::Warn, msg),
+        None => (ItemOutcome::Ok, "Applied and checked."),
+    }
+}
+
+/// One item of a job as Verification and Results show it (`jobResults`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobResult {
+    pub id: String,
+    pub name: String,
+    pub method: Method,
+    pub outcome: ItemOutcome,
+    pub message: &'static str,
+}
+
+/// Every item of `job`, skipped ones too, with how its restore ended.
+pub fn job_results(state: &WorkspaceState, job: &JobSummary) -> Vec<JobResult> {
+    job.items
+        .iter()
+        .filter_map(|(id, method)| {
+            let item = state.items.iter().find(|i| &i.id == id)?;
+            let (outcome, message) = item_outcome(id, *method);
+            Some(JobResult {
+                id: id.clone(),
+                name: item.name.clone(),
+                method: *method,
+                outcome,
+                message,
+            })
+        })
+        .collect()
 }
 
 /// Recovery lists a job that stopped short, interrupted or failed, once it wrote a
@@ -1077,7 +1171,9 @@ pub struct WorkspaceState {
     /// The simulation's speed, 1 or 4 (`speed`).
     pub speed: u32,
     /// Recovery's checkpoint validation (`sims.rec`).
-    pub checkpoint_validation: CheckpointValidation,
+    pub checkpoint_validation: JobRun,
+    /// The destination verification (`sims.verify`): one result revealed a second.
+    pub verification: JobRun,
     /// Seconds since the data was loaded (`tick`).
     pub tick: u64,
 }
@@ -1143,6 +1239,11 @@ pub trait Workspace {
 
     /// Forgets the checkpoint validation (`resetSim('rec')`).
     fn reset_checkpoint_validation(&mut self);
+
+    /// Verifies finished job `id` on the destination, one item a second (`run('verify')`),
+    /// and starts over when it already has. Read-only; refused for a job still running or
+    /// stopped short.
+    fn verify_job(&mut self, id: &str);
 
     /// Runs recoverable job `id` again from its last checkpoint and follows it
     /// (`resumeFrom`). Refused until that checkpoint is validated.
@@ -1413,7 +1514,8 @@ mod tests {
             wizard_job: None,
             focus_job: String::new(),
             speed: 1,
-            checkpoint_validation: CheckpointValidation::default(),
+            checkpoint_validation: JobRun::default(),
+            verification: JobRun::default(),
             tick: 0,
         };
         assert_eq!(

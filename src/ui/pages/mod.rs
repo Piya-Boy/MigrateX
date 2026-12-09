@@ -43,6 +43,8 @@ pub enum Intent {
     },
     /// Validate the last checkpoint of this recoverable job (`run('rec')`).
     ValidateCheckpoint(String),
+    /// Verify this finished job on the destination (`run('verify')`).
+    VerifyJob(String),
     /// Show this job on Recovery, its checkpoint not validated (`focus`, `resetSim`).
     PickRecovery(String),
     /// Resume this job from its validated checkpoint and follow it (`resumeFrom`).

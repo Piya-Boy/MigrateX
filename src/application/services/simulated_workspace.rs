@@ -5,12 +5,12 @@
 
 use super::workspace::{
     ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
-    CheckpointValidation, Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceKind,
-    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary,
-    Method, Metric, Metrics, Notice, PackageSummary, PackageValidation, PluginUpdate, Risk,
-    RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
-    ValidationOutcome, Workspace, WorkspaceState, active_conflicts, format_size, is_recoverable,
-    needed_dependencies, safest, start_blocker,
+    Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole,
+    DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, ItemOutcome, JobRun, JobStatus,
+    JobSummary, Method, Metric, Metrics, Notice, PackageSummary, PackageValidation, PluginUpdate,
+    Risk, RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
+    ValidationOutcome, Workspace, WorkspaceState, active_conflicts, format_size, is_finished,
+    is_recoverable, item_outcome, job_results, needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -1080,7 +1080,8 @@ impl SimulatedWorkspace {
             wizard_job: None,
             focus_job: FOCUS_JOB.to_owned(),
             speed: 1,
-            checkpoint_validation: CheckpointValidation::default(),
+            checkpoint_validation: JobRun::default(),
+            verification: JobRun::default(),
             conflicts: CONFLICTS
                 .iter()
                 .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
@@ -1121,6 +1122,27 @@ impl SimulatedWorkspace {
     }
 
     /// One checkpoint check a second (`sims.rec`).
+    /// One result a second; done once every item of the job is in (`tick`, `sims.verify`).
+    fn step_verification(&mut self) {
+        let v = &self.state.verification;
+        if v.status != RunStatus::Running {
+            return;
+        }
+        let total = self
+            .state
+            .jobs
+            .iter()
+            .find(|j| j.id == v.job)
+            .map_or(0, |j| job_results(&self.state, j).len())
+            .max(1);
+        let v = &mut self.state.verification;
+        v.completed += 1;
+        if v.completed >= total {
+            v.status = RunStatus::Done;
+            v.completed = total;
+        }
+    }
+
     fn step_checkpoint_validation(&mut self) {
         let v = &mut self.state.checkpoint_validation;
         if v.status == RunStatus::Running {
@@ -1215,6 +1237,7 @@ impl SimulatedWorkspace {
         self.step_scan();
         self.step_validation();
         self.step_checkpoint_validation();
+        self.step_verification();
         let running = self
             .state
             .jobs
@@ -1284,47 +1307,17 @@ impl SimulatedWorkspace {
     }
 }
 
-/// How an item's restore ends in the simulation (`outcome`): Skip changes nothing, a
-/// guided install waits for the user, and some catalog items end with a warning or
-/// fail on one method.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Outcome {
-    Ok,
-    Warn,
-    Fail,
-    Skip,
-}
-
-/// Items that end with a warning whatever the method (`out: 'warn'`).
-const WARN_ITEMS: [&str; 4] = ["python", "docker", "pg", "chrome"];
-/// Items that fail on one method (`out: 'fail'`, `failOn`).
-const FAIL_ITEMS: [(&str, Method); 1] = [("node", Method::Reinstall)];
-
-fn outcome(id: &str, method: Method) -> Outcome {
-    if method == Method::Skip {
-        Outcome::Skip
-    } else if method == Method::Guided {
-        Outcome::Warn
-    } else if FAIL_ITEMS.contains(&(id, method)) {
-        Outcome::Fail
-    } else if WARN_ITEMS.contains(&id) {
-        Outcome::Warn
-    } else {
-        Outcome::Ok
-    }
-}
-
 /// How a job with `items` ends (`jobFinalStatus`): failed when every item restored
 /// failed, with warnings when any warned or failed.
 fn final_status(items: &[(String, Method)]) -> JobStatus {
-    let outcomes: Vec<Outcome> = items.iter().map(|(id, m)| outcome(id, *m)).collect();
-    let fails = outcomes.iter().filter(|o| **o == Outcome::Fail).count();
-    let restored = outcomes.iter().filter(|o| **o != Outcome::Skip).count();
+    let outcomes: Vec<ItemOutcome> = items.iter().map(|(id, m)| item_outcome(id, *m).0).collect();
+    let fails = outcomes.iter().filter(|o| **o == ItemOutcome::Fail).count();
+    let restored = outcomes.iter().filter(|o| **o != ItemOutcome::Skip).count();
     if fails > 0 && fails == restored {
         JobStatus::Failed
     } else if outcomes
         .iter()
-        .any(|o| matches!(o, Outcome::Fail | Outcome::Warn))
+        .any(|o| matches!(o, ItemOutcome::Fail | ItemOutcome::Warn))
     {
         JobStatus::CompletedWithWarnings
     } else {
@@ -1394,6 +1387,10 @@ impl Workspace for SimulatedWorkspace {
         })?;
         job.status = JobStatus::Cancelled;
         let id = job.id.clone();
+        // A cancelled job is not finished: what was verified on it is gone.
+        if self.state.verification.job == id {
+            self.state.verification = JobRun::default();
+        }
         self.log(format!("{id} cancelled."), EventKind::Warn, &id);
         Some(Notice {
             text: format!("{id} cancelled (simulated)."),
@@ -1420,7 +1417,7 @@ impl Workspace for SimulatedWorkspace {
             .iter()
             .any(|j| j.id == id && is_recoverable(j))
         {
-            self.state.checkpoint_validation = CheckpointValidation {
+            self.state.checkpoint_validation = JobRun {
                 job: id.to_owned(),
                 status: RunStatus::Running,
                 completed: 0,
@@ -1429,7 +1426,17 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn reset_checkpoint_validation(&mut self) {
-        self.state.checkpoint_validation = CheckpointValidation::default();
+        self.state.checkpoint_validation = JobRun::default();
+    }
+
+    fn verify_job(&mut self, id: &str) {
+        if self.state.jobs.iter().any(|j| j.id == id && is_finished(j)) {
+            self.state.verification = JobRun {
+                job: id.to_owned(),
+                status: RunStatus::Running,
+                completed: 0,
+            };
+        }
     }
 
     fn resume_from(&mut self, id: &str) -> Option<Notice> {
@@ -1444,7 +1451,10 @@ impl Workspace for SimulatedWorkspace {
         job.status = JobStatus::Running;
         job.pct = job.checkpoint as f32;
         self.state.focus_job = id.to_owned();
-        self.state.checkpoint_validation = CheckpointValidation::default();
+        self.state.checkpoint_validation = JobRun::default();
+        if self.state.verification.job == id {
+            self.state.verification = JobRun::default();
+        }
         Some(Notice {
             text: format!("Resumed {id} from its validated checkpoint."),
             kind: EventKind::Info,
@@ -1662,6 +1672,9 @@ impl Workspace for SimulatedWorkspace {
             },
         );
         self.state.focus_job = id.clone();
+        if self.state.verification.job == id {
+            self.state.verification = JobRun::default();
+        }
         self.state.wizard_job = Some(id.clone());
         self.log(format!("{id} started: {title}."), EventKind::Info, &id);
         self.state.unread_notifications += 1;
@@ -2672,6 +2685,156 @@ mod tests {
         assert!(is_recoverable(&job));
     }
 
+    /// Verification: only a finished job, one item a second, done once every item is in
+    /// (`sims.verify`); kept for the job it ran on, and dropped when that job starts over
+    /// or resumes.
+    #[test]
+    fn a_finished_job_is_verified_one_item_a_second() {
+        let mut ws = ready_but_conflicts();
+        // Running, queued, interrupted and cancelled jobs are not finished.
+        for id in [FOCUS_JOB, "MX-2042", "MX-2038", "MX-2035"] {
+            ws.verify_job(id);
+            assert_eq!(ws.state().verification, JobRun::default(), "{id}");
+        }
+        ws.verify_job("MX-2039");
+        let of = |ws: &SimulatedWorkspace, id| ws.state().verification.of(id);
+        assert_eq!(of(&ws, "MX-2039"), (RunStatus::Running, 0));
+        ws.advance(3);
+        assert_eq!(of(&ws, "MX-2039"), (RunStatus::Running, 3), "of four items");
+        ws.advance(1);
+        assert_eq!(of(&ws, "MX-2039"), (RunStatus::Done, 4));
+        ws.advance(5);
+        assert_eq!(of(&ws, "MX-2039"), (RunStatus::Done, 4), "stays done");
+        assert_eq!(of(&ws, "MX-2040"), (RunStatus::Idle, 0), "another job's");
+        // A failed job is finished too; its single item is in after a second.
+        ws.verify_job("MX-2040");
+        assert_eq!(of(&ws, "MX-2039"), (RunStatus::Idle, 0), "replaced");
+        ws.advance(1);
+        assert_eq!(of(&ws, "MX-2040"), (RunStatus::Done, 1));
+        ws.verify_job("MX-2036");
+        assert_eq!(of(&ws, "MX-2036"), (RunStatus::Running, 0));
+        // A finished job with no items is done after one second, with none in.
+        ws.state.jobs[1].status = JobStatus::Completed;
+        ws.state.jobs[1].items.clear();
+        let empty = ws.state.jobs[1].id.clone();
+        ws.verify_job(&empty);
+        ws.advance(1);
+        assert_eq!(of(&ws, &empty), (RunStatus::Done, 1));
+        ws.verify_job("MX-2036");
+        // Verifying again starts over.
+        ws.advance(1);
+        ws.verify_job("MX-2036");
+        assert_eq!(of(&ws, "MX-2036"), (RunStatus::Running, 0));
+        // Resuming a job drops its result; another job's stays.
+        ws.verify_job("MX-2040");
+        ws.advance(1);
+        ws.validate_checkpoint("MX-2038");
+        ws.advance(5);
+        ws.resume_from("MX-2038").expect("resumed");
+        assert_eq!(of(&ws, "MX-2040"), (RunStatus::Done, 1));
+        ws.verify_job("MX-2036");
+        ws.advance(1);
+        assert_eq!(of(&ws, "MX-2036"), (RunStatus::Done, 1));
+        ws.validate_checkpoint("MX-2036");
+        ws.advance(5);
+        ws.resume_from("MX-2036").expect("resumed");
+        assert_eq!(of(&ws, "MX-2036"), (RunStatus::Idle, 0));
+        ws.verify_job("MX-2039");
+        ws.advance(4);
+        ws.resolve_safest(Some("d3"));
+        ws.start_job("d1", "d3", "LAN").expect("starts");
+        assert_eq!(of(&ws, "MX-2039"), (RunStatus::Done, 4), "not that job");
+        ws.interrupt_job(NEW_JOB).expect("interrupted");
+        ws.state.jobs[0].status = JobStatus::Completed;
+        ws.verify_job(NEW_JOB);
+        ws.advance(5);
+        ws.start_job("d1", "d3", "LAN").expect("starts again");
+        assert_eq!(of(&ws, NEW_JOB), (RunStatus::Idle, 0), "started over");
+    }
+
+    /// Discarding a verified failed job (Recovery) cancels it, and its result goes with it.
+    #[test]
+    fn cancelling_a_job_drops_its_verification() {
+        let mut ws = ready_but_conflicts();
+        ws.verify_job("MX-2036");
+        ws.advance(1);
+        assert_eq!(ws.state().verification.of("MX-2036").0, RunStatus::Done);
+        ws.verify_job("MX-2040");
+        ws.advance(1);
+        // Another job's run stays when a different job is cancelled.
+        ws.cancel_job("MX-2036").expect("cancelled");
+        assert_eq!(ws.state().verification.of("MX-2040").0, RunStatus::Done);
+        ws.verify_job("MX-2039");
+        ws.advance(4);
+        ws.cancel_job("MX-2036");
+        assert_eq!(ws.state().verification.of("MX-2039").0, RunStatus::Done);
+        // The run of the job itself is dropped.
+        let mut ws = ready_but_conflicts();
+        ws.verify_job("MX-2036");
+        ws.advance(1);
+        ws.cancel_job("MX-2036").expect("cancelled");
+        assert_eq!(ws.state().verification, JobRun::default());
+    }
+
+    /// Guided and failed items end the way the mockup says (`outcome`).
+    #[test]
+    fn item_outcomes_follow_the_method() {
+        use crate::application::services::workspace::item_outcome;
+        assert_eq!(
+            item_outcome("vscode", Method::Reinstall),
+            (ItemOutcome::Ok, "Applied and checked.")
+        );
+        assert_eq!(
+            item_outcome("vscode", Method::Skip),
+            (
+                ItemOutcome::Skip,
+                "Skipped by your choice. Nothing was changed on the destination."
+            )
+        );
+        assert_eq!(
+            item_outcome("node", Method::Reinstall),
+            (
+                ItemOutcome::Fail,
+                "winget source unreachable and the installer is not in the local package cache."
+            )
+        );
+        for (id, note) in [
+            (
+                "python",
+                "2 virtualenvs have no requirements.txt and were not recreated.",
+            ),
+            (
+                "docker",
+                "WSL kernel update is pending on the destination. Restart required.",
+            ),
+            (
+                "pg",
+                "PostGIS extension missing on destination. 1 database restored without spatial indexes.",
+            ),
+            ("chrome", "9 extensions need you to sign in again."),
+        ] {
+            assert_eq!(
+                item_outcome(id, Method::Export),
+                (ItemOutcome::Warn, note),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            item_outcome("vscode", Method::Guided),
+            (
+                ItemOutcome::Warn,
+                "Manual step pending. Follow the guided checklist to finish installation."
+            )
+        );
+        assert_eq!(
+            item_outcome("node", Method::Copy).0,
+            ItemOutcome::Ok,
+            "one method"
+        );
+        assert_eq!(item_outcome("python", Method::Export).0, ItemOutcome::Warn);
+        assert_eq!(item_outcome("chrome", Method::Export).0, ItemOutcome::Warn);
+    }
+
     /// The whole of Recovery: a wizard job stopped before its first checkpoint is
     /// started over; past it, the start waits for Recovery, and Resume waits for the
     /// checkpoint's five checks, on that job.
@@ -2699,10 +2862,7 @@ mod tests {
         assert_eq!(ws.resume_from(NEW_JOB), None, "not validated");
         // Only a recoverable job is validated.
         ws.validate_checkpoint(FOCUS_JOB);
-        assert_eq!(
-            ws.state().checkpoint_validation,
-            CheckpointValidation::default()
-        );
+        assert_eq!(ws.state().checkpoint_validation, JobRun::default());
         ws.validate_checkpoint(NEW_JOB);
         ws.advance(4);
         assert_eq!(
@@ -2731,10 +2891,7 @@ mod tests {
         let job = &ws.state().jobs[0];
         assert_eq!((job.status, job.pct), (JobStatus::Running, 20.0));
         assert_eq!(ws.state().focus_job, NEW_JOB);
-        assert_eq!(
-            ws.state().checkpoint_validation,
-            CheckpointValidation::default()
-        );
+        assert_eq!(ws.state().checkpoint_validation, JobRun::default());
         assert_eq!(
             start_blocker(ws.state(), Some("d3")),
             Some(StartBlocker::AlreadyRunning)
@@ -2742,10 +2899,7 @@ mod tests {
         // Picking another job forgets the validation (`resetSim('rec')`).
         ws.validate_checkpoint("MX-2038");
         ws.reset_checkpoint_validation();
-        assert_eq!(
-            ws.state().checkpoint_validation,
-            CheckpointValidation::default()
-        );
+        assert_eq!(ws.state().checkpoint_validation, JobRun::default());
         // Discarded after its validation, a job no longer resumes.
         ws.validate_checkpoint("MX-2038");
         ws.advance(5);

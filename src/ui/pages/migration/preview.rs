@@ -57,7 +57,7 @@ const COLUMNS: [Col; 6] = [
     Col::AUTO,
 ];
 /// The item's name: `<b style="font-weight:600;font-size:13px">` on the cell's 20px line.
-const NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
+pub(super) const NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 /// The open row's steps: `.col{gap:4px;padding:8px 0 2px}`, each step a `.row{gap:8px}`
 /// at 13px with its number in an 18px `.t-cap`, and the note `margin-top:4px`.
 const STEPS_TOP: f32 = SPACE_2;
