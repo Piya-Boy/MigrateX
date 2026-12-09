@@ -26,7 +26,7 @@ Compared 2026-12-08: the `Main.dc.html` board on the migration page (`board_prob
 ### Deviations
 
 - The agent approval holds for the destination it was given for. The mockup keeps `w.agent` when the destination changes, so a new destination would start with the approval given for another PC. Picking another destination asks again (Q-009, non-blocking).
-- PLACEHOLDER: steps 12 to 16 (2 since `diagnostics.md`, 3 since `scanner.md`, 4 since `items.md`, 5 since `methods.md`, 6 since `deps.md`, 7 since `package.md`, 8 since `backup.md`, 9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`) are marked empty states, and their Continue stays disabled with "This step is not built yet.", so no step is passed before the ones it depends on exist. Back, Save draft, and the stepper work.
+- PLACEHOLDER: steps 13 to 16 (2 since `diagnostics.md`, 3 since `scanner.md`, 4 since `items.md`, 5 since `methods.md`, 6 since `deps.md`, 7 since `package.md`, 8 since `backup.md`, 9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`, 12 since `conflicts.md`) are marked empty states, and their Continue stays disabled with "This step is not built yet.", so no step is passed before the ones it depends on exist. Back, Save draft, and the stepper work.
 - Discover devices opens the Devices page, still a placeholder, on its Discovery tab.
 
 ### Approximations

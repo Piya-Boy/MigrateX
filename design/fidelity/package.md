@@ -34,7 +34,7 @@ Compared 2026-12-09.
 
 ### Deviations
 
-- PLACEHOLDER: steps 12 to 16 (8 since `backup.md`, 9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 13 to 16 (8 since `backup.md`, 9 since `transfer.md`, 10 since `validate.md`, 11 since `preview.md`, 12 since `conflicts.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 - The generated passphrase's form (above): stronger than the mockup's word list; nothing on screen changes, since the field is masked.
 - The gate also refuses a name the help marks invalid (Windows' reserved characters, and control characters); the mockup's `stepGate` checks only that it is not blank.
 

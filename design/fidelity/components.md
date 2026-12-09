@@ -124,6 +124,7 @@ Compared: a fragment with the Dashboard's packages table (link, `.num`, `.muted`
 - `vertical-align:middle` keeps half pixels: a 20px line in a 21px row sits 0.5px down (darkness centroid 74.10 in Edge).
 - `:is(.mx,.page) button{font-size:13px}` outranks `.th-b{font:inherit}` and `.st{font-size:12px}`: sort headers and steps are 13px.
 - `border-radius` does not apply to a collapsed-border table: the Conflicts table has square corners.
+- A collapsed 1px frame (`Table::bordered`): the columns share the inside width plus half the frame on each side, and the first and last columns count that half border in their intrinsic widths (Edge, on the Conflicts tables: within 0.06px; without it, up to 0.44px off).
 - `.st:hover:not([disabled])` outranks `.st.cur`: a hovered current step is `surface` text on `surface2`.
 - A flex item's `z-index` applies without positioning, so the probe's menu shadow falls over the toast below it. Pages open menus as popups, so this does not arise.
 

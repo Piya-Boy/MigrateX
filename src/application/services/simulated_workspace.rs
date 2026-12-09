@@ -4,12 +4,12 @@
 //! simulated, and the UI says so.
 
 use super::workspace::{
-    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Conflict, Decision,
-    DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
-    EventKind, JobStatus, JobSummary, Method, Metric, Metrics, Notice, PackageSummary,
-    PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory, Support, Validation,
-    ValidationCheck, ValidationOutcome, Workspace, WorkspaceState, format_size,
-    needed_dependencies,
+    ActivityEvent, AgentSummary, CatalogItem, CategoryKind, CheckOutcome, Conflict,
+    ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole, DeviceSummary,
+    DiagnosticCheck, Diagnostics, EventKind, JobStatus, JobSummary, Method, Metric, Metrics,
+    Notice, PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
+    Support, Validation, ValidationCheck, ValidationOutcome, Workspace, WorkspaceState,
+    active_conflicts, format_size, needed_dependencies, safest,
 };
 
 /// The job the wizard follows (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -601,16 +601,103 @@ const CATALOG: [CatalogRow; 17] = {
 
 /// Categories Select recommended leaves alone (`selRec`).
 /// The mockup's `D.deps`: id, name, the items that need it, on the destination, info.
-/// `D.conflicts`: id and item; the backup size is `BackupCfg`'s estimate (`docs` 4200,
-/// `projects` 1800, anything else 40 MB).
-const CONFLICTS: [(&str, &str, u64); 7] = [
-    ("c1", "git", 40),
-    ("c2", "vscode", 40),
-    ("c3", "terminal", 40),
-    ("c4", "psprofile", 40),
-    ("c5", "docs", 4200),
-    ("c6", "projects", 1800),
-    ("c7", "chrome", 40),
+/// `D.conflicts`: id, item, what exists, the resolutions offered and the rows that
+/// differ; the backup size is `BackupCfg`'s estimate (`docs` 4200, `projects` 1800,
+/// anything else 40 MB).
+type ConflictFixture = (
+    &'static str,
+    &'static str,
+    u64,
+    &'static str,
+    &'static [ConflictResolution],
+    &'static [[&'static str; 3]],
+);
+
+const MERGE_KEEP_OVERWRITE: &[ConflictResolution] = &[
+    ConflictResolution::Merge,
+    ConflictResolution::KeepDestination,
+    ConflictResolution::Overwrite,
+];
+const RENAME_KEEP_OVERWRITE: &[ConflictResolution] = &[
+    ConflictResolution::KeepBoth,
+    ConflictResolution::KeepDestination,
+    ConflictResolution::Overwrite,
+];
+
+const CONFLICTS: [ConflictFixture; 7] = [
+    (
+        "c1",
+        "git",
+        40,
+        "~/.gitconfig already exists on the destination (modified 2026-11-28).",
+        MERGE_KEEP_OVERWRITE,
+        &[
+            ["user.name", "alex.chen", "Alex Chen"],
+            ["core.autocrlf", "true", "input"],
+            ["pull.rebase", "(unset)", "true"],
+        ],
+    ),
+    (
+        "c2",
+        "vscode",
+        40,
+        "settings.json differs in 14 keys.",
+        MERGE_KEEP_OVERWRITE,
+        &[
+            ["editor.fontSize", "14", "13"],
+            ["workbench.colorTheme", "Default Dark+", "GitHub Dark"],
+            ["files.autoSave", "off", "afterDelay"],
+        ],
+    ),
+    (
+        "c3",
+        "terminal",
+        40,
+        "Windows Terminal settings.json exists and the default profile differs.",
+        &[
+            ConflictResolution::KeepDestination,
+            ConflictResolution::Overwrite,
+        ],
+        &[["defaultProfile", "PowerShell 7", "Windows PowerShell"]],
+    ),
+    (
+        "c4",
+        "psprofile",
+        40,
+        "PATH has 3 entries only on the source. JAVA_HOME differs.",
+        MERGE_KEEP_OVERWRITE,
+        &[
+            ["JAVA_HOME", r"C:\Java\jdk-17", r"C:\Java\jdk-21"],
+            ["PATH", "+3 entries", "(unchanged)"],
+        ],
+    ),
+    (
+        "c5",
+        "docs",
+        4200,
+        "312 files share a name with a different version on the destination.",
+        RENAME_KEEP_OVERWRITE,
+        &[
+            ["รายงานประจำเดือน.xlsx", "2026-11-30", "2026-11-12"],
+            ["Budget-2027.docx", "2026-12-01", "2026-10-20"],
+        ],
+    ),
+    (
+        "c6",
+        "projects",
+        1800,
+        r"D:\Dev\migratex exists on the destination with newer commits.",
+        RENAME_KEEP_OVERWRITE,
+        &[["migratex (HEAD)", "a41c9e2", "f7d03bb (newer)"]],
+    ),
+    (
+        "c7",
+        "chrome",
+        40,
+        "Profile \"Default\" already has bookmarks (214 on destination, 342 on source).",
+        MERGE_KEEP_OVERWRITE,
+        &[["Bookmarks", "342", "214"], ["Extensions", "17", "8"]],
+    ),
 ];
 
 const DEPENDENCIES: [(&str, &str, &[&str], DepState, &str); 7] = [
@@ -940,10 +1027,14 @@ impl SimulatedWorkspace {
                 .collect(),
             conflicts: CONFLICTS
                 .iter()
-                .map(|&(id, item, backup_mb)| Conflict {
+                .map(|&(id, item, backup_mb, what, options, rows)| Conflict {
                     id: id.to_owned(),
                     item: item.to_owned(),
                     backup_mb,
+                    what: what.to_owned(),
+                    rows: rows.iter().map(|r| r.map(str::to_owned)).collect(),
+                    options: options.to_vec(),
+                    choice: None,
                 })
                 .collect(),
             tick: 0,
@@ -1289,6 +1380,36 @@ impl Workspace for SimulatedWorkspace {
         self.reset_validation();
         for dep in self.dependencies_mut().filter(|d| ids.contains(&d.id)) {
             dep.decision = Some(Decision::Install);
+        }
+    }
+
+    fn set_conflict(&mut self, id: &str, choice: ConflictResolution) {
+        if let Some(c) = self
+            .state
+            .conflicts
+            .iter_mut()
+            .find(|c| c.id == id && c.options.contains(&choice))
+        {
+            c.choice = Some(choice);
+        }
+    }
+
+    fn resolve_safest(&mut self) {
+        let unresolved: Vec<String> = active_conflicts(&self.state)
+            .into_iter()
+            .filter(|c| c.choice.is_none())
+            .map(|c| c.id.clone())
+            .collect();
+        for c in &mut self.state.conflicts {
+            if unresolved.contains(&c.id) {
+                c.choice = safest(&c.options);
+            }
+        }
+    }
+
+    fn reset_conflicts(&mut self) {
+        for c in &mut self.state.conflicts {
+            c.choice = None;
         }
     }
 
@@ -1883,6 +2004,22 @@ mod tests {
         ws.set_method("ssh", Some(Method::Export));
         ws.clear_selection();
         assert_eq!(method(&ws, "ssh"), None);
+    }
+
+    /// Choose the safest never overwrites: a conflict offering only Overwrite stays for
+    /// the user, and the gate still counts it.
+    #[test]
+    fn safest_leaves_overwrite_only_conflicts() {
+        use crate::application::services::workspace::pending_conflicts;
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.toggle_item("terminal");
+        ws.set_method("terminal", Some(Method::Export));
+        ws.state.conflicts[2].options = vec![ConflictResolution::Overwrite];
+        ws.resolve_safest();
+        assert_eq!(ws.state().conflicts[2].choice, None);
+        assert_eq!(pending_conflicts(ws.state()), 1);
+        ws.set_conflict("c3", ConflictResolution::Overwrite);
+        assert_eq!(pending_conflicts(ws.state()), 0);
     }
 
     #[test]

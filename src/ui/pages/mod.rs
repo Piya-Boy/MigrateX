@@ -7,7 +7,9 @@ pub mod test_support;
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use crate::application::services::workspace::{Decision, DeviceKind, Method, WorkspaceState};
+use crate::application::services::workspace::{
+    ConflictResolution, Decision, DeviceKind, Method, WorkspaceState,
+};
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
 use crate::ui::navigation::{Page, Route};
@@ -58,6 +60,10 @@ pub enum Intent {
     SetDependency(String, Decision),
     /// Approve installing these dependencies (`approveDeps`).
     ApproveDependencies(Vec<String>),
+    /// Resolve a conflict (`setConf`).
+    SetConflict(String, ConflictResolution),
+    /// Give every unresolved conflict its safest resolution (`safest`).
+    ResolveSafest,
     /// Fill the Package step's passphrase with a generated one (`gen`). The passphrase
     /// itself never travels in an intent.
     GeneratePassphrase,

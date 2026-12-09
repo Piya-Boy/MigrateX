@@ -152,6 +152,7 @@ impl Shell {
                 ws.reset_scan();
                 ws.clear_selection();
                 ws.reset_dependencies();
+                ws.reset_conflicts();
                 self.go(Route::new(Page::Migration, "start"));
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
@@ -183,6 +184,8 @@ impl Shell {
             Intent::SetMethod(id, method) => ws.set_method(&id, method),
             Intent::SetDependency(id, decision) => ws.set_dependency(&id, decision),
             Intent::ApproveDependencies(ids) => ws.approve_dependencies(&ids),
+            Intent::SetConflict(id, choice) => ws.set_conflict(&id, choice),
+            Intent::ResolveSafest => ws.resolve_safest(),
             Intent::GeneratePassphrase => {
                 let notice = match generate_passphrase() {
                     Ok(passphrase) => {
@@ -1644,6 +1647,31 @@ mod tests {
         assert_eq!(decision(&ws, "vcredist"), None);
         shell.apply(Intent::NewMigration, &mut ws);
         assert!(ws.state().dependencies.iter().all(|d| d.decision.is_none()));
+    }
+
+    #[test]
+    fn conflict_resolutions_run_on_the_workspace() {
+        use crate::application::services::workspace::{ConflictResolution, Method};
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let choice = |ws: &SimulatedWorkspace, i: usize| ws.state().conflicts[i].choice;
+        shell.apply(
+            Intent::SetConflict("c1".into(), ConflictResolution::Overwrite),
+            &mut ws,
+        );
+        assert_eq!(choice(&ws, 0), Some(ConflictResolution::Overwrite));
+        // Nothing is selected: Choose the safest leaves the conflicts of no item alone.
+        shell.apply(Intent::ResolveSafest, &mut ws);
+        assert_eq!(choice(&ws, 1), None);
+        shell.apply(Intent::ToggleItem("vscode".into()), &mut ws);
+        shell.apply(
+            Intent::SetMethod("vscode".into(), Some(Method::Reinstall)),
+            &mut ws,
+        );
+        shell.apply(Intent::ResolveSafest, &mut ws);
+        assert_eq!(choice(&ws, 1), Some(ConflictResolution::Merge));
+        shell.apply(Intent::NewMigration, &mut ws);
+        assert!(ws.state().conflicts.iter().all(|c| c.choice.is_none()));
     }
 
     #[test]

@@ -35,7 +35,7 @@ The open rows were probed with `open: { vscode: true, pg: true }` seeded in a co
 ### Deviations
 
 - **Backups off.** Backup Configuration can turn backups of overwritten files off (`page.backup.overwrite`). The Effects card then reads "Overwritten destination files are not backed up: backups are off (see Backup Configuration)." with an Alert `warn` tile. The mockup always promises a backup. Keeping its line would promise a backup that will not be made. Raised as Q-012.
-- PLACEHOLDER: steps 12 to 16 stay marked empty states with Continue disabled ("This step is not built yet.").
+- PLACEHOLDER: steps 13 to 16 (12 since `conflicts.md`) stay marked empty states with Continue disabled ("This step is not built yet.").
 
 ### Open question
 
