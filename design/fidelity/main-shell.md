@@ -21,6 +21,11 @@ Compared 2026-12-08: a fragment of the shell markup (expanded `.sb` with the Dev
 - `.crumbs{min-width:0;overflow:hidden}` is the only top bar item that shrinks: at the 960px minimum window a long breadcrumb (`Transfer Configuration`) is cut to its box with `…` and the search keeps its 120px minimum.
 - `nav()` returns the sidebar's Migration to the step last shown, takes the Devices crumb back to Device Manager, and scrolls the content to the top.
 
+### Deviations
+
+- **No OS frame, own window controls (owner request).** The mockup is a page in a browser and has no window chrome. The app runs without the OS title frame (`with_decorations(false)`). The top bar's free space drags the window and a double click there maximizes or restores it. Minimize, Maximize (Restore when maximized), and Close end the bar: three 32px icon buttons 4 apart, 16 from the right edge, with a 12px gap before the mockup's right-hand group. Close asks first, as the application menu's Quit does. Everything left of the controls keeps Edge's positions; the top bar is 116px less wide for the search, the crumbs, and the right-hand group, so at a 1440px window the search is about 116px narrower than the mockup's. The tests pin the probe's boxes in a viewport 116px wider than the probe's for that reason (`BAR`).
+- A press that begins on a bar control never drags the window.
+
 ### Approximations
 
 - The logo is `Icon.png` (1254px, the mockup's blob byte for byte) cut to 56px by `scripts/brand/logo.ps1` (GDI+ high-quality bicubic) and drawn at 28px with mipmaps; Edge scales the full image itself. Against Edge at 96 DPI the 28px square differs by 6/255 on average, 38 at most: resampling only.

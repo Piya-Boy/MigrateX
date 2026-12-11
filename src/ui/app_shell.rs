@@ -3,8 +3,8 @@
 //! and the shell's dialogs.
 
 use eframe::egui::{
-    self, Align, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RectAlign, Response, ScrollArea,
-    Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
+    self, Align, Id, Key, Layout, PointerButton, Popup, PopupCloseBehavior, Rect, RectAlign,
+    Response, ScrollArea, Sense, ThemePreference, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 
 use crate::application::services::workspace::{
@@ -57,6 +57,8 @@ pub struct Shell {
     dialog: Option<Dialog>,
     pages: Pages,
     toasts: Vec<Toast>,
+    /// A press began on the top bar's free space: moving on drags the window.
+    bar_press: bool,
 }
 
 /// A `.toast` and the seconds it has left (`ttl`).
@@ -64,6 +66,10 @@ struct Toast {
     notice: Notice,
     ttl: u64,
 }
+
+/// The window controls: three 32px buttons 4 apart.
+const WINDOW_CONTROLS_GAP: f32 = 4.0;
+const WINDOW_CONTROLS_WIDTH: f32 = 3.0 * 32.0 + 2.0 * WINDOW_CONTROLS_GAP;
 
 /// `.ct-hide` applies at a container width of 980 or less.
 const CONNECTION_MIN_BAR: f32 = 980.0;
@@ -115,6 +121,7 @@ impl Default for Shell {
             dialog: None,
             pages: Pages::default(),
             toasts: Vec::new(),
+            bar_press: false,
         }
     }
 }
@@ -432,10 +439,43 @@ impl Shell {
             0,
             p.border,
         );
-        // Children are centered on the 55px above the border.
+        // The window has no frame of its own: the bar's free space drags it, and a double
+        // click maximizes or restores it. The handle is added before the children, so they
+        // take the pointer first, and it is not focusable: it is no control. A press that
+        // began on a control never drags.
+        let handle = ui.interact(rect, ui.make_persistent_id("window-drag"), Sense::CLICK);
+        let (pressed, down, dragging) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(PointerButton::Primary),
+                i.pointer.primary_down(),
+                i.pointer.is_decidedly_dragging(),
+            )
+        });
+        if pressed {
+            self.bar_press = handle.hovered();
+        }
+        if self.bar_press && down && dragging {
+            self.bar_press = false;
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if !down {
+            self.bar_press = false;
+        }
+        if handle.double_clicked() {
+            let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
+        // The window controls take the bar's end; the rest of the bar keeps the mockup's
+        // layout in what is left. Children are centered on the 55px above the border.
+        let controls = Rect::from_min_max(
+            pos2(rect.right() - 16.0 - WINDOW_CONTROLS_WIDTH, rect.top()),
+            pos2(rect.right() - 16.0, rect.bottom() - 1.0),
+        );
+        self.window_controls(ui, controls);
         let row = Rect::from_min_max(
             rect.min + vec2(16.0, 0.0),
-            pos2(rect.right() - 16.0, rect.bottom() - 1.0),
+            pos2(controls.left() - 12.0, rect.bottom() - 1.0),
         );
         // The right-hand group sits at the end (`margin-left:auto`); a hidden pass
         // measures it so focus still follows the document order.
@@ -491,6 +531,43 @@ impl Shell {
         );
         actions.spacing_mut().item_spacing = vec2(8.0, 0.0);
         self.top_actions(&mut actions, state, rect.width())
+    }
+
+    /// Minimize, maximize or restore, and close: the window has no frame of its own. Close
+    /// asks first, as the application menu's Quit does.
+    fn window_controls(&mut self, ui: &mut Ui, area: Rect) {
+        let mut bar = ui.new_child(
+            UiBuilder::new()
+                .id_salt("window-controls")
+                .max_rect(area)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        bar.spacing_mut().item_spacing = vec2(WINDOW_CONTROLS_GAP, 0.0);
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let minimize = button::icon_button(&mut bar, Icon::Minus, 16.0);
+        button_name(&minimize, "Minimize");
+        overlay::tip(&bar, &minimize, "Minimize", TipSide::Below);
+        if minimize.clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+        let (icon, label) = if maximized {
+            (Icon::Copy, "Restore")
+        } else {
+            (Icon::Stop, "Maximize")
+        };
+        let resize = button::icon_button(&mut bar, icon, 16.0);
+        button_name(&resize, label);
+        overlay::tip(&bar, &resize, label, TipSide::Below);
+        if resize.clicked() {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        }
+        let close = button::icon_button(&mut bar, Icon::X, 16.0);
+        button_name(&close, "Close");
+        overlay::tip(&bar, &close, "Close", TipSide::Below);
+        if close.clicked() {
+            self.dialog = Some(Dialog::Quit);
+        }
     }
 
     /// `.crumbs`: 13px `text3`, parts 6 apart with 12px chevrons; links are `.lnk.faint`
@@ -1165,9 +1242,17 @@ mod tests {
 
     const PROBE: Vec2 = vec2(1416.0, 808.0);
 
+    /// The window the mockup's top bar was probed in, plus the window controls the app
+    /// adds at the bar's end: everything left of them lands where Edge has it.
+    const BAR: Vec2 = vec2(PROBE.x + WINDOW_CONTROLS_WIDTH + 12.0, PROBE.y);
+
     fn settle(ctx: &Context, shell: &mut Shell) -> Vec<Shape> {
-        frame(ctx, shell, PROBE, vec![]);
-        frame(ctx, shell, PROBE, vec![])
+        settle_in(ctx, shell, PROBE)
+    }
+
+    fn settle_in(ctx: &Context, shell: &mut Shell, size: Vec2) -> Vec<Shape> {
+        frame(ctx, shell, size, vec![]);
+        frame(ctx, shell, size, vec![])
             .shapes
             .into_iter()
             .map(|c| c.shape)
@@ -1220,15 +1305,19 @@ mod tests {
     }
 
     fn click(ctx: &Context, shell: &mut Shell, at: Pos2) {
+        click_in(ctx, shell, PROBE, at);
+    }
+
+    fn click_in(ctx: &Context, shell: &mut Shell, size: Vec2, at: Pos2) {
         let button = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
             pressed,
             modifiers: Modifiers::NONE,
         };
-        frame(ctx, shell, PROBE, vec![Event::PointerMoved(at)]);
-        frame(ctx, shell, PROBE, vec![button(true)]);
-        frame(ctx, shell, PROBE, vec![button(false)]);
+        frame(ctx, shell, size, vec![Event::PointerMoved(at)]);
+        frame(ctx, shell, size, vec![button(true)]);
+        frame(ctx, shell, size, vec![button(false)]);
     }
 
     /// Edge, `frag_shell` on Devices: nav labels at x 46 centered on their 36px rows from
@@ -1239,7 +1328,7 @@ mod tests {
         let ctx = ctx();
         let mut shell = Shell::default();
         shell.go(Route::page(Page::Devices));
-        let shapes = settle(&ctx, &mut shell);
+        let shapes = settle_in(&ctx, &mut shell, BAR);
         for (i, label) in ["Dashboard", "Migration", "Devices", "Settings"]
             .iter()
             .zip([0.0, 1.0, 2.0, 8.0])
@@ -1384,24 +1473,24 @@ mod tests {
     fn nav_crumbs_and_menus_navigate() {
         let ctx = ctx();
         let mut shell = Shell::default();
-        settle(&ctx, &mut shell);
+        settle_in(&ctx, &mut shell, BAR);
         // Packages, the fourth `.nav`.
-        click(&ctx, &mut shell, pos2(100.0, 58.0 + 38.0 * 3.0 + 18.0));
+        click_in(&ctx, &mut shell, BAR, pos2(100.0, 58.0 + 38.0 * 3.0 + 18.0));
         assert_eq!(shell.route, Route::page(Page::Packages));
         // The `MigrateX` crumb leads home.
-        click(&ctx, &mut shell, pos2(310.0, 27.5));
+        click_in(&ctx, &mut shell, BAR, pos2(310.0, 27.5));
         assert_eq!(shell.route, Route::page(Page::Dashboard));
         // The application menu: Settings is its first item.
-        click(&ctx, &mut shell, pos2(1384.0, 27.5));
-        settle(&ctx, &mut shell);
-        let shapes = settle(&ctx, &mut shell);
+        click_in(&ctx, &mut shell, BAR, pos2(1384.0, 27.5));
+        settle_in(&ctx, &mut shell, BAR);
+        let shapes = settle_in(&ctx, &mut shell, BAR);
         let settings = texts(&shapes)
             .into_iter()
             .filter(|t| t.0 == "Settings" && t.1.left() > 1000.0)
             .map(|t| t.1)
             .next()
             .expect("menu item");
-        click(&ctx, &mut shell, settings.center());
+        click_in(&ctx, &mut shell, BAR, settings.center());
         assert_eq!(shell.route, Route::page(Page::Settings));
     }
 
@@ -1469,10 +1558,10 @@ mod tests {
     fn the_theme_menu_sets_the_preference() {
         let ctx = ctx();
         let mut shell = Shell::default();
-        settle(&ctx, &mut shell);
-        click(&ctx, &mut shell, pos2(1344.0, 27.5));
-        settle(&ctx, &mut shell);
-        let shapes = settle(&ctx, &mut shell);
+        settle_in(&ctx, &mut shell, BAR);
+        click_in(&ctx, &mut shell, BAR, pos2(1344.0, 27.5));
+        settle_in(&ctx, &mut shell, BAR);
+        let shapes = settle_in(&ctx, &mut shell, BAR);
         // `.menu` at `right:0;top:38px` under the button (right edge 1360), 200 wide:
         // the heading sits 1 + 4 + 10 in and 1 + 4 + 6 down.
         let heading = text_rect(&shapes, "THEME");
@@ -1482,7 +1571,7 @@ mod tests {
             (heading.top() - (11.5 + 38.0 + 11.0)).abs() <= 0.5,
             "{heading:?}"
         );
-        click(&ctx, &mut shell, text_rect(&shapes, "Dark").center());
+        click_in(&ctx, &mut shell, BAR, text_rect(&shapes, "Dark").center());
         assert_eq!(ctx.options(|o| o.theme_preference), ThemePreference::Dark);
     }
 
@@ -1513,6 +1602,181 @@ mod tests {
             .values()
             .any(|v| v.commands.contains(&ViewportCommand::Close));
         assert!(closes);
+    }
+
+    /// The window has no frame: dragging the top bar's free space moves it, and a double
+    /// click there maximizes it. A control on the bar keeps its own click.
+    #[test]
+    fn the_top_bar_moves_the_frameless_window() {
+        let commands = |events: Vec<Vec<Event>>| {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            settle(&ctx, &mut shell);
+            let mut all = vec![];
+            for e in events {
+                let out = frame(&ctx, &mut shell, PROBE, e);
+                all.extend(
+                    out.viewport_output
+                        .values()
+                        .flat_map(|v| v.commands.clone()),
+                );
+            }
+            all
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // Between the search box and the right-hand group: nothing sits there.
+        let free = {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            let shapes = settle(&ctx, &mut shell);
+            let search = shapes
+                .iter()
+                .find_map(|s| match s {
+                    Shape::Rect(r)
+                        if r.rect.height() == 32.0
+                            && r.rect.top() == 11.5
+                            && r.rect.width() >= 100.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("search box");
+            let group = text_rect(&shapes, "Simulated").left() - 12.0;
+            pos2((search.right() + group) / 2.0, 28.0)
+        };
+        let moved = commands(vec![
+            vec![Event::PointerMoved(free)],
+            vec![button(free, true)],
+            vec![Event::PointerMoved(free + vec2(30.0, 4.0))],
+        ]);
+        assert!(moved.contains(&ViewportCommand::StartDrag), "{moved:?}");
+
+        let twice = commands(vec![
+            vec![Event::PointerMoved(free)],
+            vec![button(free, true)],
+            vec![button(free, false)],
+            vec![button(free, true)],
+            vec![button(free, false)],
+        ]);
+        assert!(
+            twice.contains(&ViewportCommand::Maximized(true)),
+            "{twice:?}"
+        );
+
+        // The sidebar toggle (a button) and the search box (a text field): a press on a
+        // control starts no drag.
+        for control in [pos2(284.0, 28.0), pos2(528.0, 28.0)] {
+            let on_control = commands(vec![
+                vec![Event::PointerMoved(control)],
+                vec![button(control, true)],
+                vec![Event::PointerMoved(control + vec2(30.0, 4.0))],
+            ]);
+            assert!(
+                !on_control.contains(&ViewportCommand::StartDrag),
+                "{control:?} {on_control:?}"
+            );
+        }
+    }
+
+    /// The three window controls end the bar, 16 from its right edge: Minimize, Maximize
+    /// (Restore when maximized) and Close, which asks before quitting.
+    #[test]
+    fn the_window_controls_minimize_maximize_and_close() {
+        // The first button's left edge, the second's middle, the last's right edge.
+        let centres = [1297.0, 1348.0, 1399.0];
+        let press = |index: usize, maximized: bool| {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            let at = pos2(centres[index], 27.5);
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let mut commands = vec![];
+            for events in [
+                vec![],
+                vec![],
+                vec![Event::PointerMoved(at)],
+                vec![button(true)],
+                vec![button(false)],
+            ] {
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                    events,
+                    ..Default::default()
+                };
+                input.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        maximized: Some(maximized),
+                        ..Default::default()
+                    },
+                );
+                let mut ws = SimulatedWorkspace::new(1);
+                let mut out = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                out.textures_delta.clear();
+                // The theme command each frame is not a window command.
+                commands.extend(
+                    out.viewport_output
+                        .values()
+                        .flat_map(|v| v.commands.clone())
+                        .filter(|c| !matches!(c, ViewportCommand::SetTheme(_))),
+                );
+            }
+            (commands, shell.dialog)
+        };
+        let (commands, dialog) = press(0, false);
+        assert_eq!(commands, [ViewportCommand::Minimized(true)]);
+        assert_eq!(dialog, None);
+        let (commands, _) = press(1, false);
+        assert_eq!(commands, [ViewportCommand::Maximized(true)]);
+        let (commands, _) = press(1, true);
+        assert_eq!(commands, [ViewportCommand::Maximized(false)], "Restore");
+        let (commands, dialog) = press(2, false);
+        assert!(commands.is_empty(), "Close asks first: {commands:?}");
+        assert_eq!(dialog, Some(Dialog::Quit));
+
+        // Resting on the middle button names what it does now.
+        let tip = |maximized: bool| {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            let mut shown = vec![];
+            for i in 0..20 {
+                let mut input = RawInput {
+                    time: Some(f64::from(i) * 0.25),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                    events: if i == 0 {
+                        vec![Event::PointerMoved(pos2(1348.0, 27.5))]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                };
+                input.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        maximized: Some(maximized),
+                        ..Default::default()
+                    },
+                );
+                let mut ws = SimulatedWorkspace::new(1);
+                let mut out = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                out.textures_delta.clear();
+                let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+                shown = texts(&shapes).into_iter().map(|t| t.0).collect();
+            }
+            shown
+        };
+        assert!(tip(false).iter().any(|t| t == "Maximize"));
+        assert!(tip(true).iter().any(|t| t == "Restore"));
     }
 
     /// At the minimum window (960×640, sidebar expanded) a long breadcrumb shrinks, as
