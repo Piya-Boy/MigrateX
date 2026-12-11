@@ -26,7 +26,10 @@ const MIN_WINDOW_SIZE: [f32; 2] = [960.0, 640.0];
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            // The name stays for the taskbar and Alt+Tab; no frame is drawn around the
+            // window, so the top bar moves it (`ui::app_shell`).
             .with_title(app::APP_NAME)
+            .with_decorations(false)
             .with_inner_size(INITIAL_WINDOW_SIZE)
             .with_min_inner_size(MIN_WINDOW_SIZE),
         persist_window: true,
