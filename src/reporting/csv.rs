@@ -126,7 +126,19 @@ pub(super) mod tests {
     }
 
     pub(in crate::reporting) fn report() -> MigrationReport {
+        use crate::domain::entities::dependency::{Dependency, DependencyStatus};
         let export = MethodChoice::Migrate(MigrationMethod::ConfigurationExportImport);
+        let id = |s: &str| crate::domain::entities::migration_item::ItemId::new(s).expect("id");
+        let mut dep = Dependency::new(
+            "rt",
+            "Runtime",
+            vec![id("app:a")],
+            DependencyStatus::Missing,
+            "",
+        )
+        .expect("valid dependency");
+        dep.decide(crate::domain::entities::dependency::DependencyDecision::Install)
+            .expect("decide");
         let plan = MigrationPlan {
             source: device("old", DeviceRole::Source),
             destination: device("new", DeviceRole::Destination),
@@ -135,7 +147,7 @@ pub(super) mod tests {
                 item("b", "Notes, \"pro\"", export),
                 item("c", "Skipped one", MethodChoice::Skip),
             ],
-            dependencies: vec![],
+            dependencies: vec![dep],
             conflicts: vec![],
             include_secrets: false,
         };

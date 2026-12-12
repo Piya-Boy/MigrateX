@@ -8,6 +8,7 @@ use crate::domain::entities::transfer_session::{TransferMethod, TransferState};
 use crate::domain::value_objects::check_results::ItemVerification;
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Mockup labels (`Reports.dc.html`) where the mockup has one, otherwise the method's
 /// name in `SPEC.md` §7.
@@ -132,6 +133,29 @@ pub(super) fn announcement_notice(announcement: &ReportAnnouncement) -> Option<S
              out and back in so that programs see them."
         )),
     }
+}
+
+/// `at` as `YYYY-MM-DDTHH:MM:SSZ` (UTC). `None` when it never happened or predates
+/// 1970. The date is Howard Hinnant's `civil_from_days`
+/// (howardhinnant.github.io/date_algorithms.html), for days since 1970-01-01.
+pub(super) fn utc(at: Option<SystemTime>) -> Option<String> {
+    let secs = at?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    ))
 }
 
 #[cfg(test)]
@@ -264,5 +288,24 @@ mod tests {
             notice.contains("timed out") && notice.contains("Sign out"),
             "{notice}"
         );
+    }
+
+    #[test]
+    fn times_are_utc_iso_8601() {
+        use std::time::Duration;
+        let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
+        for (secs, text) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951_868_799, "2000-02-29T23:59:59Z"),
+            (951_868_800, "2000-03-01T00:00:00Z"),
+            (946_684_799, "1999-12-31T23:59:59Z"),
+            (1_709_164_800, "2024-02-29T00:00:00Z"),
+            (1_796_721_185, "2026-12-08T09:13:05Z"),
+            (4_107_585_600, "2100-03-01T12:00:00Z"),
+        ] {
+            assert_eq!(utc(at(secs)).as_deref(), Some(text), "{secs}");
+        }
+        assert_eq!(utc(None), None);
+        assert_eq!(utc(Some(UNIX_EPOCH - Duration::from_secs(1))), None);
     }
 }
