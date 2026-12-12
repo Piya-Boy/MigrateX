@@ -101,6 +101,9 @@ const ROLLBACK_PLANNED: &str = "Rollback plan prepared (simulated). Review it in
 /// Device Manager's `untrust` confirmation, word for word.
 const REMOVE_TRUST_BODY: &str = "The device can no longer take part in migrations until you \
      pair it again. Packages made from it stay in the library.";
+/// The delete-package dialog's body, worded from the mockup's `confirm`.
+const DELETE_PACKAGE_BODY: &str = "The package file is removed from the store. This cannot \
+     be undone. Your source PC and any destination PC are not affected.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
@@ -314,6 +317,38 @@ impl Shell {
                     notice,
                     ttl: ACTION_TOAST_TICKS,
                 });
+            }
+            Intent::ValidatePackage(id) => {
+                if let Some(notice) = ws.validate_package(&id) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::DeletePackage(id) => {
+                if let Some(notice) = ws.delete_package(&id) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::ImportPackage(id) => {
+                if let Some(notice) = ws.import_package(&id) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::ExportPackage { id, to, verify } => {
+                if let Some(notice) = ws.export_package(&id, &to, verify) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
             }
             Intent::StartScan(device) => ws.start_scan(&device),
             Intent::SimulateSourceChange => ws.mark_source_changed(),
@@ -1207,6 +1242,29 @@ impl Shell {
                         }
                     });
                 }
+                Dialog::Confirm(Confirmation::DeletePackage(id)) => {
+                    let name = state
+                        .packages
+                        .iter()
+                        .find(|p| &p.id == id)
+                        .map_or(id.as_str(), |p| p.name.as_str());
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, &format!("Delete {name}?"));
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, DELETE_PACKAGE_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Delete package")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
                 Dialog::Confirm(Confirmation::ApproveAgent) => {
                     let title = format!("Start the MigrateX Agent on {destination_name}?");
                     overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -1258,6 +1316,9 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::RemoveTrust(device)) => {
                     intent = Some(Intent::UntrustDevice(device.clone()));
+                }
+                Dialog::Confirm(Confirmation::DeletePackage(id)) => {
+                    intent = Some(Intent::DeletePackage(id.clone()));
                 }
                 Dialog::About | Dialog::Quit => {}
             }

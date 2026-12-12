@@ -472,11 +472,45 @@ pub enum Validation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageSummary {
+    pub id: String,
     pub name: String,
+    /// The PC the package was made from (`src`); "Imported" for one read from a drive.
+    pub source: String,
     pub size_mb: u64,
     /// `29 Nov 2026 22:14`.
     pub created: String,
+    /// How many catalog items the package carries.
+    pub items: u32,
     pub validation: Validation,
+    /// Which destinations the package fits (`compat`).
+    pub compatibility: String,
+    /// Where the package file lives (`where`).
+    pub location: String,
+    /// What the last integrity check says (`sha`): the hash for a checked package, the
+    /// mismatch for a failed one, or `-` before the first check.
+    pub hash: String,
+}
+
+/// A package file a connected drive offers to import (`FOUND` on the Import tab).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportablePackage {
+    pub id: String,
+    pub name: String,
+    pub location: String,
+    pub size_mb: u64,
+    /// True once this session imported it: the drive still holds the file, but Import
+    /// is done.
+    pub imported: bool,
+}
+
+/// A destination backup the Storage tab lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupSummary {
+    pub name: String,
+    /// The device, size and expiry as one caption (`b.text`).
+    pub text: String,
+    /// `Kept`, `Expiring soon` or `Orphaned`.
+    pub label: &'static str,
 }
 
 /// Space on the package store, in MB.
@@ -1275,6 +1309,14 @@ pub struct WorkspaceState {
     pub jobs: Vec<JobSummary>,
     pub devices: Vec<DeviceSummary>,
     pub packages: Vec<PackageSummary>,
+    /// Packages on connected drives this session can import (`FOUND`; `imported`
+    /// marks the ones already copied into the library).
+    pub importable: Vec<ImportablePackage>,
+    /// Exports this session started, as (package, destination, progress) (`sims.ex`):
+    /// one copy advances a step a second and ends at 100.
+    pub exports: Vec<(String, String, f32)>,
+    /// Destination backups the Storage tab lists (`backups`).
+    pub backups: Vec<BackupSummary>,
     pub storage_capacity_mb: u64,
     pub backups_mb: u64,
     pub other_mb: u64,
@@ -1469,6 +1511,24 @@ pub trait Workspace {
 
     /// The simulation's speed, 1× or 4× (`speed`).
     fn set_speed(&mut self, speed: u32);
+
+    /// Runs the integrity check of package `id` again (`pkgAct` validate). An
+    /// Unverified package passes in the simulation; a Failed one stays blocked, its
+    /// hash mismatch cannot be repaired here — re-export it from the source.
+    fn validate_package(&mut self, id: &str) -> Option<Notice>;
+
+    /// Deletes package `id` from the package store (`pkgAct` delete). Its file is
+    /// removed from the store only; the source PC and destinations are not touched.
+    fn delete_package(&mut self, id: &str) -> Option<Notice>;
+
+    /// Copies importable package `id` from its drive into the library
+    /// (`addPackage`). It lands as Unverified: its hash and encryption header are
+    /// checked when it is validated, and again on every new destination.
+    fn import_package(&mut self, id: &str) -> Option<Notice>;
+
+    /// Copies package `id` to `to` (`ex.run`), optionally re-verifying the copy with
+    /// SHA-256. The package stays encrypted; the passphrase is never exported.
+    fn export_package(&mut self, id: &str, to: &str, verify: bool) -> Option<Notice>;
 
     /// Starts the read-only diagnostics of `device` over (`run('diag')`). Nothing on the
     /// device changes.
@@ -1737,6 +1797,9 @@ mod tests {
             details: Vec::new(),
             discovery: JobRun::default(),
             found: vec![],
+            backups: vec![],
+            exports: vec![],
+            importable: vec![],
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],
