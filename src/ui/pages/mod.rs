@@ -6,6 +6,7 @@ pub mod devices;
 pub mod discovery;
 pub mod jobs;
 pub mod migration;
+pub mod packages;
 #[cfg(test)]
 pub mod test_support;
 
@@ -146,6 +147,22 @@ pub enum Intent {
     GeneratePassphrase,
     /// Grant administrator rights for the session (`elevate`).
     GrantElevation,
+    /// Run the integrity check of this package again (`pkgAct(id, 'validate')`).
+    ValidatePackage(String),
+    /// Delete this package from the store once confirmed (`pkgAct(id, 'delete')`):
+    /// its file is removed from the store only; the source PC and destinations are not
+    /// touched.
+    DeletePackage(String),
+    /// Copy this drive file into the library (`addPackage`): it lands Unverified until
+    /// it is validated.
+    ImportPackage(String),
+    /// Copy this package to a destination (`ex.run`), optionally re-verifying the copy
+    /// with SHA-256. The package stays encrypted; the passphrase is never exported.
+    ExportPackage {
+        id: String,
+        to: String,
+        verify: bool,
+    },
 }
 
 /// What a confirmation dialog asks about.
@@ -169,6 +186,9 @@ pub enum Confirmation {
     RollBack,
     /// Forget this Device Manager row's trust (`untrust`).
     RemoveTrust(String),
+    /// Delete this package from the store (`pkgAct(id, 'delete')`): its file is
+    /// removed from the store only; the source PC and destinations are not touched.
+    DeletePackage(String),
 }
 
 /// The pages' view state, kept while the user moves between them.
@@ -178,6 +198,7 @@ pub struct Pages {
     pub devices: devices::DevicesView,
     pub device_details: device_details::DetailsView,
     pub discovery: discovery::DiscoveryView,
+    pub packages: packages::PackagesView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -197,10 +218,15 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Devices || route.sub != "discovery" {
         pages.discovery = discovery::DiscoveryView::default();
     }
+    // The mockup remounts the Packages component on every visit: its view starts over.
+    if route.page != Page::Packages {
+        pages.packages = packages::PackagesView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
+        Page::Packages => packages::show(ui, &mut pages.packages, ws),
         Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
         Page::Devices if route.sub == "details" => {
             device_details::show(ui, &mut pages.device_details, ws)

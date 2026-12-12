@@ -6,14 +6,15 @@
 use super::device_registry::parse_manual_address;
 use super::workspace::DISCOVERY_STEPS;
 use super::workspace::{
-    ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
-    Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceDetails, DeviceKind,
-    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice, ItemOutcome,
-    JobRun, JobStatus, JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
-    PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
-    StartBlocker, Support, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace,
-    WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable, item_outcome,
-    job_results, needed_dependencies, safest, start_blocker,
+    ActivityEvent, AgentSummary, BackupSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind,
+    CheckOutcome, Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceDetails,
+    DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice,
+    ImportablePackage, ItemOutcome, JobRun, JobStatus, JobSummary, Method, Metric, Metrics,
+    NewDevice, NewDeviceError, Notice, PackageSummary, PackageValidation, PluginUpdate, Risk,
+    RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
+    ValidationOutcome, Volume, Workspace, WorkspaceState, active_conflicts, format_size,
+    is_finished, is_recoverable, item_outcome, job_results, needed_dependencies, safest,
+    start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -54,10 +55,16 @@ struct DeviceFixture {
 }
 
 struct PackageFixture {
+    id: &'static str,
     name: &'static str,
+    source: &'static str,
     size_mb: u64,
     created: &'static str,
+    items: u32,
     validation: Validation,
+    compatibility: &'static str,
+    location: &'static str,
+    hash: &'static str,
 }
 
 /// What Details shows about a fixture device (`selDevice`'s fields the summary rows do
@@ -291,35 +298,99 @@ const FOUND: [FoundFixture; 3] = [
 
 const PACKAGES: [PackageFixture; 5] = [
     PackageFixture {
+        id: "p1",
         name: "dev-workstation-2026-11",
+        source: "WORKSTATION-OLD",
         size_mb: 41200,
         created: "29 Nov 2026 22:14",
+        items: 14,
         validation: Validation::Valid,
+        compatibility: "Windows 11 22H2 and newer",
+        location: "E:\\MigrateX\\packages",
+        hash: "9f3a…c71e",
     },
     PackageFixture {
+        id: "p2",
         name: "documents-only",
+        source: "WORKSTATION-OLD",
         size_mb: 38900,
         created: "21 Nov 2026 10:02",
+        items: 1,
         validation: Validation::Valid,
+        compatibility: "Any Windows 10 or 11",
+        location: "E:\\MigrateX\\packages",
+        hash: "41be…0d92",
     },
     PackageFixture {
+        id: "p3",
         name: "laptop-baseline-2026-10",
+        source: "DEV-LAPTOP-2022",
         size_mb: 12400,
         created: "18 Oct 2026 19:40",
+        items: 9,
         validation: Validation::Unverified,
+        compatibility: "Not checked for current destinations",
+        location: "\\\\NAS-DS920\\migratex",
+        hash: "b802…5e13",
     },
     PackageFixture {
+        id: "p4",
         name: "studio-pc-config",
+        source: "STUDIO-PC",
         size_mb: 1100,
         created: "2 Dec 2026 16:30",
+        items: 6,
         validation: Validation::Failed,
+        compatibility: "Blocked: integrity check failed",
+        location: "E:\\MigrateX\\packages",
+        hash: "mismatch at chunk 7",
     },
     PackageFixture {
+        id: "p5",
         name: "office-onboarding-2026-09",
+        source: "WORKSTATION-OLD",
         size_mb: 6800,
         created: "9 Sep 2026 08:55",
+        items: 5,
         validation: Validation::Valid,
+        compatibility: "Windows 11 and newer",
+        location: "\\\\NAS-DS920\\migratex",
+        hash: "c1d7…a049",
     },
+];
+
+/// Packages a connected drive offers to import (`FOUND`): two files in the incoming
+/// folder on the Samsung drive.
+const IMPORTABLE: [(&str, &str, u64); 2] = [
+    (
+        "client-handover-2026-11",
+        "SAMSUNG-T7 (E:)\\MigrateX\\incoming",
+        3200,
+    ),
+    (
+        "ci-runner-baseline",
+        "SAMSUNG-T7 (E:)\\MigrateX\\incoming",
+        9100,
+    ),
+];
+
+/// Destination backups (`backups`).
+const BACKUPS: [(&str, &str, &str); 3] = [
+    (
+        "MX-2039 destination backup",
+        "WORKSTATION-NEW · 14.2 GB · expires in 24 days",
+        "Kept",
+    ),
+    (
+        "MX-2037 destination backup",
+        "WORKSTATION-NEW · 2.1 GB · expires in 3 days",
+        "Expiring soon",
+    ),
+    (
+        "MX-2035 partial staging data",
+        "WORKSTATION-NEW · 0.4 GB · from a cancelled job",
+        "Orphaned",
+    ),
 ];
 const ACTIVITY: [EventFixture; 7] = [
     EventFixture {
@@ -1176,10 +1247,35 @@ impl SimulatedWorkspace {
             packages: PACKAGES
                 .iter()
                 .map(|p| PackageSummary {
+                    id: p.id.to_owned(),
                     name: p.name.to_owned(),
+                    source: p.source.to_owned(),
                     size_mb: p.size_mb,
                     created: p.created.to_owned(),
+                    items: p.items,
                     validation: p.validation,
+                    compatibility: p.compatibility.to_owned(),
+                    location: p.location.to_owned(),
+                    hash: p.hash.to_owned(),
+                })
+                .collect(),
+            importable: IMPORTABLE
+                .iter()
+                .enumerate()
+                .map(|(n, (name, location, size_mb))| ImportablePackage {
+                    id: format!("x{}", n + 1),
+                    name: (*name).to_owned(),
+                    location: (*location).to_owned(),
+                    size_mb: *size_mb,
+                    imported: false,
+                })
+                .collect(),
+            backups: BACKUPS
+                .iter()
+                .map(|(name, text, label)| BackupSummary {
+                    name: (*name).to_owned(),
+                    text: (*text).to_owned(),
+                    label,
                 })
                 .collect(),
             storage_capacity_mb: CAPACITY_MB,
@@ -1298,6 +1394,7 @@ impl SimulatedWorkspace {
             selected_device: "d1".to_owned(),
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
+            exports: Vec::new(),
             retried: vec![],
             conflicts: CONFLICTS
                 .iter()
@@ -1432,6 +1529,23 @@ impl SimulatedWorkspace {
             .map_or(1, |n| n + 1)
     }
 
+    /// One export copy at a time (`ex.pct`): 25% a tick, toast when it lands.
+    fn step_export(&mut self, exports: &mut Vec<(String, String, f32)>, notices: &mut Vec<Notice>) {
+        let Some((name, to, pct)) = exports.first_mut() else {
+            return;
+        };
+        *pct = (*pct + 25.0).min(100.0);
+        if *pct >= 100.0 {
+            let text = format!("{name} copied to {to}.");
+            exports.remove(0);
+            notices.push(Notice {
+                text: text.clone(),
+                kind: EventKind::Info,
+            });
+            self.log(text, EventKind::Info, "");
+        }
+    }
+
     /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
     /// indexer work only while a job runs.
     fn refresh_tasks(&mut self) {
@@ -1480,6 +1594,9 @@ impl SimulatedWorkspace {
         self.step_validation();
         self.step_checkpoint_validation();
         self.step_verification();
+        let mut exports = std::mem::take(&mut self.state.exports);
+        self.step_export(&mut exports, notices);
+        self.state.exports = exports;
         let running = self
             .state
             .jobs
@@ -1781,6 +1898,92 @@ impl Workspace for SimulatedWorkspace {
 
     fn ignore_found(&mut self, id: &str) {
         self.state.found.retain(|f| f.id != id);
+    }
+
+    fn validate_package(&mut self, id: &str) -> Option<Notice> {
+        let p = self.state.packages.iter_mut().find(|p| p.id == id)?;
+        // Failed packages carry a hash mismatch: the copy itself is corrupt, so no
+        // check here can repair it — the source must re-export (read-only source
+        // rule).
+        if p.validation == Validation::Failed {
+            return Some(Notice {
+                text: format!(
+                    "{} still fails the integrity check. Re-export it from {}.",
+                    p.name, p.source
+                ),
+                kind: EventKind::Warn,
+            });
+        }
+        p.validation = Validation::Valid;
+        p.compatibility = "Validated again just now".to_owned();
+        let name = p.name.clone();
+        self.log(format!("{} validated.", name), EventKind::Info, "");
+        Some(Notice {
+            text: format!("{} passed the integrity check.", name),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn delete_package(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.packages.iter().position(|p| p.id == id)?;
+        let name = self.state.packages[at].name.clone();
+        self.state.packages.remove(at);
+        self.log(format!("{} deleted.", name), EventKind::Info, "");
+        Some(Notice {
+            text: format!("{} deleted from the package store.", name),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn import_package(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.importable.iter().position(|i| i.id == id)?;
+        if self.state.importable[at].imported {
+            return None;
+        }
+        let i = self.state.importable[at].clone();
+        let next = self.state.packages.len() + 1;
+        self.state.packages.push(PackageSummary {
+            id: format!("p{next}"),
+            name: i.name.clone(),
+            source: i
+                .location
+                .split('\\')
+                .next_back()
+                .unwrap_or("drive")
+                .to_owned(),
+            size_mb: i.size_mb,
+            created: format!("Today {}", self.clock()),
+            items: 0,
+            validation: Validation::Unverified,
+            compatibility: "Not checked for current destinations".to_owned(),
+            location: "E:\\MigrateX\\packages".to_owned(),
+            hash: "—".to_owned(),
+        });
+        self.state.importable[at].imported = true;
+        self.log(format!("{} imported.", i.name), EventKind::Info, "");
+        Some(Notice {
+            text: format!(
+                "{} copied into the library. It is Unverified until validated.",
+                i.name
+            ),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn export_package(&mut self, id: &str, to: &str, verify: bool) -> Option<Notice> {
+        let p = self.state.packages.iter_mut().find(|p| p.id == id)?;
+        if p.validation == Validation::Failed {
+            return None;
+        }
+        let name = p.name.clone();
+        let pct = if verify { 100.0 } else { 0.0 };
+        p.location = to.to_owned();
+        self.state.exports.push((name.clone(), to.to_owned(), pct));
+        self.log(format!("Exporting {name} to {to}."), EventKind::Info, "");
+        Some(Notice {
+            text: format!("{name} is copying to {to}."),
+            kind: EventKind::Info,
+        })
     }
 
     fn pair_device(&mut self, id: &str) -> Option<Notice> {
