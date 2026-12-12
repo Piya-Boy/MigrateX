@@ -39,7 +39,20 @@ pub fn row<R>(ui: &mut Ui, height: f32, gap: f32, add: impl FnOnce(&mut Ui) -> R
 /// `.row.wrap`: `count` items `gap` apart, wrapping to new lines `gap` below. Each line
 /// is as tall as its tallest item and centers the others on it (`align-items:center`).
 /// `add(i, ui)` draws item `i`; it runs once hidden to measure, then to draw.
-pub fn wrap_row(ui: &mut Ui, gap: f32, count: usize, mut add: impl FnMut(usize, &mut Ui)) {
+pub fn wrap_row(ui: &mut Ui, gap: f32, count: usize, add: impl FnMut(usize, &mut Ui)) {
+    wrap_row_with(ui, gap, count, None, add);
+}
+
+/// [`wrap_row`] with a `.sp` (`flex:1`) at item `spacer`, which draws nothing: on its
+/// line the items after it sit against the right edge. A later line, which it does not
+/// reach, starts at the left.
+pub fn wrap_row_with(
+    ui: &mut Ui,
+    gap: f32,
+    count: usize,
+    spacer: Option<usize>,
+    mut add: impl FnMut(usize, &mut Ui),
+) {
     let origin = ui.cursor().min;
     let width = ui.available_width();
     let sizes: Vec<Vec2> = (0..count)
@@ -77,9 +90,22 @@ pub fn wrap_row(ui: &mut Ui, gap: f32, count: usize, mut add: impl FnMut(usize, 
             y += gap;
         }
         let height = line.iter().map(|&i| sizes[i].y).fold(0.0, f32::max);
+        let after = line.iter().position(|&i| Some(i) == spacer);
         let mut x = 0.0;
-        for &i in line {
+        for (k, &i) in line.iter().enumerate() {
             let size = sizes[i];
+            if after.is_some_and(|s| k > s) {
+                // From the `.sp` on, the rest of the line is flush right.
+                if after.is_some_and(|s| k == s + 1) {
+                    let rest: f32 = line[k..].iter().map(|&j| sizes[j].x).sum::<f32>()
+                        + (line.len() - 1 - k) as f32 * gap;
+                    x = width - rest;
+                }
+            }
+            if Some(i) == spacer {
+                x += size.x + gap;
+                continue;
+            }
             let at = origin + vec2(x, y + (height - size.y) / 2.0);
             let mut c = ui.new_child(
                 UiBuilder::new()

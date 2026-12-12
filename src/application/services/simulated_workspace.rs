@@ -3,14 +3,16 @@
 //! once a second as the shell mockup's `tick()` does (`Main.dc.html`). Everything here is
 //! simulated, and the UI says so.
 
+use super::device_registry::parse_manual_address;
 use super::workspace::{
     ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
     Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole,
     DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, ItemOutcome, JobRun, JobStatus,
-    JobSummary, Method, Metric, Metrics, Notice, PackageSummary, PackageValidation, PluginUpdate,
-    Risk, RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
-    ValidationOutcome, Workspace, WorkspaceState, active_conflicts, format_size, is_finished,
-    is_recoverable, item_outcome, job_results, needed_dependencies, safest, start_blocker,
+    JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice, PackageSummary,
+    PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory, StartBlocker, Support,
+    Validation, ValidationCheck, ValidationOutcome, Workspace, WorkspaceState, active_conflicts,
+    format_size, is_finished, is_recoverable, item_outcome, job_results, needed_dependencies,
+    safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -47,6 +49,7 @@ struct DeviceFixture {
     snapshot: &'static str,
     /// The first disk's size less its use, in GB.
     free_gb: u64,
+    seen: &'static str,
 }
 
 struct PackageFixture {
@@ -94,6 +97,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Running · v0.9.2",
         snapshot: "SNAP-0412 · today 13:48",
         free_gb: 194,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d2",
@@ -108,6 +112,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "On demand",
         snapshot: "SNAP-0388 · 3 Dec 09:10 (stale)",
         free_gb: 271,
+        seen: "Yesterday 18:40",
     },
     DeviceFixture {
         id: "d3",
@@ -122,6 +127,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Started for this session",
         snapshot: "SNAP-0413 · today 13:50",
         free_gb: 914,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d4",
@@ -136,6 +142,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Installed · v0.9.2",
         snapshot: "SNAP-0409 · 2 Dec 16:22",
         free_gb: 1590,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d5",
@@ -150,6 +157,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Not applicable",
         snapshot: "—",
         free_gb: 4900,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d6",
@@ -164,6 +172,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Not applicable",
         snapshot: "—",
         free_gb: 786,
+        seen: "Now",
     },
 ];
 const PACKAGES: [PackageFixture; 5] = [
@@ -1012,6 +1021,8 @@ impl SimulatedWorkspace {
                     agent: d.agent.to_owned(),
                     snapshot: d.snapshot.to_owned(),
                     free_gb: d.free_gb,
+                    seen: d.seen.to_owned(),
+                    trusted: true,
                 })
                 .collect(),
             packages: PACKAGES
@@ -1136,6 +1147,7 @@ impl SimulatedWorkspace {
             focus_job: FOCUS_JOB.to_owned(),
             speed: 1,
             parallel_jobs: 2,
+            selected_device: "d1".to_owned(),
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],
@@ -1516,6 +1528,81 @@ impl Workspace for SimulatedWorkspace {
         Some(Notice {
             text: RETRY_SUCCEEDED.to_owned(),
             kind: EventKind::Ok,
+        })
+    }
+
+    fn select_device(&mut self, id: &str) {
+        if self.state.devices.iter().any(|d| d.id == id) {
+            self.state.selected_device = id.to_owned();
+        }
+    }
+
+    fn toggle_device(&mut self, id: &str) -> Option<Notice> {
+        let device = self.state.devices.iter_mut().find(|d| d.id == id)?;
+        // `seen` reads as of the change: a device that just went offline was seen just
+        // now, one that just came online is here now.
+        device.seen = if device.online { "Just now" } else { "Now" }.to_owned();
+        device.online = !device.online;
+        Some(Notice {
+            text: "Connection state changed (simulated).".to_owned(),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn untrust_device(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.devices.iter().position(|d| d.id == id)?;
+        self.state.devices.remove(at);
+        if self.state.selected_device == id {
+            self.state.selected_device = "d1".to_owned();
+        }
+        Some(Notice {
+            text: "Device removed from trusted devices.".to_owned(),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn add_device(&mut self, entry: NewDevice) -> Result<Notice, NewDeviceError> {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            return Err(NewDeviceError::BlankName);
+        }
+        let address = parse_manual_address(&entry.address)
+            .map_err(|_| NewDeviceError::InvalidAddress)?
+            .to_string();
+        if entry.role == DeviceRole::Storage {
+            return Err(NewDeviceError::UnsupportedRole);
+        }
+        if self.state.devices.iter().any(|d| d.address == address) {
+            return Err(NewDeviceError::DuplicateAddress);
+        }
+        // The next free `d<n>`: ids are never reused while a device holds them.
+        let next = self
+            .state
+            .devices
+            .iter()
+            .filter_map(|d| d.id.strip_prefix('d')?.parse::<u32>().ok())
+            .max()
+            .map_or(1, |n| n + 1);
+        let text = format!("{name} added. It stays untrusted until it is paired.");
+        self.state.devices.push(DeviceSummary {
+            id: format!("d{next}"),
+            name: name.to_owned(),
+            kind: DeviceKind::Desktop,
+            role: entry.role,
+            address,
+            connection: entry.connection,
+            online: false,
+            os: "Windows (not yet scanned)".to_owned(),
+            build: "—".to_owned(),
+            agent: "Not installed".to_owned(),
+            snapshot: "No snapshot yet".to_owned(),
+            free_gb: 0,
+            seen: "Never".to_owned(),
+            trusted: false,
+        });
+        Ok(Notice {
+            text,
+            kind: EventKind::Info,
         })
     }
 

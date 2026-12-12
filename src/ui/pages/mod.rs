@@ -1,6 +1,7 @@
 //! One module per application page.
 
 pub mod dashboard;
+pub mod devices;
 pub mod jobs;
 pub mod migration;
 #[cfg(test)]
@@ -9,7 +10,7 @@ pub mod test_support;
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::application::services::workspace::{
-    ConflictResolution, Decision, DeviceKind, Method, WorkspaceState,
+    ConflictResolution, Decision, DeviceKind, Method, NewDevice, WorkspaceState,
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
@@ -74,6 +75,19 @@ pub enum Intent {
     Confirm(Confirmation),
     /// Run the read-only diagnostics of this device (`run('diag')`).
     StartDiagnostics(String),
+    /// Connect or disconnect this device from Device Manager (`devAct(id, 'toggle')`).
+    ToggleDevice(String),
+    /// Remove this device's trust once confirmed (`devAct(id, 'untrust')`): it is gone
+    /// until it is paired again.
+    UntrustDevice(String),
+    /// Add a device entered by hand in Add device (`addDevice`). It stays untrusted and
+    /// offline until it is paired (`SECURITY.md` §5.2).
+    AddDevice(NewDevice),
+    /// Select this device and open its details (`selDev`, then `openDev`).
+    OpenDevice(String),
+    /// Select this device and run its read-only diagnostics from Device Manager
+    /// (`selDev`, `resetSim('diag')`, then `go('devices', 'diagnostics')`).
+    OpenDiagnostics(String),
     /// Validate the package for this destination (`run('val')`, Validate again).
     StartValidation(Option<String>),
     /// The source changed (`setSrc`): forget its diagnostics and scan.
@@ -132,12 +146,15 @@ pub enum Confirmation {
     CancelListed(String),
     /// Roll back what the followed job changed on the destination (Results' `rollback`).
     RollBack,
+    /// Forget this Device Manager row's trust (`untrust`).
+    RemoveTrust(String),
 }
 
 /// The pages' view state, kept while the user moves between them.
 #[derive(Default)]
 pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
+    pub devices: devices::DevicesView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -147,10 +164,15 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Jobs {
         pages.jobs.leave();
     }
+    // The mockup remounts the Devices component on every visit: its view starts over.
+    if route.page != Page::Devices || route.sub != "manager" {
+        pages.devices = devices::DevicesView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
+        Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
         _ => {
             placeholder(ui, route);
             None

@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::application::services::workspace::{
-    EventKind, JobStatus, Notice, Workspace, WorkspaceState, generate_passphrase,
+    EventKind, JobStatus, NewDeviceError, Notice, Workspace, WorkspaceState, generate_passphrase,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -98,6 +98,9 @@ const CANCEL_QUEUED_BODY: &str =
 const CANCEL_LISTED_BODY: &str = "The job stops at its current checkpoint. Data already written \
      to the destination stays there.";
 const ROLLBACK_PLANNED: &str = "Rollback plan prepared (simulated). Review it in the Job Center.";
+/// Device Manager's `untrust` confirmation, word for word.
+const REMOVE_TRUST_BODY: &str = "The device can no longer take part in migrations until you \
+     pair it again. Packages made from it stay in the library.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
@@ -212,6 +215,57 @@ impl Shell {
             }
             Intent::Confirm(what) => self.dialog = Some(Dialog::Confirm(what)),
             Intent::StartDiagnostics(device) => ws.start_diagnostics(&device),
+            Intent::ToggleDevice(id) => {
+                if let Some(notice) = ws.toggle_device(&id) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::UntrustDevice(id) => {
+                if let Some(notice) = ws.untrust_device(&id) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
+            Intent::AddDevice(entry) => {
+                let address = entry.address.clone();
+                let notice = match ws.add_device(entry) {
+                    Ok(notice) => notice,
+                    Err(NewDeviceError::BlankName) => Notice {
+                        text: "Enter a device name.".to_owned(),
+                        kind: EventKind::Err,
+                    },
+                    Err(NewDeviceError::InvalidAddress) => Notice {
+                        text: "Enter a valid IPv4 address.".to_owned(),
+                        kind: EventKind::Err,
+                    },
+                    Err(NewDeviceError::DuplicateAddress) => Notice {
+                        text: format!("Another device already uses {address}."),
+                        kind: EventKind::Err,
+                    },
+                    Err(NewDeviceError::UnsupportedRole) => Notice {
+                        text: "Storage is added with packages, not by hand.".to_owned(),
+                        kind: EventKind::Err,
+                    },
+                };
+                self.toasts.push(Toast {
+                    notice,
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
+            Intent::OpenDevice(id) => {
+                ws.select_device(&id);
+                self.go(Route::new(Page::Devices, "details"));
+            }
+            Intent::OpenDiagnostics(id) => {
+                ws.select_device(&id);
+                ws.start_diagnostics(&id);
+                self.go(Route::new(Page::Devices, "diagnostics"));
+            }
             Intent::StartValidation(destination) => ws.start_validation(destination.as_deref()),
             Intent::SourceChanged => {
                 ws.reset_diagnostics();
@@ -1088,6 +1142,34 @@ impl Shell {
                         }
                     });
                 }
+                Dialog::Confirm(Confirmation::RemoveTrust(device)) => {
+                    let name = state
+                        .devices
+                        .iter()
+                        .find(|d| &d.id == device)
+                        .map_or(device.as_str(), |d| d.name.as_str());
+                    overlay::modal_header(
+                        ui,
+                        Tone::Err,
+                        Icon::Alert,
+                        &format!("Remove trust for {name}?"),
+                    );
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, REMOVE_TRUST_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Remove trust")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
                 Dialog::Confirm(Confirmation::ApproveAgent) => {
                     let title = format!("Start the MigrateX Agent on {destination_name}?");
                     overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -1136,6 +1218,9 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::RollBack) => {
                     intent = Some(Intent::Inform(ROLLBACK_PLANNED));
+                }
+                Dialog::Confirm(Confirmation::RemoveTrust(device)) => {
+                    intent = Some(Intent::UntrustDevice(device.clone()));
                 }
                 Dialog::About | Dialog::Quit => {}
             }

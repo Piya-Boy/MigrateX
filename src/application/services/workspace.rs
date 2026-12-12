@@ -359,6 +359,34 @@ pub struct DeviceSummary {
     pub snapshot: String,
     /// Free space on its first disk, in GB.
     pub free_gb: u64,
+    /// When it was last reachable: `Now`, `Just now`, `Yesterday 18:40`.
+    pub seen: String,
+    /// Paired with this computer. Only a trusted device can take part in a migration
+    /// (`SECURITY.md` §5.2): a device added by hand is not until it is paired.
+    pub trusted: bool,
+}
+
+/// A device the user enters by hand in Add device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDevice {
+    pub name: String,
+    /// An IPv4 address as typed.
+    pub address: String,
+    /// `LAN`, `Wi-Fi`, `Direct` or `Network Drive`.
+    pub connection: String,
+    /// Source or Destination: a storage location is added with packages.
+    pub role: DeviceRole,
+}
+
+/// Why Add device refused an entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewDeviceError {
+    BlankName,
+    InvalidAddress,
+    /// Another device already has this address.
+    DuplicateAddress,
+    /// Storage cannot be added by hand.
+    UnsupportedRole,
 }
 
 /// A package's last integrity check.
@@ -1211,6 +1239,8 @@ pub struct WorkspaceState {
     pub speed: u32,
     /// How many jobs may run at once, 1 to 3 (`settings.parallel`).
     pub parallel_jobs: u8,
+    /// The device Details and Diagnostics show (`selDevice`).
+    pub selected_device: String,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -1302,6 +1332,20 @@ pub trait Workspace {
     /// and starts over when it already has. Read-only; refused for a job still running or
     /// stopped short.
     fn verify_job(&mut self, id: &str);
+
+    /// Shows device `id` on Details and Diagnostics (`selDev`). An unknown id is ignored.
+    fn select_device(&mut self, id: &str);
+
+    /// Connects an offline device or disconnects an online one (`devAct` toggle).
+    fn toggle_device(&mut self, id: &str) -> Option<Notice>;
+
+    /// Removes a device and its trust (`devAct` untrust): it must be paired again to take
+    /// part in a migration. Packages made from it stay in the library.
+    fn untrust_device(&mut self, id: &str) -> Option<Notice>;
+
+    /// Adds a device entered by hand: not trusted and offline until it is paired
+    /// (`SECURITY.md` §5.2; the mockup adds it trusted and online).
+    fn add_device(&mut self, entry: NewDevice) -> Result<Notice, NewDeviceError>;
 
     /// Starts queued job `id` ahead of its turn (`jobAct` start). Refused when it is not
     /// queued or every parallel slot is taken.
@@ -1594,6 +1638,7 @@ mod tests {
             focus_job: String::new(),
             speed: 1,
             parallel_jobs: 2,
+            selected_device: String::new(),
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],
