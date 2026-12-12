@@ -426,4 +426,49 @@ mod tests {
         assert!(!debug.contains("code"), "{debug}");
         assert!(debug.contains("environments/0.json"));
     }
+
+    #[test]
+    fn each_error_message_names_its_condition() {
+        // `Display` reaches the user through toasts and reports: every variant must
+        // carry its own text, not a default.
+        use std::fmt::Write as _;
+        let cases: [(PackageBuildError, &str); 5] = [
+            (
+                PackageBuildError::Snapshot(vec![]),
+                "the plan does not match the latest scan",
+            ),
+            (PackageBuildError::NoMethod(id("x")), "no migration method"),
+            (
+                PackageBuildError::UnsupportedMethod(id("x")),
+                "cannot be packaged yet",
+            ),
+            (
+                PackageBuildError::SensitiveNeedsEncryption(id("x")),
+                "may hold a secret",
+            ),
+            (
+                PackageBuildError::UnsupportedValue(id("x")),
+                "cannot be exported as found",
+            ),
+        ];
+        for (error, needle) in cases {
+            let mut text = String::new();
+            write!(&mut text, "{error}").expect("write");
+            assert!(text.contains(needle), "{error:?} -> {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_files_debug_shows_its_own_path_and_size_only() {
+        // `Debug` on the file itself, not the whole package: a default write would
+        // print nothing and lose the path and size (`SECURITY.md` §15).
+        let file = PackageFile {
+            path: entry_path(3),
+            bytes: vec![0u8; 17],
+        };
+        let debug = format!("{file:?}");
+        assert!(debug.contains("environments/3.json"), "{debug}");
+        assert!(debug.contains("17 bytes"), "{debug}");
+        assert!(!debug.contains("0u8"), "{debug}");
+    }
 }

@@ -23,3 +23,8 @@ Desktop.ini
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Mutation testing output
+mutants.out/
+mutants.out.old/
+
