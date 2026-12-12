@@ -3,6 +3,7 @@
 pub mod dashboard;
 pub mod device_details;
 pub mod devices;
+pub mod discovery;
 pub mod jobs;
 pub mod migration;
 #[cfg(test)]
@@ -84,6 +85,16 @@ pub enum Intent {
     /// Add a device entered by hand in Add device (`addDevice`). It stays untrusted and
     /// offline until it is paired (`SECURITY.md` §5.2).
     AddDevice(NewDevice),
+    /// Scan the local network for MigrateX devices (`run('disc')`, Scan network / Scan
+    /// again). Discovery only lists hosts; it never connects or installs anything.
+    StartDiscovery,
+    /// Drop this discovered host without pairing it (`unfound`, Ignore). Another scan
+    /// finds it again.
+    IgnoreFound(String),
+    /// Pair this discovered host after its code matched on both PCs (`pair.confirm`):
+    /// it joins the devices trusted and online — a completed pairing is what sets trust
+    /// (`SECURITY.md` §5.2).
+    PairDevice(String),
     /// Select this device and open its details (`selDev`, then `openDev`).
     OpenDevice(String),
     /// Select this device and run its read-only diagnostics from Device Manager
@@ -166,6 +177,7 @@ pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
     pub devices: devices::DevicesView,
     pub device_details: device_details::DetailsView,
+    pub discovery: discovery::DiscoveryView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -182,6 +194,9 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Devices || route.sub != "details" {
         pages.device_details = device_details::DetailsView::default();
     }
+    if route.page != Page::Devices || route.sub != "discovery" {
+        pages.discovery = discovery::DiscoveryView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
@@ -190,6 +205,7 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
         Page::Devices if route.sub == "details" => {
             device_details::show(ui, &mut pages.device_details, ws)
         }
+        Page::Devices if route.sub == "discovery" => discovery::show(ui, &mut pages.discovery, ws),
         _ => {
             placeholder(ui, route);
             None

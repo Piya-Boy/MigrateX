@@ -4,11 +4,12 @@
 //! simulated, and the UI says so.
 
 use super::device_registry::parse_manual_address;
+use super::workspace::DISCOVERY_STEPS;
 use super::workspace::{
     ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
     Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceDetails, DeviceKind,
-    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, ItemOutcome, JobRun,
-    JobStatus, JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
+    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice, ItemOutcome,
+    JobRun, JobStatus, JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
     PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
     StartBlocker, Support, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace,
     WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable, item_outcome,
@@ -246,6 +247,48 @@ const DEVICES: [DeviceFixture; 6] = [
         seen: "Now",
     },
 ];
+
+/// A host discovery answer (`found`): announced itself, not yet paired.
+struct FoundFixture {
+    id: &'static str,
+    name: &'static str,
+    os: &'static str,
+    connection: &'static str,
+    address: &'static str,
+    agent: &'static str,
+    compatible: bool,
+}
+
+const FOUND: [FoundFixture; 3] = [
+    FoundFixture {
+        id: "f1",
+        name: "HOME-DESKTOP",
+        os: "Windows 10 Home",
+        connection: "LAN",
+        address: "192.168.1.58",
+        agent: "Not installed",
+        compatible: true,
+    },
+    FoundFixture {
+        id: "f2",
+        name: "SURFACE-PRO-9",
+        os: "Windows 11 Pro",
+        connection: "Wi-Fi",
+        address: "192.168.1.63",
+        agent: "Installed · v0.9.1",
+        compatible: true,
+    },
+    FoundFixture {
+        id: "f3",
+        name: "Unidentified host",
+        os: "Unknown",
+        connection: "LAN",
+        address: "192.168.1.77",
+        agent: "—",
+        compatible: false,
+    },
+];
+
 const PACKAGES: [PackageFixture; 5] = [
     PackageFixture {
         name: "dev-workstation-2026-11",
@@ -1117,6 +1160,19 @@ impl SimulatedWorkspace {
                     pending_restart: d.pending_restart.to_owned(),
                 })
                 .collect(),
+            discovery: JobRun::default(),
+            found: FOUND
+                .iter()
+                .map(|f| FoundDevice {
+                    id: f.id.to_owned(),
+                    name: f.name.to_owned(),
+                    os: f.os.to_owned(),
+                    connection: f.connection.to_owned(),
+                    address: f.address.to_owned(),
+                    agent: f.agent.to_owned(),
+                    compatible: f.compatible,
+                })
+                .collect(),
             packages: PACKAGES
                 .iter()
                 .map(|p| PackageSummary {
@@ -1352,6 +1408,30 @@ impl SimulatedWorkspace {
         }
     }
 
+    /// One probe a second until all are answered (`sims.disc`).
+    fn step_discovery(&mut self) {
+        if self.state.discovery.status != RunStatus::Running {
+            return;
+        }
+        let next = self.state.discovery.completed + 1;
+        if next >= DISCOVERY_STEPS {
+            self.state.discovery.status = RunStatus::Done;
+            self.state.discovery.completed = DISCOVERY_STEPS;
+        } else {
+            self.state.discovery.completed = next;
+        }
+    }
+
+    /// The next free `d<n>`: ids are never reused while a device holds them.
+    fn next_device_id(&self) -> u32 {
+        self.state
+            .devices
+            .iter()
+            .filter_map(|d| d.id.strip_prefix('d')?.parse::<u32>().ok())
+            .max()
+            .map_or(1, |n| n + 1)
+    }
+
     /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
     /// indexer work only while a job runs.
     fn refresh_tasks(&mut self) {
@@ -1396,6 +1476,7 @@ impl SimulatedWorkspace {
         self.state.tick += 1;
         self.step_diagnostics();
         self.step_scan();
+        self.step_discovery();
         self.step_validation();
         self.step_checkpoint_validation();
         self.step_verification();
@@ -1669,13 +1750,7 @@ impl Workspace for SimulatedWorkspace {
             return Err(NewDeviceError::DuplicateAddress);
         }
         // The next free `d<n>`: ids are never reused while a device holds them.
-        let next = self
-            .state
-            .devices
-            .iter()
-            .filter_map(|d| d.id.strip_prefix('d')?.parse::<u32>().ok())
-            .max()
-            .map_or(1, |n| n + 1);
+        let next = self.next_device_id();
         let text = format!("{name} added. It stays untrusted until it is paired.");
         self.state.devices.push(DeviceSummary {
             id: format!("d{next}"),
@@ -1695,6 +1770,41 @@ impl Workspace for SimulatedWorkspace {
         });
         Ok(Notice {
             text,
+            kind: EventKind::Info,
+        })
+    }
+
+    fn start_discovery(&mut self) {
+        self.state.discovery.status = RunStatus::Running;
+        self.state.discovery.completed = 0;
+    }
+
+    fn ignore_found(&mut self, id: &str) {
+        self.state.found.retain(|f| f.id != id);
+    }
+
+    fn pair_device(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.found.iter().position(|f| f.id == id)?;
+        let found = self.state.found.remove(at);
+        let next = self.next_device_id();
+        self.state.devices.push(DeviceSummary {
+            id: format!("d{next}"),
+            name: found.name.clone(),
+            kind: DeviceKind::Desktop,
+            role: DeviceRole::Source,
+            address: found.address.clone(),
+            connection: found.connection.clone(),
+            online: true,
+            os: found.os.clone(),
+            build: "—".to_owned(),
+            agent: found.agent.clone(),
+            snapshot: "No snapshot yet".to_owned(),
+            free_gb: 0,
+            seen: "Now".to_owned(),
+            trusted: true,
+        });
+        Some(Notice {
+            text: format!("{} paired. It is trusted for migrations.", found.name),
             kind: EventKind::Info,
         })
     }

@@ -421,6 +421,36 @@ pub fn device_details<'a>(ws: &'a WorkspaceState, id: &str) -> Option<&'a Device
     ws.details.iter().find(|d| d.id == id)
 }
 
+/// How many one-second steps a discovery scan runs (`sims.disc` reaches 6).
+pub const DISCOVERY_STEPS: usize = 6;
+
+/// A host discovery found (`found`). It is not paired: it cannot take part in a
+/// migration until a pairing succeeds (`SECURITY.md` §5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundDevice {
+    pub id: String,
+    pub name: String,
+    /// Operating system as it announced itself, `Unknown` when it did not say.
+    pub os: String,
+    pub connection: String,
+    pub address: String,
+    /// The MigrateX Agent it runs (`Not installed`, or `—` when unknown).
+    pub agent: String,
+    /// Whether it answered the MigrateX handshake: only such a host can be paired.
+    pub compatible: bool,
+}
+
+/// The hosts the cards show while a discovery runs: all of them once it is done, half
+/// of what it has found so far while running, none before it starts (`shown`).
+pub fn shown_found(ws: &WorkspaceState) -> Vec<&FoundDevice> {
+    match ws.discovery.status {
+        RunStatus::Done => ws.found.iter().collect(),
+        RunStatus::Running => ws.found.iter().take(ws.discovery.completed / 2).collect(),
+        // Idle, or a run that cannot start: nothing to show.
+        _ => Vec::new(),
+    }
+}
+
 /// Why Add device refused an entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NewDeviceError {
@@ -1287,6 +1317,12 @@ pub struct WorkspaceState {
     /// What Details shows beyond each summary row, by device id (`selDevice`'s fields
     /// the rows do not carry). A device without an entry has not been scanned.
     pub details: Vec<DeviceDetails>,
+    /// The network discovery (`sims.disc`): how many steps it has run of
+    /// `DISCOVERY_STEPS`. The hosts it found are `found`.
+    pub discovery: JobRun,
+    /// Hosts the last discovery found and not yet paired (`found`). Pairing moves one
+    /// to the devices; Ignore drops it until the next scan.
+    pub found: Vec<FoundDevice>,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -1392,6 +1428,19 @@ pub trait Workspace {
     /// Adds a device entered by hand: not trusted and offline until it is paired
     /// (`SECURITY.md` §5.2; the mockup adds it trusted and online).
     fn add_device(&mut self, entry: NewDevice) -> Result<Notice, NewDeviceError>;
+
+    /// Scans the local network for MigrateX devices (`run('disc')`). It only lists
+    /// hosts; it never connects or installs anything.
+    fn start_discovery(&mut self);
+
+    /// Drops discovered host `id` without pairing it (`unfound`, Ignore). Another scan
+    /// finds it again.
+    fn ignore_found(&mut self, id: &str);
+
+    /// Pairs discovered host `id` after its code matched on both PCs (`pair`): it joins
+    /// the devices trusted and online — a completed pairing is what sets trust
+    /// (`SECURITY.md` §5.2) — and leaves the found list.
+    fn pair_device(&mut self, id: &str) -> Option<Notice>;
 
     /// Starts queued job `id` ahead of its turn (`jobAct` start). Refused when it is not
     /// queued or every parallel slot is taken.
@@ -1686,6 +1735,8 @@ mod tests {
             parallel_jobs: 2,
             selected_device: String::new(),
             details: Vec::new(),
+            discovery: JobRun::default(),
+            found: vec![],
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],

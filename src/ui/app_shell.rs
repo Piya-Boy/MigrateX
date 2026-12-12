@@ -261,6 +261,16 @@ impl Shell {
                 ws.select_device(&id);
                 self.go(Route::new(Page::Devices, "details"));
             }
+            Intent::StartDiscovery => ws.start_discovery(),
+            Intent::IgnoreFound(id) => ws.ignore_found(&id),
+            Intent::PairDevice(id) => {
+                if let Some(notice) = ws.pair_device(&id) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
             Intent::OpenDiagnostics(id) => {
                 ws.select_device(&id);
                 ws.start_diagnostics(&id);
