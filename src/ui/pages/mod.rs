@@ -1,6 +1,7 @@
 //! One module per application page.
 
 pub mod dashboard;
+pub mod device_details;
 pub mod devices;
 pub mod jobs;
 pub mod migration;
@@ -88,6 +89,15 @@ pub enum Intent {
     /// Select this device and run its read-only diagnostics from Device Manager
     /// (`selDev`, `resetSim('diag')`, then `go('devices', 'diagnostics')`).
     OpenDiagnostics(String),
+    /// Show this device on Details (the page's Device select, `selDev`).
+    SelectDevice(String),
+    /// Start a new migration from this device (Details' Use as source, `useSrc`).
+    MigrateFrom(String),
+    /// Start a new migration to this device (Use as destination, `useDst`).
+    MigrateTo(String),
+    /// Point the wizard at this device and open its Application Scanner (Snapshot's
+    /// Open Application Scanner, `rescan`: `setSrc`, then `go('migration', 'scan')`).
+    ScanSource(String),
     /// Validate the package for this destination (`run('val')`, Validate again).
     StartValidation(Option<String>),
     /// The source changed (`setSrc`): forget its diagnostics and scan.
@@ -155,6 +165,7 @@ pub enum Confirmation {
 pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
     pub devices: devices::DevicesView,
+    pub device_details: device_details::DetailsView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -164,15 +175,21 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Jobs {
         pages.jobs.leave();
     }
-    // The mockup remounts the Devices component on every visit: its view starts over.
+    // The mockup remounts the Devices components on every visit: their views start over.
     if route.page != Page::Devices || route.sub != "manager" {
         pages.devices = devices::DevicesView::default();
+    }
+    if route.page != Page::Devices || route.sub != "details" {
+        pages.device_details = device_details::DetailsView::default();
     }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
         Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
+        Page::Devices if route.sub == "details" => {
+            device_details::show(ui, &mut pages.device_details, ws)
+        }
         _ => {
             placeholder(ui, route);
             None
@@ -203,24 +220,45 @@ fn placeholder(ui: &mut Ui, route: Route) {
 /// is present but empty still wraps (Edge gives it its own line); a `.ph` without one
 /// uses `page_title`.
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: impl FnMut(&mut Ui)) {
-    header(ui, title, subtitle, Some(actions));
+    header(ui, None, title, subtitle, Some(actions));
+}
+
+/// `.ph` whose title block leads with a 40px device tile (Device Details): the tile
+/// centers on the title and subtitle, 12px before them.
+pub fn page_header_icon(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    subtitle: &[Run<'_>],
+    actions: impl FnMut(&mut Ui),
+) {
+    header(ui, Some(icon), title, subtitle, Some(actions));
 }
 
 /// `.ph` with only the title block (no `.ph-a`): nothing wraps under the subtitle.
 pub fn page_title(ui: &mut Ui, title: &str, subtitle: &[Run<'_>]) {
-    header(ui, title, subtitle, None::<fn(&mut Ui)>);
+    header(ui, None, title, subtitle, None::<fn(&mut Ui)>);
 }
 
-fn header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: Option<impl FnMut(&mut Ui)>) {
+fn header(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    title: &str,
+    subtitle: &[Run<'_>],
+    actions: Option<impl FnMut(&mut Ui)>,
+) {
     let has_actions = actions.is_some();
     let mut actions = actions;
     let p = theme::palette(ui);
     let width = ui.available_width();
-    let natural = typography::T_SUB
-        .rich(ui, subtitle, p.text2, None)
-        .size()
-        .x
-        .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
+    // The tile and its 12px gap (Device Details' `.row` style).
+    let lead = icon.map_or(0.0, |_| 40.0 + 12.0);
+    let natural = lead
+        + typography::T_SUB
+            .rich(ui, subtitle, p.text2, None)
+            .size()
+            .x
+            .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
     let mut actions = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = vec2(SPACE_2, 0.0);
         if let Some(actions) = actions.as_mut() {
@@ -233,16 +271,25 @@ fn header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: Option<impl F
     let block_width = natural.min(width);
     let top = ui.cursor().top();
     let left = ui.cursor().left();
-    let block =
-        ui.allocate_ui_with_layout(vec2(block_width, 0.0), Layout::top_down(Align::Min), |ui| {
+    let block = ui.allocate_ui_with_layout(
+        vec2(block_width, 0.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
             ui.set_width(block_width);
-            ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
-            text::text(ui, typography::T_PAGE, p.text, title);
-            let wrap = (block_width < natural).then_some(block_width);
-            let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
-            let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
-            ui.painter().galley(rect.min, sub, p.text2);
-        });
+            if let Some(icon) = icon {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                surface::ico(ui, Tone::Neutral, icon, 40.0, 20.0);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
+                text::text(ui, typography::T_PAGE, p.text, title);
+                let wrap = (block_width < natural).then_some(block_width - lead);
+                let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
+                let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
+                ui.painter().galley(rect.min, sub, p.text2);
+            });
+        },
+    );
     let actions_rect = if one_line {
         Rect::from_min_size(pos2(left + width - actions_size.x, top), actions_size)
     } else {

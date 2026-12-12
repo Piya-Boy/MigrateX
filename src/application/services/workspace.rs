@@ -378,6 +378,49 @@ pub struct NewDevice {
     pub role: DeviceRole,
 }
 
+/// One volume of a device's Details (`disks`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    /// The drive letter or share path (`C:`, `\\NAS-DS920\migratex`).
+    pub label: String,
+    /// The medium as the device reports it (`SSD`, `NVMe`, `RAID 5`, `USB SSD`); the
+    /// disk-kind research is deferred (roadmap item 5).
+    pub kind: String,
+    /// Capacity in GB.
+    pub size_gb: u64,
+    /// Used in GB.
+    pub used_gb: u64,
+}
+
+impl Volume {
+    /// Free space in GB.
+    pub fn free_gb(&self) -> u64 {
+        self.size_gb.saturating_sub(self.used_gb)
+    }
+}
+
+/// What Details shows about a device beyond its summary row (`selDevice`). A device
+/// with no entry has none: nothing is guessed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceDetails {
+    pub id: String,
+    /// Processor, memory and graphics as last reported (`—` when not detected).
+    pub cpu: String,
+    pub ram: String,
+    pub gpu: String,
+    /// Its volumes, primary first.
+    pub volumes: Vec<Volume>,
+    /// Applications the last snapshot found; 0 for storage and unscanned devices.
+    pub apps: u32,
+    /// An update waiting for a restart (`Yes (KB5034441)`), `No` when none.
+    pub pending_restart: String,
+}
+
+/// The details of device `id`, or `None` when it has none (`selDevice`).
+pub fn device_details<'a>(ws: &'a WorkspaceState, id: &str) -> Option<&'a DeviceDetails> {
+    ws.details.iter().find(|d| d.id == id)
+}
+
 /// Why Add device refused an entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NewDeviceError {
@@ -1241,6 +1284,9 @@ pub struct WorkspaceState {
     pub parallel_jobs: u8,
     /// The device Details and Diagnostics show (`selDevice`).
     pub selected_device: String,
+    /// What Details shows beyond each summary row, by device id (`selDevice`'s fields
+    /// the rows do not carry). A device without an entry has not been scanned.
+    pub details: Vec<DeviceDetails>,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -1639,6 +1685,7 @@ mod tests {
             speed: 1,
             parallel_jobs: 2,
             selected_device: String::new(),
+            details: Vec::new(),
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],

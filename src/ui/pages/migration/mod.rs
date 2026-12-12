@@ -90,6 +90,29 @@ impl MigrationPage {
         *self = Self::default();
     }
 
+    /// Starts over with this device as the source (Device Details' Use as source,
+    /// `useSrc`): the wizard resets, the first picks are made, then the source is the
+    /// device the user named.
+    pub fn use_as_source(&mut self, ws: &WorkspaceState, id: &str) {
+        self.reset();
+        self.seed(ws);
+        self.choice.source = Some(id.to_owned());
+    }
+
+    /// Starts over with this device as the destination (Use as destination, `useDst`).
+    pub fn use_as_destination(&mut self, ws: &WorkspaceState, id: &str) {
+        self.reset();
+        self.seed(ws);
+        self.choice.destination = Some(id.to_owned());
+    }
+
+    /// Points the wizard at this device without starting over (Device Details' Open
+    /// Application Scanner, `rescan`): the first picks, then this source.
+    pub fn scan_from(&mut self, ws: &WorkspaceState, id: &str) {
+        self.seed(ws);
+        self.choice.source = Some(id.to_owned());
+    }
+
     /// Catches up with the route shown: reaching a step by any route counts (`nav`
     /// raises `maxStep`), and the first picks are made once.
     fn sync(&mut self, route: Route, ws: &WorkspaceState) {

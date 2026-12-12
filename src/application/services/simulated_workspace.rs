@@ -6,13 +6,13 @@
 use super::device_registry::parse_manual_address;
 use super::workspace::{
     ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
-    Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole,
-    DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, ItemOutcome, JobRun, JobStatus,
-    JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice, PackageSummary,
-    PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory, StartBlocker, Support,
-    Validation, ValidationCheck, ValidationOutcome, Workspace, WorkspaceState, active_conflicts,
-    format_size, is_finished, is_recoverable, item_outcome, job_results, needed_dependencies,
-    safest, start_blocker,
+    Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceDetails, DeviceKind,
+    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, ItemOutcome, JobRun,
+    JobStatus, JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
+    PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
+    StartBlocker, Support, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace,
+    WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable, item_outcome,
+    job_results, needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -58,6 +58,77 @@ struct PackageFixture {
     created: &'static str,
     validation: Validation,
 }
+
+/// What Details shows about a fixture device (`selDevice`'s fields the summary rows do
+/// not carry), verbatim from the mockup's device objects.
+struct DetailsFixture {
+    id: &'static str,
+    cpu: &'static str,
+    ram: &'static str,
+    gpu: &'static str,
+    /// (label, kind, size GB, used GB), primary first.
+    volumes: &'static [(&'static str, &'static str, u64, u64)],
+    apps: u32,
+    /// An update waiting for a restart, `No` when none.
+    pending_restart: &'static str,
+}
+
+const DETAILS: [DetailsFixture; 6] = [
+    DetailsFixture {
+        id: "d1",
+        cpu: "Intel Core i7-8700 (6C/12T)",
+        ram: "16 GB DDR4",
+        gpu: "NVIDIA GTX 1060 6 GB",
+        volumes: &[("C:", "SSD", 512, 318), ("D:", "HDD", 1000, 412)],
+        apps: 142,
+        pending_restart: "Yes (KB5034441)",
+    },
+    DetailsFixture {
+        id: "d2",
+        cpu: "Intel Core i5-1235U (10C/12T)",
+        ram: "16 GB LPDDR5",
+        gpu: "Intel Iris Xe",
+        volumes: &[("C:", "NVMe", 512, 241)],
+        apps: 98,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d3",
+        cpu: "AMD Ryzen 7 7700 (8C/16T)",
+        ram: "32 GB DDR5",
+        gpu: "NVIDIA RTX 4070",
+        volumes: &[("C:", "NVMe", 1000, 86)],
+        apps: 61,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d4",
+        cpu: "AMD Ryzen 9 7950X (16C/32T)",
+        ram: "64 GB DDR5",
+        gpu: "NVIDIA RTX 4080",
+        volumes: &[("C:", "NVMe", 2000, 410)],
+        apps: 74,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d5",
+        cpu: "—",
+        ram: "—",
+        gpu: "—",
+        volumes: &[("\\\\NAS-DS920\\migratex", "RAID 5", 8000, 3100)],
+        apps: 0,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d6",
+        cpu: "—",
+        ram: "—",
+        gpu: "—",
+        volumes: &[("E:", "USB SSD", 1000, 214)],
+        apps: 0,
+        pending_restart: "No",
+    },
+];
 
 struct EventFixture {
     time: &'static str,
@@ -1025,6 +1096,27 @@ impl SimulatedWorkspace {
                     trusted: true,
                 })
                 .collect(),
+            details: DETAILS
+                .iter()
+                .map(|d| DeviceDetails {
+                    id: d.id.to_owned(),
+                    cpu: d.cpu.to_owned(),
+                    ram: d.ram.to_owned(),
+                    gpu: d.gpu.to_owned(),
+                    volumes: d
+                        .volumes
+                        .iter()
+                        .map(|(label, kind, size, used)| Volume {
+                            label: (*label).to_owned(),
+                            kind: (*kind).to_owned(),
+                            size_gb: *size,
+                            used_gb: *used,
+                        })
+                        .collect(),
+                    apps: d.apps,
+                    pending_restart: d.pending_restart.to_owned(),
+                })
+                .collect(),
             packages: PACKAGES
                 .iter()
                 .map(|p| PackageSummary {
@@ -1552,6 +1644,7 @@ impl Workspace for SimulatedWorkspace {
     fn untrust_device(&mut self, id: &str) -> Option<Notice> {
         let at = self.state.devices.iter().position(|d| d.id == id)?;
         self.state.devices.remove(at);
+        self.state.details.retain(|d| d.id != id);
         if self.state.selected_device == id {
             self.state.selected_device = "d1".to_owned();
         }

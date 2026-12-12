@@ -266,6 +266,31 @@ impl Shell {
                 ws.start_diagnostics(&id);
                 self.go(Route::new(Page::Devices, "diagnostics"));
             }
+            Intent::SelectDevice(id) => ws.select_device(&id),
+            Intent::MigrateFrom(id) => {
+                self.pages.migration.use_as_source(ws.state(), &id);
+                ws.reset_diagnostics();
+                ws.reset_scan();
+                ws.clear_selection();
+                ws.reset_dependencies();
+                ws.reset_conflicts();
+                self.go(Route::new(Page::Migration, "start"));
+            }
+            Intent::MigrateTo(id) => {
+                self.pages.migration.use_as_destination(ws.state(), &id);
+                ws.reset_diagnostics();
+                ws.reset_scan();
+                ws.clear_selection();
+                ws.reset_dependencies();
+                ws.reset_conflicts();
+                self.go(Route::new(Page::Migration, "start"));
+            }
+            Intent::ScanSource(id) => {
+                self.pages.migration.scan_from(ws.state(), &id);
+                ws.reset_diagnostics();
+                ws.reset_scan();
+                self.go(Route::new(Page::Migration, "scan"));
+            }
             Intent::StartValidation(destination) => ws.start_validation(destination.as_deref()),
             Intent::SourceChanged => {
                 ws.reset_diagnostics();
