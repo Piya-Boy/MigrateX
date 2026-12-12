@@ -1,9 +1,11 @@
-//! Read-only Diagnostics (`Diagnostics.dc.html` in the wizard): checks on the source,
-//! run one a second by the workspace, paused when a check needs administrator rights.
+//! Read-only Diagnostics (`Diagnostics.dc.html`): checks on one device, run one a
+//! second by the workspace, paused when a check needs administrator rights. The wizard
+//! shows it for its source; the Devices group shows it for the selected device (the
+//! mockup's `embedded ? srcDev : selDevice`).
 
 use eframe::egui::{Sense, Ui, vec2};
 
-use super::{MigrationPage, RowPad, check_row};
+use super::{RowPad, check_row};
 use crate::application::services::workspace::{
     CheckState, DiagnosticsSummary, RunStatus, WorkspaceState,
 };
@@ -44,14 +46,14 @@ const ROW: RowPad = RowPad {
 };
 const RULE: f32 = 1.0;
 
-pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
+pub(in crate::ui) fn show(
+    ui: &mut Ui,
+    device: Option<&str>,
+    ws: &WorkspaceState,
+) -> Option<Intent> {
     let p = theme::palette(ui);
     let run = &ws.diagnostics;
-    let source = page
-        .choice
-        .source
-        .as_deref()
-        .and_then(|id| ws.devices.iter().find(|d| d.id == id));
+    let source = device.and_then(|id| ws.devices.iter().find(|d| d.id == id));
     let name = source.map_or("—", |d| d.name.as_str());
     let summary = run.summary();
     let mut intent = None;

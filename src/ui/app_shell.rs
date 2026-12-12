@@ -271,9 +271,11 @@ impl Shell {
                     });
                 }
             }
+            // The mockup's `d.diag`: select, reset the shared run to idle, and open the
+            // page, whose Run diagnostics starts it.
             Intent::OpenDiagnostics(id) => {
                 ws.select_device(&id);
-                ws.start_diagnostics(&id);
+                ws.reset_diagnostics();
                 self.go(Route::new(Page::Devices, "diagnostics"));
             }
             Intent::SelectDevice(id) => ws.select_device(&id),
@@ -2273,6 +2275,24 @@ mod tests {
         assert!(!ws.state().scan.stale);
         shell.apply(Intent::SourceChanged, &mut ws);
         assert_eq!(ws.state().scan.status, RunStatus::Idle);
+    }
+
+    /// Opening a device's diagnostics from Device Manager selects it, resets the shared
+    /// run to idle, and opens the Devices group's Diagnostics (the mockup's `d.diag`:
+    /// `selDev`, `resetSim('diag')`, `go`).
+    #[test]
+    fn opening_device_diagnostics_selects_resets_and_routes() {
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        shell.apply(Intent::StartDiagnostics("d1".into()), &mut ws);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
+        shell.apply(Intent::OpenDiagnostics("d2".into()), &mut ws);
+        assert_eq!(ws.state().selected_device, "d2");
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+        assert_eq!(shell.route, Route::new(Page::Devices, "diagnostics"));
+        // The page's Run diagnostics starts the selected device's run.
+        shell.apply(Intent::StartDiagnostics("d2".into()), &mut ws);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Running);
     }
 
     /// The selection lives in the workspace: a new source keeps it (`setSrc`), a new

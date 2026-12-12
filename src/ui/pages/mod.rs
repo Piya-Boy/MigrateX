@@ -206,6 +206,10 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
             device_details::show(ui, &mut pages.device_details, ws)
         }
         Page::Devices if route.sub == "discovery" => discovery::show(ui, &mut pages.discovery, ws),
+        Page::Devices if route.sub == "diagnostics" => {
+            let selected = Some(ws.selected_device.as_str()).filter(|s| !s.is_empty());
+            migration::diagnostics::show(ui, selected, ws)
+        }
         _ => {
             placeholder(ui, route);
             None
@@ -333,5 +337,131 @@ pub fn device_icon(kind: DeviceKind) -> Icon {
         DeviceKind::Laptop => Icon::Laptop,
         DeviceKind::Server => Icon::Server,
         DeviceKind::Drive => Icon::Drive,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::epaint::Shape;
+    use eframe::egui::{
+        Align, Context, FullOutput, Layout, RawInput, Rect, ThemePreference, UiBuilder, pos2, vec2,
+    };
+
+    use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::Workspace;
+    use crate::ui::pages::test_support::texts;
+
+    /// The 1152px page at the 1440 window.
+    const PAGE: f32 = 1152.0;
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        ctx
+    }
+
+    fn run(
+        ctx: &Context,
+        route: Route,
+        pages: &mut Pages,
+        ws: &WorkspaceState,
+        events: Vec<eframe::egui::Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 3000.0));
+        let input = RawInput {
+            screen_rect: Some(window),
+            events,
+            ..Default::default()
+        };
+        let mut intent = None;
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut col = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 3000.0)))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            col.set_width(PAGE);
+            intent = show(&mut col, route, pages, ws);
+        });
+        out.textures_delta.clear();
+        (out, intent)
+    }
+
+    fn texts_of(route: Route, pages: &mut Pages, ws: &WorkspaceState) -> Vec<String> {
+        let ctx = ctx();
+        run(&ctx, route, pages, ws, vec![]);
+        let (out, _) = run(&ctx, route, pages, ws, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        texts(&s).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Clicks `at` on a settled page, and returns what the click asked for.
+    fn click(
+        route: Route,
+        pages: &mut Pages,
+        ws: &WorkspaceState,
+        at: eframe::egui::Pos2,
+    ) -> Option<Intent> {
+        use eframe::egui::{Event, Modifiers, PointerButton};
+        let ctx = ctx();
+        run(&ctx, route, pages, ws, vec![]);
+        run(&ctx, route, pages, ws, vec![]);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let (_, intent) = run(&ctx, route, pages, ws, events);
+            if intent.is_some() {
+                return intent;
+            }
+        }
+        None
+    }
+
+    /// The Devices group's Diagnostics view shows the same Read-only Diagnostics page
+    /// for the selected device (the mockup's `selDevice`), and its Run diagnostics
+    /// starts that device's run. Without a device the header names nobody.
+    #[test]
+    fn device_diagnostics_shows_the_selected_device() {
+        let route = Route::new(Page::Devices, "diagnostics");
+        let ws = SimulatedWorkspace::new(1);
+        let state = ws.state();
+        // A state without a selection names nobody; the fixture itself starts with
+        // WORKSTATION-OLD selected, as the mockup's `selDevice` does.
+        let mut none = state.clone();
+        none.selected_device.clear();
+        let mut pages = Pages::default();
+        let t = texts_of(route, &mut pages, &none);
+        assert!(t.iter().any(|s| s == "Read-only Diagnostics"));
+        assert!(t.iter().any(|s| s.starts_with("Read-only checks on —")));
+        // With a device selected, the header names it and Run diagnostics starts its
+        // run.
+        let mut pages = Pages::default();
+        let t = texts_of(route, &mut pages, state);
+        assert!(
+            t.iter()
+                .any(|s| s.starts_with("Read-only checks on WORKSTATION-OLD"))
+        );
+        assert!(t.iter().any(|s| s == "Diagnostics have not run yet"));
+        let (out, _) = run(&ctx(), route, &mut pages, state, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let mut buttons: Vec<Rect> = crate::ui::pages::test_support::rects(&s)
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.top() < 40.0)
+            .collect();
+        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        buttons.dedup();
+        assert_eq!(buttons.len(), 1, "the header has Run diagnostics");
+        let intent = click(route, &mut pages, state, buttons[0].center());
+        assert_eq!(intent, Some(Intent::StartDiagnostics("d1".to_owned())));
     }
 }

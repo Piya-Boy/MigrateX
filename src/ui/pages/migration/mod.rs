@@ -8,7 +8,9 @@ mod backup;
 mod confirm;
 mod conflicts;
 mod deps;
-mod diagnostics;
+/// Read-only Diagnostics: the mockup shows the same component in the wizard (its
+/// source) and in the Devices group (the selected device).
+pub(in crate::ui) mod diagnostics;
 mod items;
 mod methods;
 mod package;
@@ -329,7 +331,7 @@ pub fn show(
     }
     let step = match route.sub {
         "start" => start::show(ui, page, ws),
-        "diagnostics" => diagnostics::show(ui, page, ws),
+        "diagnostics" => diagnostics::show(ui, page.choice.source.as_deref(), ws),
         "scan" => scanner::show(ui, page, ws),
         "items" => items::show(ui, page, ws),
         "methods" => methods::show(ui, ws),
