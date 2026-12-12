@@ -127,8 +127,9 @@ impl MigrationPlan {
         self.blockers(snapshot).is_empty()
     }
 
-    /// Whether each migrated item is still a usable finding in `snapshot`.
-    fn snapshot_blockers(&self, snapshot: &ScanSnapshot) -> Vec<PlanBlocker> {
+    /// Whether each migrated item is still a usable finding in `snapshot`: the part
+    /// of [`MigrationPlan::blockers`] that packaging also checks.
+    pub fn snapshot_blockers(&self, snapshot: &ScanSnapshot) -> Vec<PlanBlocker> {
         if snapshot.device() != &self.source.id {
             return vec![PlanBlocker::SnapshotOfAnotherDevice];
         }
