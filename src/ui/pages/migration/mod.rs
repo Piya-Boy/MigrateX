@@ -8,7 +8,9 @@ mod backup;
 mod confirm;
 mod conflicts;
 mod deps;
-mod diagnostics;
+/// Read-only Diagnostics: the mockup shows the same component in the wizard (its
+/// source) and in the Devices group (the selected device).
+pub(in crate::ui) mod diagnostics;
 mod items;
 mod methods;
 mod package;
@@ -88,6 +90,29 @@ impl MigrationPage {
     /// Starts over (`newMigration`): no approval, back to the first step's picks.
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Starts over with this device as the source (Device Details' Use as source,
+    /// `useSrc`): the wizard resets, the first picks are made, then the source is the
+    /// device the user named.
+    pub fn use_as_source(&mut self, ws: &WorkspaceState, id: &str) {
+        self.reset();
+        self.seed(ws);
+        self.choice.source = Some(id.to_owned());
+    }
+
+    /// Starts over with this device as the destination (Use as destination, `useDst`).
+    pub fn use_as_destination(&mut self, ws: &WorkspaceState, id: &str) {
+        self.reset();
+        self.seed(ws);
+        self.choice.destination = Some(id.to_owned());
+    }
+
+    /// Points the wizard at this device without starting over (Device Details' Open
+    /// Application Scanner, `rescan`): the first picks, then this source.
+    pub fn scan_from(&mut self, ws: &WorkspaceState, id: &str) {
+        self.seed(ws);
+        self.choice.source = Some(id.to_owned());
     }
 
     /// Catches up with the route shown: reaching a step by any route counts (`nav`
@@ -306,7 +331,7 @@ pub fn show(
     }
     let step = match route.sub {
         "start" => start::show(ui, page, ws),
-        "diagnostics" => diagnostics::show(ui, page, ws),
+        "diagnostics" => diagnostics::show(ui, page.choice.source.as_deref(), ws),
         "scan" => scanner::show(ui, page, ws),
         "items" => items::show(ui, page, ws),
         "methods" => methods::show(ui, ws),

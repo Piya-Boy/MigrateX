@@ -1,6 +1,9 @@
 //! One module per application page.
 
 pub mod dashboard;
+pub mod device_details;
+pub mod devices;
+pub mod discovery;
 pub mod jobs;
 pub mod migration;
 #[cfg(test)]
@@ -9,7 +12,7 @@ pub mod test_support;
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::application::services::workspace::{
-    ConflictResolution, Decision, DeviceKind, Method, WorkspaceState,
+    ConflictResolution, Decision, DeviceKind, Method, NewDevice, WorkspaceState,
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
@@ -74,6 +77,38 @@ pub enum Intent {
     Confirm(Confirmation),
     /// Run the read-only diagnostics of this device (`run('diag')`).
     StartDiagnostics(String),
+    /// Connect or disconnect this device from Device Manager (`devAct(id, 'toggle')`).
+    ToggleDevice(String),
+    /// Remove this device's trust once confirmed (`devAct(id, 'untrust')`): it is gone
+    /// until it is paired again.
+    UntrustDevice(String),
+    /// Add a device entered by hand in Add device (`addDevice`). It stays untrusted and
+    /// offline until it is paired (`SECURITY.md` §5.2).
+    AddDevice(NewDevice),
+    /// Scan the local network for MigrateX devices (`run('disc')`, Scan network / Scan
+    /// again). Discovery only lists hosts; it never connects or installs anything.
+    StartDiscovery,
+    /// Drop this discovered host without pairing it (`unfound`, Ignore). Another scan
+    /// finds it again.
+    IgnoreFound(String),
+    /// Pair this discovered host after its code matched on both PCs (`pair.confirm`):
+    /// it joins the devices trusted and online — a completed pairing is what sets trust
+    /// (`SECURITY.md` §5.2).
+    PairDevice(String),
+    /// Select this device and open its details (`selDev`, then `openDev`).
+    OpenDevice(String),
+    /// Select this device and run its read-only diagnostics from Device Manager
+    /// (`selDev`, `resetSim('diag')`, then `go('devices', 'diagnostics')`).
+    OpenDiagnostics(String),
+    /// Show this device on Details (the page's Device select, `selDev`).
+    SelectDevice(String),
+    /// Start a new migration from this device (Details' Use as source, `useSrc`).
+    MigrateFrom(String),
+    /// Start a new migration to this device (Use as destination, `useDst`).
+    MigrateTo(String),
+    /// Point the wizard at this device and open its Application Scanner (Snapshot's
+    /// Open Application Scanner, `rescan`: `setSrc`, then `go('migration', 'scan')`).
+    ScanSource(String),
     /// Validate the package for this destination (`run('val')`, Validate again).
     StartValidation(Option<String>),
     /// The source changed (`setSrc`): forget its diagnostics and scan.
@@ -132,12 +167,17 @@ pub enum Confirmation {
     CancelListed(String),
     /// Roll back what the followed job changed on the destination (Results' `rollback`).
     RollBack,
+    /// Forget this Device Manager row's trust (`untrust`).
+    RemoveTrust(String),
 }
 
 /// The pages' view state, kept while the user moves between them.
 #[derive(Default)]
 pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
+    pub devices: devices::DevicesView,
+    pub device_details: device_details::DetailsView,
+    pub discovery: discovery::DiscoveryView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -147,10 +187,29 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Jobs {
         pages.jobs.leave();
     }
+    // The mockup remounts the Devices components on every visit: their views start over.
+    if route.page != Page::Devices || route.sub != "manager" {
+        pages.devices = devices::DevicesView::default();
+    }
+    if route.page != Page::Devices || route.sub != "details" {
+        pages.device_details = device_details::DetailsView::default();
+    }
+    if route.page != Page::Devices || route.sub != "discovery" {
+        pages.discovery = discovery::DiscoveryView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
+        Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
+        Page::Devices if route.sub == "details" => {
+            device_details::show(ui, &mut pages.device_details, ws)
+        }
+        Page::Devices if route.sub == "discovery" => discovery::show(ui, &mut pages.discovery, ws),
+        Page::Devices if route.sub == "diagnostics" => {
+            let selected = Some(ws.selected_device.as_str()).filter(|s| !s.is_empty());
+            migration::diagnostics::show(ui, selected, ws)
+        }
         _ => {
             placeholder(ui, route);
             None
@@ -181,24 +240,45 @@ fn placeholder(ui: &mut Ui, route: Route) {
 /// is present but empty still wraps (Edge gives it its own line); a `.ph` without one
 /// uses `page_title`.
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: impl FnMut(&mut Ui)) {
-    header(ui, title, subtitle, Some(actions));
+    header(ui, None, title, subtitle, Some(actions));
+}
+
+/// `.ph` whose title block leads with a 40px device tile (Device Details): the tile
+/// centers on the title and subtitle, 12px before them.
+pub fn page_header_icon(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    subtitle: &[Run<'_>],
+    actions: impl FnMut(&mut Ui),
+) {
+    header(ui, Some(icon), title, subtitle, Some(actions));
 }
 
 /// `.ph` with only the title block (no `.ph-a`): nothing wraps under the subtitle.
 pub fn page_title(ui: &mut Ui, title: &str, subtitle: &[Run<'_>]) {
-    header(ui, title, subtitle, None::<fn(&mut Ui)>);
+    header(ui, None, title, subtitle, None::<fn(&mut Ui)>);
 }
 
-fn header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: Option<impl FnMut(&mut Ui)>) {
+fn header(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    title: &str,
+    subtitle: &[Run<'_>],
+    actions: Option<impl FnMut(&mut Ui)>,
+) {
     let has_actions = actions.is_some();
     let mut actions = actions;
     let p = theme::palette(ui);
     let width = ui.available_width();
-    let natural = typography::T_SUB
-        .rich(ui, subtitle, p.text2, None)
-        .size()
-        .x
-        .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
+    // The tile and its 12px gap (Device Details' `.row` style).
+    let lead = icon.map_or(0.0, |_| 40.0 + 12.0);
+    let natural = lead
+        + typography::T_SUB
+            .rich(ui, subtitle, p.text2, None)
+            .size()
+            .x
+            .max(typography::T_PAGE.galley(ui, title, p.text, None).size().x);
     let mut actions = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing = vec2(SPACE_2, 0.0);
         if let Some(actions) = actions.as_mut() {
@@ -211,16 +291,25 @@ fn header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: Option<impl F
     let block_width = natural.min(width);
     let top = ui.cursor().top();
     let left = ui.cursor().left();
-    let block =
-        ui.allocate_ui_with_layout(vec2(block_width, 0.0), Layout::top_down(Align::Min), |ui| {
+    let block = ui.allocate_ui_with_layout(
+        vec2(block_width, 0.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
             ui.set_width(block_width);
-            ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
-            text::text(ui, typography::T_PAGE, p.text, title);
-            let wrap = (block_width < natural).then_some(block_width);
-            let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
-            let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
-            ui.painter().galley(rect.min, sub, p.text2);
-        });
+            if let Some(icon) = icon {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                surface::ico(ui, Tone::Neutral, icon, 40.0, 20.0);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
+                text::text(ui, typography::T_PAGE, p.text, title);
+                let wrap = (block_width < natural).then_some(block_width - lead);
+                let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
+                let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
+                ui.painter().galley(rect.min, sub, p.text2);
+            });
+        },
+    );
     let actions_rect = if one_line {
         Rect::from_min_size(pos2(left + width - actions_size.x, top), actions_size)
     } else {
@@ -248,5 +337,131 @@ pub fn device_icon(kind: DeviceKind) -> Icon {
         DeviceKind::Laptop => Icon::Laptop,
         DeviceKind::Server => Icon::Server,
         DeviceKind::Drive => Icon::Drive,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::epaint::Shape;
+    use eframe::egui::{
+        Align, Context, FullOutput, Layout, RawInput, Rect, ThemePreference, UiBuilder, pos2, vec2,
+    };
+
+    use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::Workspace;
+    use crate::ui::pages::test_support::texts;
+
+    /// The 1152px page at the 1440 window.
+    const PAGE: f32 = 1152.0;
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        ctx
+    }
+
+    fn run(
+        ctx: &Context,
+        route: Route,
+        pages: &mut Pages,
+        ws: &WorkspaceState,
+        events: Vec<eframe::egui::Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 3000.0));
+        let input = RawInput {
+            screen_rect: Some(window),
+            events,
+            ..Default::default()
+        };
+        let mut intent = None;
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut col = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 3000.0)))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            col.set_width(PAGE);
+            intent = show(&mut col, route, pages, ws);
+        });
+        out.textures_delta.clear();
+        (out, intent)
+    }
+
+    fn texts_of(route: Route, pages: &mut Pages, ws: &WorkspaceState) -> Vec<String> {
+        let ctx = ctx();
+        run(&ctx, route, pages, ws, vec![]);
+        let (out, _) = run(&ctx, route, pages, ws, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        texts(&s).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Clicks `at` on a settled page, and returns what the click asked for.
+    fn click(
+        route: Route,
+        pages: &mut Pages,
+        ws: &WorkspaceState,
+        at: eframe::egui::Pos2,
+    ) -> Option<Intent> {
+        use eframe::egui::{Event, Modifiers, PointerButton};
+        let ctx = ctx();
+        run(&ctx, route, pages, ws, vec![]);
+        run(&ctx, route, pages, ws, vec![]);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let (_, intent) = run(&ctx, route, pages, ws, events);
+            if intent.is_some() {
+                return intent;
+            }
+        }
+        None
+    }
+
+    /// The Devices group's Diagnostics view shows the same Read-only Diagnostics page
+    /// for the selected device (the mockup's `selDevice`), and its Run diagnostics
+    /// starts that device's run. Without a device the header names nobody.
+    #[test]
+    fn device_diagnostics_shows_the_selected_device() {
+        let route = Route::new(Page::Devices, "diagnostics");
+        let ws = SimulatedWorkspace::new(1);
+        let state = ws.state();
+        // A state without a selection names nobody; the fixture itself starts with
+        // WORKSTATION-OLD selected, as the mockup's `selDevice` does.
+        let mut none = state.clone();
+        none.selected_device.clear();
+        let mut pages = Pages::default();
+        let t = texts_of(route, &mut pages, &none);
+        assert!(t.iter().any(|s| s == "Read-only Diagnostics"));
+        assert!(t.iter().any(|s| s.starts_with("Read-only checks on —")));
+        // With a device selected, the header names it and Run diagnostics starts its
+        // run.
+        let mut pages = Pages::default();
+        let t = texts_of(route, &mut pages, state);
+        assert!(
+            t.iter()
+                .any(|s| s.starts_with("Read-only checks on WORKSTATION-OLD"))
+        );
+        assert!(t.iter().any(|s| s == "Diagnostics have not run yet"));
+        let (out, _) = run(&ctx(), route, &mut pages, state, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let mut buttons: Vec<Rect> = crate::ui::pages::test_support::rects(&s)
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.top() < 40.0)
+            .collect();
+        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        buttons.dedup();
+        assert_eq!(buttons.len(), 1, "the header has Run diagnostics");
+        let intent = click(route, &mut pages, state, buttons[0].center());
+        assert_eq!(intent, Some(Intent::StartDiagnostics("d1".to_owned())));
     }
 }

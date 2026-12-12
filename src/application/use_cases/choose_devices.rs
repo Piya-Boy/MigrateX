@@ -126,6 +126,8 @@ mod tests {
             agent: String::new(),
             snapshot: String::new(),
             free_gb,
+            seen: "Now".into(),
+            trusted: true,
         }
     }
 

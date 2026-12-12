@@ -2,7 +2,7 @@
 //! a finished job, item by item. A result is only called Passed when it was checked;
 //! guided items cannot be, so they stay Unverified.
 
-use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, Vec2, vec2};
+use eframe::egui::{Ui, Vec2, vec2};
 
 use super::preview::NAME;
 use super::progress::focused;
@@ -38,10 +38,8 @@ const STATS: usize = 4;
 /// its caption.
 const TOOLBAR_GAP: f32 = SPACE_2;
 const CHIP_GAP: f32 = 6.0;
-const CHIP_HEIGHT: f32 = 26.0;
 const BAR_WIDTH: f32 = 180.0;
 const BAR_HEIGHT: f32 = 6.0;
-const CAPTION_HEIGHT: f32 = 16.0;
 /// The Detail cells' `max-width:380px`.
 const DETAIL_MAX: f32 = 380.0;
 const COLUMNS: [Col; 4] = [Col::AUTO, Col::AUTO, Col::AUTO, Col::AUTO.max(DETAIL_MAX)];
@@ -318,106 +316,31 @@ fn stats(ui: &mut Ui, counts: [usize; STATS]) {
     );
 }
 
-/// Item indices of the toolbar's flex lines (`flex-wrap`): an item joins the line while
-/// it fits `gap` after the one before.
-fn flow(widths: &[f32], gap: f32, available: f32) -> Vec<Vec<usize>> {
-    let mut lines: Vec<Vec<usize>> = Vec::new();
-    let mut x = 0.0;
-    for (i, width) in widths.iter().enumerate() {
-        match lines.last_mut() {
-            Some(line) if x + gap + width <= available => {
-                line.push(i);
-                x += gap + width;
-            }
-            _ => {
-                lines.push(vec![i]);
-                x = *width;
-            }
-        }
-    }
-    lines
-}
-
 /// The filter chips, then (past a `.sp` that takes the spare width) the progress bar and
 /// its caption. When they do not fit on one line the flex row wraps, 8px below.
 fn toolbar(ui: &mut Ui, view: &mut VerifyView, counts: [usize; 6], percent: f32, caption: &str) {
     let p = theme::palette(ui);
-    let chips = |ui: &mut Ui, view: &mut VerifyView| {
-        ui.spacing_mut().item_spacing.x = CHIP_GAP;
-        for (filter, n) in Filter::ALL.into_iter().zip(counts) {
-            let on = view.filter == filter;
-            if badge::chip_tally(ui, filter.label(), &n.to_string(), on).clicked() {
-                view.filter = filter;
-            }
-        }
-    };
-    let mut measure = ui.new_child(
-        UiBuilder::new()
-            .id_salt("verify-chips-measure")
-            .layout(Layout::left_to_right(Align::Center))
-            .invisible(),
-    );
-    chips(&mut measure, &mut VerifyView::default());
-    let chips_width = measure.min_rect().width();
-    let caption_width = typography::T_CAP
-        .galley(ui, caption, p.text3, None)
-        .size()
-        .x;
     // The chips, the `.sp` (no width of its own), the bar, the caption.
-    let widths = [chips_width, 0.0, BAR_WIDTH, caption_width];
-    let heights = [CHIP_HEIGHT, 0.0, BAR_HEIGHT, CAPTION_HEIGHT];
-    let origin = ui.cursor().min;
-    let available = ui.available_width();
-    let mut y = 0.0;
-    for (n, line) in flow(&widths, TOOLBAR_GAP, available).iter().enumerate() {
-        if n > 0 {
-            y += TOOLBAR_GAP;
-        }
-        let height = line.iter().map(|&i| heights[i]).fold(0.0, f32::max);
-        // From the `.sp` on, items sit against the right edge.
-        let spacer = line.iter().position(|&i| i == 1);
-        let mut left = 0.0;
-        let mut places = Vec::new();
-        for (k, &i) in line.iter().enumerate() {
-            let x = if spacer.is_some_and(|s| k > s) {
-                let rest: f32 = line[k..].iter().map(|&j| widths[j]).sum::<f32>()
-                    + (line.len() - 1 - k) as f32 * TOOLBAR_GAP;
-                available - rest
-            } else {
-                let x = left;
-                left += widths[i] + TOOLBAR_GAP;
-                x
-            };
-            places.push((i, x));
-        }
-        for (i, x) in places {
-            if i == 1 {
-                continue;
-            }
-            let size = vec2(widths[i], heights[i]);
-            let at = origin + vec2(x, y + (height - size.y) / 2.0);
-            let mut cell = ui.new_child(
-                UiBuilder::new()
-                    .id_salt(("verify-toolbar", i))
-                    .max_rect(Rect::from_min_size(at, size))
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            match i {
-                0 => chips(&mut cell, view),
-                2 => {
-                    surface::bar(&mut cell, percent, Tone::Neutral, false);
-                }
-                _ => {
-                    text::text(&mut cell, typography::T_CAP, p.text3, caption);
+    surface::wrap_row_with(ui, TOOLBAR_GAP, 4, Some(1), |i, ui| match i {
+        0 => {
+            ui.spacing_mut().item_spacing.x = CHIP_GAP;
+            for (filter, n) in Filter::ALL.into_iter().zip(counts) {
+                let on = view.filter == filter;
+                if badge::chip_tally(ui, filter.label(), &n.to_string(), on).clicked() {
+                    view.filter = filter;
                 }
             }
         }
-        y += height;
-    }
-    ui.allocate_rect(
-        Rect::from_min_size(origin, vec2(available, y)),
-        Sense::hover(),
-    );
+        2 => {
+            ui.allocate_ui(vec2(BAR_WIDTH, BAR_HEIGHT), |ui| {
+                surface::bar(ui, percent, Tone::Neutral, false);
+            });
+        }
+        3 => {
+            text::text(ui, typography::T_CAP, p.text3, caption);
+        }
+        _ => {}
+    });
 }
 
 /// The checked items: name over method, what was checked, the result, and why.

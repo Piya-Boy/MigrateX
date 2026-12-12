@@ -70,6 +70,25 @@ impl fmt::Display for DeviceRegistryError {
 
 impl std::error::Error for DeviceRegistryError {}
 
+/// The IPv4 address of a device entered by hand, or `InvalidAddress`. Addresses that
+/// cannot be another device are refused: loopback is this computer under a second id,
+/// which would slip past the plan's same-device check and make the source a restore
+/// target. Link-local stays allowed: direct cables use it.
+pub fn parse_manual_address(text: &str) -> Result<Ipv4Addr, DeviceRegistryError> {
+    let address: Ipv4Addr = text
+        .trim()
+        .parse()
+        .map_err(|_| DeviceRegistryError::InvalidAddress)?;
+    if address.is_loopback()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        || address.is_multicast()
+    {
+        return Err(DeviceRegistryError::InvalidAddress);
+    }
+    Ok(address)
+}
+
 const LOCAL_ID: &str = "local";
 
 /// Registered devices. This computer is always the first entry.
@@ -108,21 +127,7 @@ impl DeviceRegistry {
         if name.is_empty() {
             return Err(DeviceRegistryError::BlankName);
         }
-        let address: Ipv4Addr = entry
-            .address
-            .trim()
-            .parse()
-            .map_err(|_| DeviceRegistryError::InvalidAddress)?;
-        // Addresses that cannot be another device. Loopback is this computer under a
-        // second id, which would slip past the plan's same-device check and make the
-        // source a restore target. Link-local stays allowed: direct cables use it.
-        if address.is_loopback()
-            || address.is_unspecified()
-            || address.is_broadcast()
-            || address.is_multicast()
-        {
-            return Err(DeviceRegistryError::InvalidAddress);
-        }
+        let address = parse_manual_address(&entry.address)?;
         if !matches!(entry.role, DeviceRole::Source | DeviceRole::Destination) {
             return Err(DeviceRegistryError::UnsupportedRole(entry.role));
         }

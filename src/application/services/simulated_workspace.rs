@@ -3,14 +3,17 @@
 //! once a second as the shell mockup's `tick()` does (`Main.dc.html`). Everything here is
 //! simulated, and the UI says so.
 
+use super::device_registry::parse_manual_address;
+use super::workspace::DISCOVERY_STEPS;
 use super::workspace::{
     ActivityEvent, AgentSummary, CHECKPOINT_CHECKS, CatalogItem, CategoryKind, CheckOutcome,
-    Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceKind, DeviceRole,
-    DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, ItemOutcome, JobRun, JobStatus,
-    JobSummary, Method, Metric, Metrics, Notice, PackageSummary, PackageValidation, PluginUpdate,
-    Risk, RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
-    ValidationOutcome, Workspace, WorkspaceState, active_conflicts, format_size, is_finished,
-    is_recoverable, item_outcome, job_results, needed_dependencies, safest, start_blocker,
+    Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceDetails, DeviceKind,
+    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice, ItemOutcome,
+    JobRun, JobStatus, JobSummary, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
+    PackageSummary, PackageValidation, PluginUpdate, Risk, RunStatus, Scan, ScanCategory,
+    StartBlocker, Support, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace,
+    WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable, item_outcome,
+    job_results, needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -47,6 +50,7 @@ struct DeviceFixture {
     snapshot: &'static str,
     /// The first disk's size less its use, in GB.
     free_gb: u64,
+    seen: &'static str,
 }
 
 struct PackageFixture {
@@ -55,6 +59,77 @@ struct PackageFixture {
     created: &'static str,
     validation: Validation,
 }
+
+/// What Details shows about a fixture device (`selDevice`'s fields the summary rows do
+/// not carry), verbatim from the mockup's device objects.
+struct DetailsFixture {
+    id: &'static str,
+    cpu: &'static str,
+    ram: &'static str,
+    gpu: &'static str,
+    /// (label, kind, size GB, used GB), primary first.
+    volumes: &'static [(&'static str, &'static str, u64, u64)],
+    apps: u32,
+    /// An update waiting for a restart, `No` when none.
+    pending_restart: &'static str,
+}
+
+const DETAILS: [DetailsFixture; 6] = [
+    DetailsFixture {
+        id: "d1",
+        cpu: "Intel Core i7-8700 (6C/12T)",
+        ram: "16 GB DDR4",
+        gpu: "NVIDIA GTX 1060 6 GB",
+        volumes: &[("C:", "SSD", 512, 318), ("D:", "HDD", 1000, 412)],
+        apps: 142,
+        pending_restart: "Yes (KB5034441)",
+    },
+    DetailsFixture {
+        id: "d2",
+        cpu: "Intel Core i5-1235U (10C/12T)",
+        ram: "16 GB LPDDR5",
+        gpu: "Intel Iris Xe",
+        volumes: &[("C:", "NVMe", 512, 241)],
+        apps: 98,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d3",
+        cpu: "AMD Ryzen 7 7700 (8C/16T)",
+        ram: "32 GB DDR5",
+        gpu: "NVIDIA RTX 4070",
+        volumes: &[("C:", "NVMe", 1000, 86)],
+        apps: 61,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d4",
+        cpu: "AMD Ryzen 9 7950X (16C/32T)",
+        ram: "64 GB DDR5",
+        gpu: "NVIDIA RTX 4080",
+        volumes: &[("C:", "NVMe", 2000, 410)],
+        apps: 74,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d5",
+        cpu: "—",
+        ram: "—",
+        gpu: "—",
+        volumes: &[("\\\\NAS-DS920\\migratex", "RAID 5", 8000, 3100)],
+        apps: 0,
+        pending_restart: "No",
+    },
+    DetailsFixture {
+        id: "d6",
+        cpu: "—",
+        ram: "—",
+        gpu: "—",
+        volumes: &[("E:", "USB SSD", 1000, 214)],
+        apps: 0,
+        pending_restart: "No",
+    },
+];
 
 struct EventFixture {
     time: &'static str,
@@ -94,6 +169,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Running · v0.9.2",
         snapshot: "SNAP-0412 · today 13:48",
         free_gb: 194,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d2",
@@ -108,6 +184,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "On demand",
         snapshot: "SNAP-0388 · 3 Dec 09:10 (stale)",
         free_gb: 271,
+        seen: "Yesterday 18:40",
     },
     DeviceFixture {
         id: "d3",
@@ -122,6 +199,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Started for this session",
         snapshot: "SNAP-0413 · today 13:50",
         free_gb: 914,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d4",
@@ -136,6 +214,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Installed · v0.9.2",
         snapshot: "SNAP-0409 · 2 Dec 16:22",
         free_gb: 1590,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d5",
@@ -150,6 +229,7 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Not applicable",
         snapshot: "—",
         free_gb: 4900,
+        seen: "Now",
     },
     DeviceFixture {
         id: "d6",
@@ -164,8 +244,51 @@ const DEVICES: [DeviceFixture; 6] = [
         agent: "Not applicable",
         snapshot: "—",
         free_gb: 786,
+        seen: "Now",
     },
 ];
+
+/// A host discovery answer (`found`): announced itself, not yet paired.
+struct FoundFixture {
+    id: &'static str,
+    name: &'static str,
+    os: &'static str,
+    connection: &'static str,
+    address: &'static str,
+    agent: &'static str,
+    compatible: bool,
+}
+
+const FOUND: [FoundFixture; 3] = [
+    FoundFixture {
+        id: "f1",
+        name: "HOME-DESKTOP",
+        os: "Windows 10 Home",
+        connection: "LAN",
+        address: "192.168.1.58",
+        agent: "Not installed",
+        compatible: true,
+    },
+    FoundFixture {
+        id: "f2",
+        name: "SURFACE-PRO-9",
+        os: "Windows 11 Pro",
+        connection: "Wi-Fi",
+        address: "192.168.1.63",
+        agent: "Installed · v0.9.1",
+        compatible: true,
+    },
+    FoundFixture {
+        id: "f3",
+        name: "Unidentified host",
+        os: "Unknown",
+        connection: "LAN",
+        address: "192.168.1.77",
+        agent: "—",
+        compatible: false,
+    },
+];
+
 const PACKAGES: [PackageFixture; 5] = [
     PackageFixture {
         name: "dev-workstation-2026-11",
@@ -1012,6 +1135,42 @@ impl SimulatedWorkspace {
                     agent: d.agent.to_owned(),
                     snapshot: d.snapshot.to_owned(),
                     free_gb: d.free_gb,
+                    seen: d.seen.to_owned(),
+                    trusted: true,
+                })
+                .collect(),
+            details: DETAILS
+                .iter()
+                .map(|d| DeviceDetails {
+                    id: d.id.to_owned(),
+                    cpu: d.cpu.to_owned(),
+                    ram: d.ram.to_owned(),
+                    gpu: d.gpu.to_owned(),
+                    volumes: d
+                        .volumes
+                        .iter()
+                        .map(|(label, kind, size, used)| Volume {
+                            label: (*label).to_owned(),
+                            kind: (*kind).to_owned(),
+                            size_gb: *size,
+                            used_gb: *used,
+                        })
+                        .collect(),
+                    apps: d.apps,
+                    pending_restart: d.pending_restart.to_owned(),
+                })
+                .collect(),
+            discovery: JobRun::default(),
+            found: FOUND
+                .iter()
+                .map(|f| FoundDevice {
+                    id: f.id.to_owned(),
+                    name: f.name.to_owned(),
+                    os: f.os.to_owned(),
+                    connection: f.connection.to_owned(),
+                    address: f.address.to_owned(),
+                    agent: f.agent.to_owned(),
+                    compatible: f.compatible,
                 })
                 .collect(),
             packages: PACKAGES
@@ -1136,6 +1295,7 @@ impl SimulatedWorkspace {
             focus_job: FOCUS_JOB.to_owned(),
             speed: 1,
             parallel_jobs: 2,
+            selected_device: "d1".to_owned(),
             checkpoint_validation: JobRun::default(),
             verification: JobRun::default(),
             retried: vec![],
@@ -1248,6 +1408,30 @@ impl SimulatedWorkspace {
         }
     }
 
+    /// One probe a second until all are answered (`sims.disc`).
+    fn step_discovery(&mut self) {
+        if self.state.discovery.status != RunStatus::Running {
+            return;
+        }
+        let next = self.state.discovery.completed + 1;
+        if next >= DISCOVERY_STEPS {
+            self.state.discovery.status = RunStatus::Done;
+            self.state.discovery.completed = DISCOVERY_STEPS;
+        } else {
+            self.state.discovery.completed = next;
+        }
+    }
+
+    /// The next free `d<n>`: ids are never reused while a device holds them.
+    fn next_device_id(&self) -> u32 {
+        self.state
+            .devices
+            .iter()
+            .filter_map(|d| d.id.strip_prefix('d')?.parse::<u32>().ok())
+            .max()
+            .map_or(1, |n| n + 1)
+    }
+
     /// The agent's background tasks (`bgText`): the checkpoint writer and the hash
     /// indexer work only while a job runs.
     fn refresh_tasks(&mut self) {
@@ -1292,6 +1476,7 @@ impl SimulatedWorkspace {
         self.state.tick += 1;
         self.step_diagnostics();
         self.step_scan();
+        self.step_discovery();
         self.step_validation();
         self.step_checkpoint_validation();
         self.step_verification();
@@ -1516,6 +1701,111 @@ impl Workspace for SimulatedWorkspace {
         Some(Notice {
             text: RETRY_SUCCEEDED.to_owned(),
             kind: EventKind::Ok,
+        })
+    }
+
+    fn select_device(&mut self, id: &str) {
+        if self.state.devices.iter().any(|d| d.id == id) {
+            self.state.selected_device = id.to_owned();
+        }
+    }
+
+    fn toggle_device(&mut self, id: &str) -> Option<Notice> {
+        let device = self.state.devices.iter_mut().find(|d| d.id == id)?;
+        // `seen` reads as of the change: a device that just went offline was seen just
+        // now, one that just came online is here now.
+        device.seen = if device.online { "Just now" } else { "Now" }.to_owned();
+        device.online = !device.online;
+        Some(Notice {
+            text: "Connection state changed (simulated).".to_owned(),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn untrust_device(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.devices.iter().position(|d| d.id == id)?;
+        self.state.devices.remove(at);
+        self.state.details.retain(|d| d.id != id);
+        if self.state.selected_device == id {
+            self.state.selected_device = "d1".to_owned();
+        }
+        Some(Notice {
+            text: "Device removed from trusted devices.".to_owned(),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn add_device(&mut self, entry: NewDevice) -> Result<Notice, NewDeviceError> {
+        let name = entry.name.trim();
+        if name.is_empty() {
+            return Err(NewDeviceError::BlankName);
+        }
+        let address = parse_manual_address(&entry.address)
+            .map_err(|_| NewDeviceError::InvalidAddress)?
+            .to_string();
+        if entry.role == DeviceRole::Storage {
+            return Err(NewDeviceError::UnsupportedRole);
+        }
+        if self.state.devices.iter().any(|d| d.address == address) {
+            return Err(NewDeviceError::DuplicateAddress);
+        }
+        // The next free `d<n>`: ids are never reused while a device holds them.
+        let next = self.next_device_id();
+        let text = format!("{name} added. It stays untrusted until it is paired.");
+        self.state.devices.push(DeviceSummary {
+            id: format!("d{next}"),
+            name: name.to_owned(),
+            kind: DeviceKind::Desktop,
+            role: entry.role,
+            address,
+            connection: entry.connection,
+            online: false,
+            os: "Windows (not yet scanned)".to_owned(),
+            build: "—".to_owned(),
+            agent: "Not installed".to_owned(),
+            snapshot: "No snapshot yet".to_owned(),
+            free_gb: 0,
+            seen: "Never".to_owned(),
+            trusted: false,
+        });
+        Ok(Notice {
+            text,
+            kind: EventKind::Info,
+        })
+    }
+
+    fn start_discovery(&mut self) {
+        self.state.discovery.status = RunStatus::Running;
+        self.state.discovery.completed = 0;
+    }
+
+    fn ignore_found(&mut self, id: &str) {
+        self.state.found.retain(|f| f.id != id);
+    }
+
+    fn pair_device(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.found.iter().position(|f| f.id == id)?;
+        let found = self.state.found.remove(at);
+        let next = self.next_device_id();
+        self.state.devices.push(DeviceSummary {
+            id: format!("d{next}"),
+            name: found.name.clone(),
+            kind: DeviceKind::Desktop,
+            role: DeviceRole::Source,
+            address: found.address.clone(),
+            connection: found.connection.clone(),
+            online: true,
+            os: found.os.clone(),
+            build: "—".to_owned(),
+            agent: found.agent.clone(),
+            snapshot: "No snapshot yet".to_owned(),
+            free_gb: 0,
+            seen: "Now".to_owned(),
+            trusted: true,
+        });
+        Some(Notice {
+            text: format!("{} paired. It is trusted for migrations.", found.name),
+            kind: EventKind::Info,
         })
     }
 
