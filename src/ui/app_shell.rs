@@ -57,6 +57,9 @@ pub struct Shell {
     dialog: Option<Dialog>,
     pages: Pages,
     toasts: Vec<Toast>,
+    /// The workspace's Do not disturb (`settings.dnd`), mirrored so `tick` can hide
+    /// toasts: notifications still arrive on the page, only their popups stop.
+    do_not_disturb: bool,
     /// A press began on the top bar's free space: moving on drags the window.
     bar_press: bool,
 }
@@ -127,6 +130,7 @@ impl Default for Shell {
             dialog: None,
             pages: Pages::default(),
             toasts: Vec::new(),
+            do_not_disturb: false,
             bar_press: false,
         }
     }
@@ -162,16 +166,20 @@ impl Shell {
         self.pages.dashboard.layout = layout;
     }
 
-    /// `seconds` of data went by: toasts age, and `notices` arrive as new ones.
+    /// `seconds` of data went by: toasts age, and `notices` arrive as new ones. Under
+    /// Do not disturb the popups are hidden — the notifications page still receives
+    /// every event, and failed or interrupted jobs stay pinned there.
     pub fn tick(&mut self, seconds: u64, notices: Vec<Notice>) {
         self.toasts.retain_mut(|t| {
             t.ttl = t.ttl.saturating_sub(seconds);
             t.ttl > 0
         });
-        self.toasts.extend(notices.into_iter().map(|notice| Toast {
-            notice,
-            ttl: TOAST_TICKS,
-        }));
+        if !self.do_not_disturb {
+            self.toasts.extend(notices.into_iter().map(|notice| Toast {
+                notice,
+                ttl: TOAST_TICKS,
+            }));
+        }
     }
 
     /// Starts the migration Final Confirmation approved; the workspace refuses one that
@@ -491,6 +499,16 @@ impl Shell {
                 }
             }
             Intent::SetSpeed(speed) => ws.set_speed(speed),
+            Intent::SetDoNotDisturb(on) => {
+                ws.set_do_not_disturb(on);
+                self.do_not_disturb = on;
+            }
+            Intent::SetNotificationRead { id, unread } => {
+                ws.set_notification_read(&id, unread);
+            }
+            Intent::MarkAllNotificationsRead => ws.mark_all_notifications_read(),
+            Intent::ToggleNotificationPin(id) => ws.toggle_notification_pin(&id),
+            Intent::DeleteNotification(id) => ws.delete_notification(&id),
         }
     }
 
