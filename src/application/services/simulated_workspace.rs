@@ -10,11 +10,11 @@ use super::workspace::{
     CheckOutcome, Conflict, ConflictResolution, Decision, DepState, Dependency, DeviceDetails,
     DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice,
     ImportablePackage, ItemOutcome, JobRun, JobStatus, JobSummary, Method, Metric, Metrics,
-    NewDevice, NewDeviceError, Notice, PackageSummary, PackageValidation, PluginUpdate, Risk,
-    RunStatus, Scan, ScanCategory, StartBlocker, Support, Validation, ValidationCheck,
-    ValidationOutcome, Volume, Workspace, WorkspaceState, active_conflicts, format_size,
-    is_finished, is_recoverable, item_outcome, job_results, needed_dependencies, safest,
-    start_blocker,
+    NewDevice, NewDeviceError, Notice, Notification, NotificationKind, PackageSummary,
+    PackageValidation, PluginUpdate, Priority, Risk, RunStatus, Scan, ScanCategory, StartBlocker,
+    Support, TargetPage, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace,
+    WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable, item_outcome,
+    job_results, needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -583,6 +583,134 @@ const JOBS: [JobFixture; 9] = {
     ]
 };
 const PLUGIN_UPDATES: [(&str, &str); 1] = [("docker-image-exporter", "0.3.1-beta")];
+
+/// One notification fixture (`notifs` in `Notifications.dc.html`), minus the derived
+/// fields (`fw`, `bg`, the labels the `mk` view helper computes).
+struct NotifFixture {
+    id: &'static str,
+    kind: NotificationKind,
+    priority: Priority,
+    title: &'static str,
+    body: &'static str,
+    time: &'static str,
+    unread: bool,
+    pinned: bool,
+    target: (TargetPage, &'static str),
+}
+
+/// The Notifications page's rows (`notifs`), verbatim, newest last.
+const NOTIFS: [NotifFixture; 10] = [
+    NotifFixture {
+        id: "n1",
+        kind: NotificationKind::Job,
+        priority: Priority::High,
+        title: "Job MX-2038 interrupted",
+        body: "Destination connection lost at 61%. Checkpoint cp-12 is available for recovery.",
+        time: "14:31",
+        unread: true,
+        pinned: true,
+        target: (TargetPage::Migration, "recovery"),
+    },
+    NotifFixture {
+        id: "n2",
+        kind: NotificationKind::System,
+        priority: Priority::High,
+        title: "Backup volume at 82% capacity",
+        body: "E:\\MigrateX has 168 GB free. New migrations need up to 210 GB for backups.",
+        time: "14:10",
+        unread: true,
+        pinned: false,
+        target: (TargetPage::Settings, ""),
+    },
+    NotifFixture {
+        id: "n3",
+        kind: NotificationKind::Package,
+        priority: Priority::Medium,
+        title: "Package has never been validated",
+        body: "laptop-baseline-2026-10 is Unverified. Validate it before using it on a new destination.",
+        time: "13:52",
+        unread: true,
+        pinned: false,
+        target: (TargetPage::Packages, ""),
+    },
+    NotifFixture {
+        id: "n4",
+        kind: NotificationKind::Device,
+        priority: Priority::Medium,
+        title: "DEV-LAPTOP-2022 went offline",
+        body: "Last seen yesterday 18:40 over Wi-Fi. Its scan snapshot is now stale.",
+        time: "Yesterday",
+        unread: true,
+        pinned: false,
+        target: (TargetPage::Devices, "manager"),
+    },
+    NotifFixture {
+        id: "n5",
+        kind: NotificationKind::Plugin,
+        priority: Priority::Low,
+        title: "Plugin update available",
+        body: "docker-image-exporter 0.3.1-beta. Updates are never installed without your approval.",
+        time: "Yesterday",
+        unread: false,
+        pinned: false,
+        target: (TargetPage::Plugins, ""),
+    },
+    NotifFixture {
+        id: "n6",
+        kind: NotificationKind::Job,
+        priority: Priority::Medium,
+        title: "MX-2039 completed with warnings",
+        body: "2 warnings: Python virtualenvs skipped, Chrome extensions need sign-in.",
+        time: "Yesterday",
+        unread: false,
+        pinned: false,
+        target: (TargetPage::Reports, ""),
+    },
+    NotifFixture {
+        id: "n7",
+        kind: NotificationKind::Job,
+        priority: Priority::Low,
+        title: "MX-2040 completed",
+        body: "38.4 GB copied and verified (12,480 files).",
+        time: "Today 10:02",
+        unread: false,
+        pinned: false,
+        target: (TargetPage::Reports, ""),
+    },
+    NotifFixture {
+        id: "n8",
+        kind: NotificationKind::Device,
+        priority: Priority::Low,
+        title: "WORKSTATION-NEW paired",
+        body: "Trusted over LAN. Agent starts on demand only.",
+        time: "2 Dec",
+        unread: false,
+        pinned: false,
+        target: (TargetPage::Devices, "manager"),
+    },
+    NotifFixture {
+        id: "n9",
+        kind: NotificationKind::System,
+        priority: Priority::Low,
+        title: "Agent updated to v0.9.2",
+        body: "Release notes: faster checkpoint writes, Thai path fixes.",
+        time: "1 Dec",
+        unread: false,
+        pinned: false,
+        target: (TargetPage::Settings, ""),
+    },
+    NotifFixture {
+        id: "n10",
+        kind: NotificationKind::System,
+        priority: Priority::Low,
+        title: "Scheduled diagnostics passed",
+        body: "Read-only diagnostics on WORKSTATION-OLD found no blocking issues.",
+        time: "30 Nov",
+        unread: false,
+        pinned: false,
+        target: (TargetPage::Devices, "diagnostics"),
+    },
+];
 const CPU: [f32; 30] = [
     28.214, 39.286, 37.143, 46.071, 47.5, 42.143, 40.714, 40.357, 35.357, 39.286, 34.286, 26.429,
     26.429, 23.214, 28.214, 31.786, 29.286, 22.5, 33.214, 37.857, 43.571, 44.286, 46.071, 46.429,
@@ -1298,6 +1426,21 @@ impl SimulatedWorkspace {
                 })
                 .collect(),
             unread_notifications: UNREAD,
+            notifications: NOTIFS
+                .iter()
+                .map(|n| Notification {
+                    id: n.id.to_owned(),
+                    kind: n.kind,
+                    priority: n.priority,
+                    title: n.title.to_owned(),
+                    body: n.body.to_owned(),
+                    time: n.time.to_owned(),
+                    unread: n.unread,
+                    pinned: n.pinned,
+                    target: n.target,
+                })
+                .collect(),
+            do_not_disturb: false,
             metrics: Metrics {
                 cpu: metric(&CPU, 100.0),
                 ram: metric(&RAM, 100.0),
@@ -2385,6 +2528,45 @@ impl Workspace for SimulatedWorkspace {
         let v = &mut self.state.validation;
         v.status = RunStatus::Idle;
         v.completed = 0;
+    }
+
+    fn set_do_not_disturb(&mut self, on: bool) {
+        self.state.do_not_disturb = on;
+    }
+
+    fn set_notification_read(&mut self, id: &str, unread: bool) {
+        let notification = match self.state.notifications.iter_mut().find(|n| n.id == id) {
+            Some(n) => n,
+            None => return,
+        };
+        if unread && !notification.unread {
+            self.state.unread_notifications += 1;
+        } else if !unread && notification.unread {
+            self.state.unread_notifications = self.state.unread_notifications.saturating_sub(1);
+        }
+        notification.unread = unread;
+    }
+
+    fn mark_all_notifications_read(&mut self) {
+        for n in &mut self.state.notifications {
+            n.unread = false;
+        }
+        self.state.unread_notifications = 0;
+    }
+
+    fn toggle_notification_pin(&mut self, id: &str) {
+        if let Some(n) = self.state.notifications.iter_mut().find(|n| n.id == id) {
+            n.pinned = !n.pinned;
+        }
+    }
+
+    fn delete_notification(&mut self, id: &str) {
+        if let Some(position) = self.state.notifications.iter().position(|n| n.id == id) {
+            let removed = self.state.notifications.remove(position);
+            if removed.unread {
+                self.state.unread_notifications = self.state.unread_notifications.saturating_sub(1);
+            }
+        }
     }
 }
 

@@ -6,6 +6,7 @@ pub mod devices;
 pub mod discovery;
 pub mod jobs;
 pub mod migration;
+pub mod notifications;
 pub mod packages;
 #[cfg(test)]
 pub mod test_support;
@@ -163,6 +164,20 @@ pub enum Intent {
         to: String,
         verify: bool,
     },
+    /// Turn Do not disturb on or off (`setting('dnd', …)`): toasts hide, notifications
+    /// still arrive here, and important items stay pinned.
+    SetDoNotDisturb(bool),
+    /// Mark this notification read or unread (`notifAct(id, 'read' | 'unread')`).
+    SetNotificationRead {
+        id: String,
+        unread: bool,
+    },
+    /// Mark every notification read (`notifAllRead`).
+    MarkAllNotificationsRead,
+    /// Pin or unpin this notification (`notifAct(id, 'pin')`).
+    ToggleNotificationPin(String),
+    /// Delete this notification (`notifAct(id, 'delete')`): it is gone from the list.
+    DeleteNotification(String),
 }
 
 /// What a confirmation dialog asks about.
@@ -198,6 +213,7 @@ pub struct Pages {
     pub devices: devices::DevicesView,
     pub device_details: device_details::DetailsView,
     pub discovery: discovery::DiscoveryView,
+    pub notifications: notifications::NotificationsView,
     pub packages: packages::PackagesView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
@@ -222,11 +238,16 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Packages {
         pages.packages = packages::PackagesView::default();
     }
+    // Notifications too: the filter and the open drawer do not follow the user out.
+    if route.page != Page::Notifications {
+        pages.notifications = notifications::NotificationsView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
         Page::Packages => packages::show(ui, &mut pages.packages, ws),
+        Page::Notifications => notifications::show(ui, &mut pages.notifications, ws),
         Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
         Page::Devices if route.sub == "details" => {
             device_details::show(ui, &mut pages.device_details, ws)

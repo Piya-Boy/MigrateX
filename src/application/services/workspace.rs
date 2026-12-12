@@ -547,6 +547,93 @@ pub struct PluginUpdate {
     pub version: String,
 }
 
+/// The priority a notification carries (`notifs[].prio`): it picks its badge and tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    High,
+    Medium,
+    Low,
+}
+
+impl Priority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
+        }
+    }
+}
+
+/// The area a notification comes from (`notifs[].type`): it names the row and picks
+/// its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationKind {
+    Job,
+    Device,
+    Package,
+    Plugin,
+    System,
+}
+
+impl NotificationKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Job => "Job",
+            Self::Device => "Device",
+            Self::Package => "Package",
+            Self::Plugin => "Plugin",
+            Self::System => "System",
+        }
+    }
+}
+
+/// One notification of the Notifications page (`notifs` in `Notifications.dc.html`):
+/// an event worth its own row, pinned or not until the user dismisses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notification {
+    /// `n1`, `n2`, … The page keeps it stable across ticks, unlike a list index.
+    pub id: String,
+    pub kind: NotificationKind,
+    pub priority: Priority,
+    pub title: String,
+    pub body: String,
+    /// `14:31`, `Yesterday`, `2 Dec`.
+    pub time: String,
+    pub unread: bool,
+    pub pinned: bool,
+    /// Where Open leads: the page and its sub screen (`go`).
+    pub target: (TargetPage, &'static str),
+}
+
+/// The page a notification's Open button leads to (`go[0]`), with its target label
+/// on the page. The mockup's `TARGET` also lists Dashboard and Job Center, but no
+/// notification goes there; the variants arrive with the first one that does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetPage {
+    Migration,
+    Devices,
+    Packages,
+    Reports,
+    Plugins,
+    Settings,
+}
+
+impl TargetPage {
+    /// The screen's name as the mockup's `TARGET` shows it (`Package Manager`, not
+    /// `Packages`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Migration => "Migration",
+            Self::Devices => "Devices",
+            Self::Packages => "Package Manager",
+            Self::Reports => "Reports",
+            Self::Plugins => "Plugin Manager",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
 /// One local metric: the last 30 samples, one per second, oldest first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Metric {
@@ -1323,6 +1410,11 @@ pub struct WorkspaceState {
     pub activity: Vec<ActivityEvent>,
     pub plugin_updates: Vec<PluginUpdate>,
     pub unread_notifications: usize,
+    /// The Notifications page's list (`notifs`), newest last as the mockup keeps it.
+    pub notifications: Vec<Notification>,
+    /// Whether Do not disturb is on (`settings.dnd`): toasts are hidden, notifications
+    /// still arrive, and failed or interrupted jobs stay pinned.
+    pub do_not_disturb: bool,
     pub metrics: Metrics,
     pub agent: AgentSummary,
     /// What the agent is doing in the background, as it reports it.
@@ -1611,6 +1703,25 @@ pub trait Workspace {
 
     /// Forgets the validation run (`resetSim('val')`), as when a migration starts over.
     fn reset_validation(&mut self);
+
+    /// Turns Do not disturb on or off (`setting('dnd', …)`): toasts are hidden, but
+    /// notifications still arrive and important items stay pinned.
+    fn set_do_not_disturb(&mut self, on: bool);
+
+    /// Marks notification `id` read (`unread: false`) or back to unread
+    /// (`notifAct(id, 'read' | 'unread')`). An unknown id is ignored.
+    fn set_notification_read(&mut self, id: &str, unread: bool);
+
+    /// Marks every notification read (`notifAllRead`).
+    fn mark_all_notifications_read(&mut self);
+
+    /// Pins or unpins notification `id` (`notifAct(id, 'pin')`). An unknown id is
+    /// ignored.
+    fn toggle_notification_pin(&mut self, id: &str);
+
+    /// Deletes notification `id` (`notifAct(id, 'delete')`). It is gone from the list;
+    /// a pinned item the user dismissed does not come back.
+    fn delete_notification(&mut self, id: &str);
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.
@@ -1750,6 +1861,8 @@ mod tests {
             activity: vec![],
             plugin_updates: vec![],
             unread_notifications: 0,
+            notifications: vec![],
+            do_not_disturb: false,
             metrics: Metrics {
                 cpu: metric(),
                 ram: metric(),
