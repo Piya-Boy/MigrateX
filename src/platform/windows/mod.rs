@@ -352,6 +352,68 @@ mod tests {
         );
     }
 
+    /// Every host variable can be packaged in memory except a sensitive one. Nothing
+    /// is written to disk and no value is printed.
+    #[test]
+    #[ignore = "reads the host registry"]
+    fn host_variables_package_in_memory() {
+        use crate::domain::entities::device::{
+            ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
+        };
+        use crate::domain::entities::migration_item::{MethodChoice, MigrationMethod};
+        use crate::domain::entities::migration_plan::MigrationPlan;
+        use crate::domain::entities::scan_snapshot::ScanSnapshot;
+        use crate::migration::packages::{PackageBuildError, build_package};
+        use crate::migration::strategies::offered_items;
+        let device = |id: &str, role| Device {
+            id: DeviceId::new(id).expect("id"),
+            name: id.to_owned(),
+            role,
+            status: ConnectionStatus::Online,
+            trust: TrustState::Trusted,
+        };
+        let results = crate::application::use_cases::scan_device::scan(&WindowsAdapter);
+        let snapshot = ScanSnapshot::first(DeviceId::new("host").expect("id"), results);
+        let export = MethodChoice::Migrate(MigrationMethod::ConfigurationExportImport);
+        let mut variables: Vec<_> = offered_items(&snapshot)
+            .expect("valid")
+            .into_iter()
+            .filter(|item| item.id().as_str().starts_with("var:"))
+            .collect();
+        for item in &mut variables {
+            item.choose(export).expect("offered");
+        }
+        let plan = |items| MigrationPlan {
+            source: device("host", DeviceRole::Source),
+            destination: device("new", DeviceRole::Destination),
+            items,
+            dependencies: Vec::new(),
+            conflicts: Vec::new(),
+            // Authorized, so a sensitive item reaches the packaging gate: this host
+            // has sensitive variables, and packages cannot be encrypted yet.
+            include_secrets: true,
+        };
+        let all = build_package(&plan(variables.clone()), &snapshot);
+        assert!(matches!(
+            all,
+            Err(PackageBuildError::SensitiveNeedsEncryption(_))
+        ));
+        let sensitive: Vec<_> = snapshot
+            .environment()
+            .iter()
+            .filter(|c| c.sensitive)
+            .map(|c| c.item_id())
+            .collect();
+        variables.retain(|item| !sensitive.contains(item.id()));
+        let contents = build_package(&plan(variables.clone()), &snapshot).expect("built");
+        assert_eq!(contents.files.len(), variables.len());
+        eprintln!(
+            "{} variables packaged in memory, {} sensitive refused",
+            contents.files.len(),
+            sensitive.len()
+        );
+    }
+
     #[test]
     #[ignore = "reads the host registry"]
     fn host_fingerprints_are_stable() {
