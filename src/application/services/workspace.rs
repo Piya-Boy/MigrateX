@@ -884,10 +884,137 @@ impl Settings {
         true
     }
 
+    /// Stores `on` under the field `flag` names (`setting(k, !v)`).
+    pub fn set_flag(&mut self, flag: SettingFlag, on: bool) {
+        let field = match flag {
+            SettingFlag::Autosave => &mut self.autosave,
+            SettingFlag::Toasts => &mut self.toasts,
+            SettingFlag::Sound => &mut self.sound,
+            SettingFlag::Dedupe => &mut self.dedupe,
+            SettingFlag::Lan => &mut self.lan,
+            SettingFlag::Wifi => &mut self.wifi,
+            SettingFlag::Direct => &mut self.direct,
+            SettingFlag::Nas => &mut self.nas,
+            SettingFlag::Cloud => &mut self.cloud,
+            SettingFlag::ExportSecrets => &mut self.export_secrets,
+            SettingFlag::RequirePass => &mut self.require_passphrase,
+            SettingFlag::TrustedOnly => &mut self.trusted_only,
+            SettingFlag::AllowUnverified => &mut self.allow_unverified,
+            SettingFlag::BackupAuto => &mut self.backup_auto,
+            SettingFlag::ShareDiagnostics => &mut self.share_diagnostics,
+            SettingFlag::PluginUnverified => &mut self.plugin_unverified,
+        };
+        *field = on;
+    }
+
+    /// The Job Center's parallel slots `parallel` names (`1 (one at a time)` is 1).
+    /// A label outside one to three gives two, the default the mockup starts with.
+    pub fn parallel_slots(label: &str) -> u8 {
+        label
+            .chars()
+            .next()
+            .and_then(|c| c.to_digit(10))
+            .filter(|jobs| (1..=3).contains(jobs))
+            .unwrap_or(2) as u8
+    }
+
     /// `resetAll`'s dictionary, word for word, then the theme goes back to light (the
     /// page asks the shell for that separately).
     pub fn reset_to_defaults(&mut self) {
         *self = Self::default();
+    }
+
+    /// The saved form (`MigrateXApp::save`): every field under a stable key. JSON keeps
+    /// a path with spaces, backslashes or non-ASCII text intact.
+    pub fn encode(&self) -> String {
+        serde_json::json!({
+            "language": self.language,
+            "startup": self.startup,
+            "density": self.density,
+            "autosave": self.autosave,
+            "refresh": self.refresh,
+            "toasts": self.toasts,
+            "sound": self.sound,
+            "dedupe": self.dedupe,
+            "lan": self.lan,
+            "wifi": self.wifi,
+            "direct": self.direct,
+            "nas": self.nas,
+            "cloud": self.cloud,
+            "agent_mode": self.agent_mode,
+            "export_secrets": self.export_secrets,
+            "require_passphrase": self.require_passphrase,
+            "trusted_only": self.trusted_only,
+            "allow_unverified": self.allow_unverified,
+            "store_path": self.store_path,
+            "quota": self.quota,
+            "backup_keep": self.backup_keep,
+            "backup_auto": self.backup_auto,
+            "resource_cap": self.resource_cap,
+            "log_level": self.log_level,
+            "share_diagnostics": self.share_diagnostics,
+            "parallel": self.parallel,
+            "plugin_updates": self.plugin_updates,
+            "plugin_cpu": self.plugin_cpu,
+            "plugin_unverified": self.plugin_unverified,
+        })
+        .to_string()
+    }
+
+    /// Reads [`Settings::encode`]'s form. A field that is missing, has the wrong type,
+    /// or names a label its select does not list keeps its default, so a file from an
+    /// older version still loads; `None` only when `text` is not a JSON object.
+    pub fn decode(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let object = value.as_object()?;
+        let mut settings = Self::default();
+        for (key, setting) in [
+            ("language", Setting::Language),
+            ("startup", Setting::Startup),
+            ("refresh", Setting::Refresh),
+            ("parallel", Setting::Parallel),
+            ("resource_cap", Setting::ResourceCap),
+            ("quota", Setting::Quota),
+            ("backup_keep", Setting::BackupKeep),
+            ("log_level", Setting::LogLevel),
+            ("agent_mode", Setting::AgentMode),
+            ("plugin_updates", Setting::PluginUpdates),
+            ("plugin_cpu", Setting::PluginCpu),
+        ] {
+            if let Some(label) = object.get(key).and_then(serde_json::Value::as_str) {
+                settings.set(setting, label);
+            }
+        }
+        for (key, flag) in [
+            ("autosave", SettingFlag::Autosave),
+            ("toasts", SettingFlag::Toasts),
+            ("sound", SettingFlag::Sound),
+            ("dedupe", SettingFlag::Dedupe),
+            ("lan", SettingFlag::Lan),
+            ("wifi", SettingFlag::Wifi),
+            ("direct", SettingFlag::Direct),
+            ("nas", SettingFlag::Nas),
+            ("cloud", SettingFlag::Cloud),
+            ("export_secrets", SettingFlag::ExportSecrets),
+            ("require_passphrase", SettingFlag::RequirePass),
+            ("trusted_only", SettingFlag::TrustedOnly),
+            ("allow_unverified", SettingFlag::AllowUnverified),
+            ("backup_auto", SettingFlag::BackupAuto),
+            ("share_diagnostics", SettingFlag::ShareDiagnostics),
+            ("plugin_unverified", SettingFlag::PluginUnverified),
+        ] {
+            if let Some(on) = object.get(key).and_then(serde_json::Value::as_bool) {
+                settings.set_flag(flag, on);
+            }
+        }
+        // The density select has one disabled option, so nothing else is a value.
+        if object.get("density").and_then(serde_json::Value::as_str) == Some("Comfortable") {
+            settings.density = "Comfortable".to_owned();
+        }
+        if let Some(path) = object.get("store_path").and_then(serde_json::Value::as_str) {
+            settings.store_path = path.to_owned();
+        }
+        Some(settings)
     }
 
     /// The path input's check (`on.storePath`): a drive root or a UNC share, then
@@ -2074,6 +2201,10 @@ pub trait Workspace {
     /// count included.
     fn reset_settings(&mut self);
 
+    /// Puts the settings saved by the last run in place, before the first frame; the
+    /// parallel count follows. The page says changes are saved on this PC.
+    fn restore_settings(&mut self, settings: Settings);
+
     /// Marks notification `id` read (`unread: false`) or back to unread
     /// (`notifAct(id, 'read' | 'unread')`). An unknown id is ignored.
     fn set_notification_read(&mut self, id: &str, unread: bool);
@@ -2310,5 +2441,42 @@ mod tests {
             Some(JobStatus::Running)
         );
         assert_eq!(state.storage().free_mb, 3);
+    }
+
+    /// Every Settings field survives the saved form, a non-ASCII path included.
+    #[test]
+    fn settings_round_trip_through_their_saved_form() {
+        let mut settings = Settings::default();
+        assert!(settings.set(Setting::Language, "ไทย (Thai)"));
+        settings.set(Setting::Quota, "No limit");
+        settings.set_flag(SettingFlag::Cloud, true);
+        settings.set_flag(SettingFlag::Dedupe, false);
+        settings.store_path = "\\\\NAS\\ส่วนแบ่ง\\MigrateX".to_owned();
+        let restored = Settings::decode(&settings.encode()).expect("a JSON object");
+        assert_eq!(restored, settings);
+    }
+
+    /// A saved form from an older version loads: missing fields keep their default and
+    /// a label a select no longer lists is ignored, never rendered.
+    #[test]
+    fn an_old_saved_form_keeps_defaults() {
+        let settings = Settings::decode(r#"{"quota":"2 TB","language":"Klingon","toasts":false}"#)
+            .expect("a JSON object");
+        assert_eq!(settings.quota, "1 TB", "2 TB is not offered");
+        assert_eq!(settings.language, "English", "Klingon is not offered");
+        assert!(!settings.toasts);
+        assert_eq!(settings.store_path, "E:\\MigrateX");
+        assert!(Settings::decode("not json").is_none());
+        assert!(Settings::decode("[1, 2]").is_none(), "not an object");
+    }
+
+    /// The parallel select's label names the Job Center's slots; anything else is two.
+    #[test]
+    fn parallel_labels_name_one_to_three_slots() {
+        assert_eq!(Settings::parallel_slots("1 (one at a time)"), 1);
+        assert_eq!(Settings::parallel_slots("2"), 2);
+        assert_eq!(Settings::parallel_slots("3"), 3);
+        assert_eq!(Settings::parallel_slots("4"), 2);
+        assert_eq!(Settings::parallel_slots(""), 2);
     }
 }
