@@ -9,8 +9,9 @@
 )]
 pub mod package_crypto;
 
-// Device pairing primitives (`SECURITY.md` §5, Q-003 2026-12-13). The
-// transport slice (pairing sessions, trust store) consumes these.
+// Device pairing primitives (`SECURITY.md` §5, Q-003 2026-12-13). Only the
+// still-gated `secure_channel` consumes `device_identity` so far; both gates
+// are lifted together when the pairing session (item 4) lands.
 #[cfg_attr(
     not(test),
     expect(
