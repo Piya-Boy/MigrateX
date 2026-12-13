@@ -1,10 +1,12 @@
 //! The devices MigrateX knows about (`SPEC.md` §5, Devices mockup).
 //!
-//! In memory for now: persistence, pairing, and discovery wait for Q-003. Trust comes
-//! only from pairing, so no method here makes a device trusted. A manually added
-//! device starts untrusted and offline (`SECURITY.md` §5.2: never trust a device
-//! because it was found or entered); the Devices mockup adds it trusted and online,
-//! and `SECURITY.md` wins.
+//! The list is persisted with [`DeviceStore`](crate::application::services::device_store::DeviceStore);
+//! pairing and discovery still wait for their roadmap slices. Trust comes only from
+//! pairing, so no method here makes a device trusted: a loaded device keeps the
+//! trust its file records, which pairing wrote. A manually added device starts
+//! untrusted and offline (`SECURITY.md` §5.2: never trust a device because it was
+//! found or entered); the Devices mockup adds it trusted and online, and
+//! `SECURITY.md` wins.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -53,6 +55,11 @@ pub enum DeviceRegistryError {
     NotFound(DeviceId),
     /// This computer is always registered and cannot be removed.
     LocalDevice,
+    /// Loading a stored file: the same id appears more than once.
+    DuplicateId(DeviceId),
+    /// Loading a stored file: a `local` entry is another machine's identity; this
+    /// computer is rebuilt at every start and never loaded.
+    StoredLocalId,
 }
 
 impl fmt::Display for DeviceRegistryError {
@@ -64,6 +71,8 @@ impl fmt::Display for DeviceRegistryError {
             Self::DuplicateAddress(address) => write!(f, "{address} is already registered"),
             Self::NotFound(id) => write!(f, "no device {}", id.as_str()),
             Self::LocalDevice => f.write_str("this computer cannot be removed"),
+            Self::DuplicateId(id) => write!(f, "{} appears more than once", id.as_str()),
+            Self::StoredLocalId => f.write_str("this computer is never loaded from the file"),
         }
     }
 }
@@ -198,6 +207,45 @@ impl DeviceRegistry {
         self.devices
             .iter()
             .filter(|d| d.device.is_available_destination())
+    }
+
+    /// Loads the stored devices in place of the registry's remote ones and takes
+    /// over the manual-id counter, so an id is never reused across a restart. This
+    /// computer is not part of the load. Callers pass the file's contents only after
+    /// the store has validated them (`DeviceStoreError::Corrupt` never reaches here);
+    /// the checks left are the registry's own rules.
+    pub fn load_stored(
+        &mut self,
+        devices: Vec<RegisteredDevice>,
+        next_manual: u64,
+    ) -> Result<(), DeviceRegistryError> {
+        // Everything is checked before anything changes, so a refused file leaves
+        // the registry untouched.
+        for device in &devices {
+            if device.device.id.as_str() == LOCAL_ID {
+                return Err(DeviceRegistryError::StoredLocalId);
+            }
+            if self.devices.iter().any(|d| d.device.id == device.device.id) {
+                return Err(DeviceRegistryError::DuplicateId(device.device.id.clone()));
+            }
+        }
+        for (index, device) in devices.iter().enumerate() {
+            if devices[..index]
+                .iter()
+                .any(|other| other.device.id == device.device.id)
+            {
+                return Err(DeviceRegistryError::DuplicateId(device.device.id.clone()));
+            }
+        }
+        self.devices.truncate(1);
+        self.devices.extend(devices);
+        self.next_manual = next_manual;
+        Ok(())
+    }
+
+    /// The counter the next manual id is taken from, as stored by the device store.
+    pub fn next_manual(&self) -> u64 {
+        self.next_manual
     }
 
     fn index(&self, id: &DeviceId) -> Result<usize, DeviceRegistryError> {
