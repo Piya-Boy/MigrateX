@@ -3,9 +3,9 @@
 //! Only environment variables exported with `ConfigurationExportImport` have a payload
 //! today; every other method either needs none (`Manual`) or has no producer yet and is
 //! refused, never dropped. A plan that does not authorize secrets is blocked at the
-//! plan gate; even an authorized sensitive item is refused until package encryption
-//! exists (`SECURITY.md` §6.1, §7.2; roadmap item 10). Nothing here writes to disk:
-//! the approved Package step encrypts every package, so writing waits for item 10.
+//! plan gate. An authorized sensitive item is marked encrypted here and sealed by
+//! [`store::write_package`] (`SECURITY.md` §6.1, §7.2). Building never touches the
+//! disk; only the store writes, and only into a folder the caller supplies.
 
 use std::fmt;
 
@@ -22,6 +22,14 @@ use crate::domain::entities::package_manifest::{
 };
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
 
+mod store;
+// The Package step (roadmap item 9) reads and writes packages; until it lands these
+// exports have no caller outside the store's own tests.
+#[allow(unused_imports)]
+pub use store::{
+    MAX_MANIFEST_BYTES, PackageReadError, PackageWriteError, read_package, write_package,
+};
+
 /// Why a plan's package cannot be built. Carries item ids, never values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PackageBuildError {
@@ -31,9 +39,6 @@ pub enum PackageBuildError {
     NoMethod(ItemId),
     /// No package producer exists for the item's method.
     UnsupportedMethod(ItemId),
-    /// The item may hold a secret, and even an authorized secret is refused: packages
-    /// cannot be encrypted yet.
-    SensitiveNeedsEncryption(ItemId),
     /// The item's value cannot be exported as it was found.
     UnsupportedValue(ItemId),
 }
@@ -44,9 +49,6 @@ impl fmt::Display for PackageBuildError {
             Self::Snapshot(_) => "the plan does not match the latest scan of the source",
             Self::NoMethod(_) => "an item has no migration method yet",
             Self::UnsupportedMethod(_) => "an item's migration method cannot be packaged yet",
-            Self::SensitiveNeedsEncryption(_) => {
-                "an item may hold a secret and cannot be packaged until encryption is available"
-            }
             Self::UnsupportedValue(_) => "an item's value cannot be exported as found",
         })
     }
@@ -107,14 +109,14 @@ pub fn build_package(
             // The user installs it; nothing is packaged.
             MigrationMethod::Manual => {}
             MigrationMethod::ConfigurationExportImport => {
-                let bytes = variable_payload(item.id(), snapshot)?;
+                let (bytes, sensitive) = variable_payload(item.id(), snapshot)?;
                 let path = entry_path(files.len());
                 entries.push(ManifestEntry {
                     path: path.clone(),
                     size: bytes.len() as u64,
                     sha256: sha256(&bytes),
                     item: item.id().clone(),
-                    encrypted: false,
+                    encrypted: sensitive,
                 });
                 files.push(PackageFile { path, bytes });
             }
@@ -142,16 +144,16 @@ fn sha256(bytes: &[u8]) -> Sha256Digest {
 }
 
 /// The variable's name and value, with its type kept: an expandable value stays
-/// expandable, so the restore is exact.
-fn variable_payload(id: &ItemId, snapshot: &ScanSnapshot) -> Result<Vec<u8>, PackageBuildError> {
+/// expandable, so the restore is exact. The flag says whether the entry must be sealed.
+fn variable_payload(
+    id: &ItemId,
+    snapshot: &ScanSnapshot,
+) -> Result<(Vec<u8>, bool), PackageBuildError> {
     let component = snapshot
         .environment()
         .iter()
         .find(|c| c.kind == ComponentKind::EnvironmentVariable && &c.item_id() == id)
         .ok_or_else(|| PackageBuildError::UnsupportedMethod(id.clone()))?;
-    if component.sensitive {
-        return Err(PackageBuildError::SensitiveNeedsEncryption(id.clone()));
-    }
     let (value_type, value) = match &component.value {
         Some(ComponentValue::Text(text)) => ("text", text),
         Some(ComponentValue::Expandable(text)) => ("expandable", text),
@@ -165,7 +167,7 @@ fn variable_payload(id: &ItemId, snapshot: &ScanSnapshot) -> Result<Vec<u8>, Pac
         "value_type": value_type,
         "value": value,
     });
-    Ok(payload.to_string().into_bytes())
+    Ok((payload.to_string().into_bytes(), component.sensitive))
 }
 
 #[cfg(test)]
@@ -248,8 +250,7 @@ mod tests {
             items,
             dependencies: Vec::new(),
             conflicts: Vec::new(),
-            // Authorized, so a sensitive item reaches the packaging gate below and
-            // still fails there: packages cannot be encrypted yet.
+            // Authorized, so a sensitive item can be packaged and encrypted.
             include_secrets: true,
         }
     }
@@ -314,16 +315,16 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_refused_until_packages_are_encrypted() {
-        assert_eq!(
-            build_package(
-                &plan(vec![export("var:editor"), export("var:api_token")]),
-                &snapshot()
-            ),
-            Err(PackageBuildError::SensitiveNeedsEncryption(id(
-                "var:api_token"
-            )))
-        );
+    fn authorized_secrets_are_marked_for_encryption() {
+        let contents = build_package(
+            &plan(vec![export("var:editor"), export("var:api_token")]),
+            &snapshot(),
+        )
+        .expect("built");
+        assert!(!contents.manifest.entries[0].encrypted);
+        assert!(contents.manifest.entries[1].encrypted);
+        assert_eq!(contents.manifest.entries[1].item, id("var:api_token"));
+        assert_eq!(payload(&contents.files[1])["value"], "fixture");
     }
 
     #[test]
@@ -432,7 +433,7 @@ mod tests {
         // `Display` reaches the user through toasts and reports: every variant must
         // carry its own text, not a default.
         use std::fmt::Write as _;
-        let cases: [(PackageBuildError, &str); 5] = [
+        let cases: [(PackageBuildError, &str); 4] = [
             (
                 PackageBuildError::Snapshot(vec![]),
                 "the plan does not match the latest scan",
@@ -441,10 +442,6 @@ mod tests {
             (
                 PackageBuildError::UnsupportedMethod(id("x")),
                 "cannot be packaged yet",
-            ),
-            (
-                PackageBuildError::SensitiveNeedsEncryption(id("x")),
-                "may hold a secret",
             ),
             (
                 PackageBuildError::UnsupportedValue(id("x")),
