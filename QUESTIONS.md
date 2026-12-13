@@ -105,6 +105,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
+### Q-015 — What does a file-based item package, and where does restore write it?
+
+- Raised: 2026-12-13
+- Trigger: §4.4 (a design decision the documents do not cover, and it crosses items: the scan (item 5), the strategy registry (item 7), the package format (item 9), and the restore engine (item 13))
+- Blocks: roadmap item 13, slice "Other methods" (the file-based, reinstallation and application-specific executors). Nothing in Phase 1's real flow offers those methods today, so the variables executor and every other slice continue. The engine reports such items `Waiting(method)` with no outcome, so their job cannot finish — honest, but unfished work.
+- Context: `SPEC.md` §7 lists "File-based migration" and `ARCHITECTURE.md` §6 lists a "File-based" strategy, but no document says what the source collects for such an item or where restore puts the files. The package builder refuses a file-based item (`UnsupportedMethod`): the scan snapshot holds applications (registry uninstall entries), environment variables and capabilities, but no file contents, and `CLAUDE.md` forbids modifying the source device, so collection must be a read-only operation like diagnostics. `SECURITY.md` §8 treats a package as untrusted input, so restore would have to re-derive every destination path from declared data, never from the archive's names alone. The generic strategies (item 7) offer only ConfigurationExportImport for variables and Manual for unrecognized applications; application-specific strategies are Deferred because no Phase 1 document names an application to handle. The wizard's fixture items do offer file-based methods, so the UI promise already exists.
+- Question: (a) What should a file-based item's package entries hold: files a strategy declares per application (which un-defers part of item 7), a generic selection of well-known configuration folders, or something else? (b) Where does restore write them: the destination's original paths under the restore approval, or a root the user picks in the UI?
+- Recommendation: (a) strategies declare the file locations per application — a generic folder guess would copy unrelated user data, and `ARCHITECTURE.md` §6 already says the registry exposes strategy capabilities; collection becomes a new read-only scan area, so freshness and change detection (item 5) apply to it too. (b) the destination's original paths, gated by the existing restore approval, with the backup-before-overwrite rule of `SPEC.md` §9 (the file executor is also that slice's stated prerequisite).
+- Answer:
+
 ### Q-014 — Should Migration Progress report skipped items as restored?
 
 - Raised: 2026-12-09
