@@ -418,8 +418,8 @@ fn brand(ui: &mut Ui, expanded: bool) {
 
 /// The brand image (`Icon.png`, byte-identical to the mockup's `/_blob/142d91e7…`) at
 /// 28px, from `assets/brand/logo-56.png` (`scripts/brand/logo.ps1`), loaded once per
-/// context. Mipmaps keep it smooth below 2x.
-fn paint_logo(ui: &Ui, rect: Rect) {
+/// context. Mipmaps keep it smooth below 2x. Settings' About card draws it at 56px.
+pub fn paint_logo(ui: &Ui, rect: Rect) {
     let id = Id::unique("brand-logo");
     // Load outside `data_mut`: `load_texture` takes the context lock too.
     let texture = match ui.ctx().data(|d| d.get_temp::<TextureHandle>(id)) {

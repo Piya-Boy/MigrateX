@@ -1,0 +1,1309 @@
+//! Settings (`Settings.dc.html`): the app's own preferences, in a 220px section nav
+//! beside the cards each section shows. Changes apply to the workspace state at once;
+//! the three risky switches (exporting secrets, unverified packages, unverified
+//! plugins) and Restore defaults go through a confirmation first, and the theme select
+//! turns the whole app light, dark or system like the top bar's theme menu.
+
+use eframe::egui::{
+    Align, CornerRadius, Layout, Rect, Sense, ThemePreference, Ui, UiBuilder, pos2, vec2,
+};
+
+use crate::application::services::workspace::{Setting, SettingFlag, WorkspaceState};
+use crate::ui::components::badge::{self, Tone};
+use crate::ui::components::button::{self, Button};
+use crate::ui::components::form::{self, Input, Item};
+use crate::ui::components::{surface, text};
+use crate::ui::pages::{Confirmation, Intent, page_header};
+use crate::ui::theme;
+use crate::ui::theme::icons::{self, Icon};
+use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2};
+use crate::ui::theme::typography::{self, Run, TextSpec};
+
+const TITLE: &str = "Settings";
+const SUBTITLE: &str = "Changes apply immediately and are saved on this PC. Nothing here \
+     changes a source or destination device.";
+/// The header button's icon (`size="14"`); the Dashboard card's, `size="13"`.
+const HEADER_ICON: f32 = 14.0;
+const RESET_ICON: f32 = 13.0;
+/// The section column (`.split`'s first track) and its `.nav` rows.
+const NAV_WIDTH: f32 = 220.0;
+const NAV_HEIGHT: f32 = 34.0;
+const NAV_ICON: f32 = 15.0;
+/// `.nav`: padding 0 10px, then a 10px gap to the label.
+const NAV_PAD: f32 = 10.0;
+const NAV_GAP: f32 = 10.0;
+/// The sections sit 2 apart; the cards column, 16.
+const SECTIONS_GAP: f32 = 2.0;
+const CARDS_GAP: f32 = 16.0;
+/// `.card-b`'s children sit 14 apart.
+const CARD_GAP: f32 = 14.0;
+/// A switch row: the bold 13px title, 2px, its `.t-cap`; switch and text 10 apart.
+const ROW_TITLE: TextSpec = typography::T_BODY13;
+const NOTE_GAP: f32 = 2.0;
+const ROW_GAP: f32 = 10.0;
+const SWITCH: f32 = 36.0;
+/// A widget row: `padding:10px 0;border-top:1px solid var(--border);gap:12px`.
+const WIDGET_PAD: f32 = 10.0;
+const WIDGET_GAP: f32 = 12.0;
+/// The brand tile in About and its 16px 600 name.
+const BRAND_SIZE: f32 = 56.0;
+const BRAND_TEXT: TextSpec = TextSpec::new(16.0, 20.0, 600.0);
+/// The About card's `.kv` label column: the mockup's `minmax(110px,160px)` at rest.
+const KV_LABEL: f32 = 110.0;
+/// The row `.opt` radios of the Destination agent card sit 8 apart.
+const OPT_GAP: f32 = 8.0;
+
+/// The section nav, in the mockup's `names` order (`ui.setTab`).
+const SECTIONS: [(Icon, &str); 11] = [
+    (Icon::Settings, "General"),
+    (Icon::Sun, "Appearance"),
+    (Icon::Dashboard, "Dashboard"),
+    (Icon::Bell, "Notifications"),
+    (Icon::Radio, "Connections"),
+    (Icon::Lock, "Security"),
+    (Icon::Package, "Storage"),
+    (Icon::Archive, "Backup"),
+    (Icon::Plugins, "Plugins"),
+    (Icon::Activity, "Diagnostics"),
+    (Icon::Info, "About"),
+];
+
+/// The theme select's choices (`themes`): the pick turns the app's theme at once.
+const THEMES: [(ThemePreference, &str, Icon); 3] = [
+    (ThemePreference::Light, "Light", Icon::Sun),
+    (ThemePreference::Dark, "Dark", Icon::Moon),
+    (ThemePreference::System, "System", Icon::Devices),
+];
+
+/// The transfer methods, in the mockup's `MT` order: field, label, caption.
+const METHODS: [(SettingFlag, &str, &str); 5] = [
+    (
+        SettingFlag::Lan,
+        "LAN",
+        "Transfer over your local network with an encrypted channel.",
+    ),
+    (
+        SettingFlag::Wifi,
+        "Wi-Fi",
+        "Same as LAN over wireless. Slower and less stable for large packages.",
+    ),
+    (
+        SettingFlag::Direct,
+        "Direct PC-to-PC",
+        "Ethernet cable or peer-to-peer link between two PCs.",
+    ),
+    (
+        SettingFlag::Nas,
+        "Network Drive / NAS",
+        "Write packages to an SMB share and restore from it later.",
+    ),
+    (
+        SettingFlag::Cloud,
+        "Cloud (optional)",
+        "Off by default. Encrypted before upload. Never required.",
+    ),
+];
+
+/// The destination agent's modes (`AG`): label and caption, one `.opt` each.
+const AGENT_MODES: [(&str, &str); 3] = [
+    (
+        "On demand",
+        "Started for a migration and stopped afterwards. Recommended.",
+    ),
+    (
+        "Installed service",
+        "Stays installed on trusted destinations so they are always reachable. Needs \
+         administrator approval on each PC.",
+    ),
+    (
+        "Manual only",
+        "Never started automatically. You run the agent yourself on the destination.",
+    ),
+];
+
+/// The page's view state: the section nav's pick (`ui.setTab`). The mockup remounts
+/// the component on every visit, so it starts over on General; `pages::show` resets it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsView {
+    pub section: usize,
+}
+
+pub fn show(
+    ui: &mut Ui,
+    view: &mut SettingsView,
+    ws: &WorkspaceState,
+    layout: &crate::ui::pages::dashboard::layout::Layout,
+) -> Option<Intent> {
+    let mut intent = None;
+    ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
+    page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |ui| {
+        if Button::new("Restore defaults")
+            .icon(Icon::Undo, HEADER_ICON)
+            .show(ui)
+            .clicked()
+        {
+            intent = Some(Intent::Confirm(Confirmation::RestoreDefaultSettings));
+        }
+    });
+    // `.split` with `grid-template-columns:220px minmax(0,1fr)`, 16 between.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = CARDS_GAP;
+        sections(ui, view);
+        cards(ui, view, ws, layout, &mut intent);
+    });
+    intent
+}
+
+/// The left `nav.col`: one `.nav` button per section, 2 apart.
+fn sections(ui: &mut Ui, view: &mut SettingsView) {
+    let p = theme::palette(ui);
+    ui.allocate_ui_with_layout(vec2(NAV_WIDTH, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(NAV_WIDTH);
+        ui.spacing_mut().item_spacing.y = SECTIONS_GAP;
+        for (i, (icon, label)) in SECTIONS.iter().enumerate() {
+            let on = view.section == i;
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(NAV_WIDTH, NAV_HEIGHT), Sense::click());
+            response.widget_info(|| {
+                eframe::egui::WidgetInfo::selected(eframe::egui::Role::Button, true, on, label)
+            });
+            let painter = ui.painter();
+            if on || response.hovered() {
+                painter.rect_filled(rect, CornerRadius::same(7), p.surface2);
+            }
+            if on {
+                // `::before`: 3 wide, top and bottom 8 in, radius 0 3 3 0, at the
+                // column's edge.
+                let bar = Rect::from_min_max(
+                    pos2(rect.left() - 8.0, rect.top() + 8.0),
+                    pos2(rect.left() - 5.0, rect.bottom() - 8.0),
+                );
+                painter.rect_filled(
+                    bar,
+                    CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: 3,
+                        se: 3,
+                    },
+                    p.text,
+                );
+            }
+            let color = if on { p.text } else { p.text2 };
+            let glyph = Rect::from_min_size(
+                pos2(rect.left() + NAV_PAD, rect.center().y - NAV_ICON / 2.0),
+                vec2(NAV_ICON, NAV_ICON),
+            );
+            icons::paint(painter, glyph, *icon, color);
+            let weight = if on { 600.0 } else { 500.0 };
+            let g = typography::T_BODY13
+                .with_weight(weight)
+                .galley(ui, label, color, None);
+            painter.galley(
+                pos2(glyph.right() + NAV_GAP, rect.center().y - g.size().y / 2.0),
+                g,
+                color,
+            );
+            if response.clicked() {
+                view.section = i;
+            }
+        }
+    });
+}
+
+/// The right cards column: each section's cards, 16 apart. Connections shows two.
+fn cards(
+    ui: &mut Ui,
+    view: &SettingsView,
+    ws: &WorkspaceState,
+    layout: &crate::ui::pages::dashboard::layout::Layout,
+    intent: &mut Option<Intent>,
+) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = CARDS_GAP;
+        match view.section {
+            0 => general(ui, ws, intent),
+            1 => appearance(ui, ws, intent),
+            2 => dashboard(ui, layout, intent),
+            3 => notifications(ui, ws, intent),
+            4 => {
+                methods(ui, ws, intent);
+                agent(ui, ws, intent);
+            }
+            5 => security(ui, ws, intent),
+            6 => storage(ui, ws, intent),
+            7 => backups(ui, ws, intent),
+            8 => plugins(ui, ws, intent),
+            9 => diagnostics(ui, ws, intent),
+            10 => about(ui),
+            _ => {}
+        }
+    });
+}
+
+/// A titled card: `.card-h` with `title`, then `.card-b` with `body` whose children
+/// sit 14 apart.
+fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    surface::card(ui, |ui| {
+        surface::card_header(ui, 20.0, |ui| surface::card_title(ui, title));
+        surface::card_body(ui, false, |ui| {
+            ui.spacing_mut().item_spacing.y = CARD_GAP;
+            body(ui)
+        })
+    })
+    .inner
+}
+
+/// `.help`: 12/16 `text3`, `err` when it reports a problem.
+fn help(ui: &mut Ui, s: &str, error: bool) {
+    let p = theme::palette(ui);
+    let color = if error { p.err } else { p.text3 };
+    text::text(ui, typography::T_CAP, color, s);
+}
+
+/// One `select` field: label, the closed select showing the stored label, its help. A
+/// pick raises `SetSetting` with the label.
+fn pick(
+    ui: &mut Ui,
+    label: &str,
+    id: &'static str,
+    setting: Setting,
+    stored: &str,
+    note: Option<&str>,
+    intent: &mut Option<Intent>,
+) {
+    let options = setting.options();
+    let mut index = setting.index(stored);
+    form::field(ui, &[Run::plain(label)], |ui| {
+        let response = form::select(ui, id, &mut index, options, None, true);
+        if response.changed()
+            && let Some(picked) = options.get(index)
+        {
+            *intent = Some(Intent::SetSetting(setting, (*picked).to_owned()));
+        }
+        if let Some(text) = note {
+            help(ui, text, false);
+        }
+    });
+}
+
+/// A switch row (`label.row` `gap:10px`): the switch, then the bold 13px title and
+/// its `.t-cap`, the switch centered. `on` starts at the setting; a flip returns the
+/// new value.
+fn switch_row(ui: &mut Ui, title: &str, note: &str, aria: &str, on: &mut bool) -> Option<bool> {
+    let p = theme::palette(ui);
+    let width = ui.available_width();
+    let wrap = Some(width - ROW_GAP - SWITCH);
+    let head = ROW_TITLE.rich(ui, &[Run::bold(title)], p.text, wrap);
+    let body = typography::T_CAP.rich(ui, &[Run::plain(note)], p.text3, wrap);
+    let text_height = head.size().y.max(20.0).max(body.size().y + NOTE_GAP);
+    let head_y = head.size().y;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text_height), Sense::hover());
+    ui.painter().galley(rect.min, head, p.text);
+    ui.painter().galley(
+        pos2(rect.left(), rect.top() + head_y + NOTE_GAP),
+        body,
+        p.text3,
+    );
+    let slot = Rect::from_min_size(
+        pos2(rect.right() - SWITCH, rect.center().y - 10.0),
+        vec2(SWITCH, 20.0),
+    );
+    // A child that does not allocate: the row already holds the switch's place.
+    let mut child = ui.new_child(UiBuilder::new().max_rect(slot));
+    let switched = form::switch(&mut child, on, aria).changed();
+    switched.then_some(*on)
+}
+
+/// General (`t.general`).
+fn general(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "General", |ui| {
+        let s = &ws.settings;
+        pick(
+            ui,
+            "Language",
+            "st-lang",
+            Setting::Language,
+            &s.language,
+            Some(
+                "Interface labels. Thai text in file names and reports is always \
+                 supported.",
+            ),
+            intent,
+        );
+        pick(
+            ui,
+            "Open on startup",
+            "st-start",
+            Setting::Startup,
+            &s.startup,
+            None,
+            intent,
+        );
+        let mut autosave = s.autosave;
+        if let Some(on) = switch_row(
+            ui,
+            "Save migration wizard progress",
+            "Lets you leave a half-configured migration and return to it.",
+            "Save wizard progress",
+            &mut autosave,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::Autosave, on));
+        }
+        pick(
+            ui,
+            "Parallel jobs",
+            "st-par",
+            Setting::Parallel,
+            &s.parallel,
+            Some("Queue order is always kept. Applies to the Job Center."),
+            intent,
+        );
+    });
+}
+
+/// Appearance (`t.appearance`): the theme `.seg`, the disabled density, the refresh
+/// select. The theme pick turns the app at once, like the top bar's theme menu.
+fn appearance(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    let p = theme::palette(ui);
+    titled(ui, "Appearance", |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            text::text(ui, typography::T_CAP, p.text3, "Theme");
+            let preference = ui.ctx().options(|o| o.theme_preference);
+            let mut picked = THEMES
+                .iter()
+                .position(|(want, _, _)| *want == preference)
+                .unwrap_or(0);
+            let items: Vec<Item> = THEMES
+                .iter()
+                .map(|(_, label, icon)| Item::new(label).icon(*icon))
+                .collect();
+            let response = form::seg(ui, &mut picked, &items);
+            if response.changed()
+                && let Some((choice, _, _)) = THEMES.get(picked)
+            {
+                ui.ctx().set_theme(*choice);
+            }
+            text::text(
+                ui,
+                typography::T_CAP,
+                p.text3,
+                "System follows your Windows setting.",
+            );
+        });
+        // Density: the mockup's only option, disabled.
+        form::field(ui, &[Run::plain("Density")], |ui| {
+            let mut index = 0;
+            form::select(ui, "st-den", &mut index, &["Comfortable"], None, false);
+            help(
+                ui,
+                "Comfortable is the only density in this version.",
+                false,
+            );
+        });
+        pick(
+            ui,
+            "Live data refresh",
+            "st-ref",
+            Setting::Refresh,
+            &ws.settings.refresh,
+            None,
+            intent,
+        );
+    });
+}
+
+/// Notifications (`t.notifications`): the three switches. Do not disturb goes through
+/// its own intent so the shell's toast filter follows it.
+fn notifications(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Notifications", |ui| {
+        let s = &ws.settings;
+        let mut toasts = s.toasts;
+        if let Some(on) = switch_row(
+            ui,
+            "Show toast messages",
+            "Short pop-ups for job events.",
+            "Show toasts",
+            &mut toasts,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::Toasts, on));
+        }
+        let mut sound = s.sound;
+        if let Some(on) = switch_row(
+            ui,
+            "Play a sound",
+            "For failed and interrupted jobs only.",
+            "Play sound",
+            &mut sound,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::Sound, on));
+        }
+        let mut dnd = ws.do_not_disturb;
+        if let Some(on) = switch_row(
+            ui,
+            "Do not disturb",
+            "Hides toasts. Notifications are still listed.",
+            "Do not disturb",
+            &mut dnd,
+        ) {
+            *intent = Some(Intent::SetDoNotDisturb(on));
+        }
+    });
+}
+
+/// Connections (`t.connections`) shows two cards: Transfer methods, then the
+/// Destination agent.
+fn methods(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Transfer methods", |ui| {
+        let p = theme::palette(ui);
+        text::text(
+            ui,
+            typography::T_SUB,
+            p.text2,
+            "Choose which methods can be offered in a migration. Core migration works \
+             with all cloud options off.",
+        );
+        for (flag, title, note) in METHODS {
+            let mut on = flag_of(ws, flag);
+            if let Some(next) = switch_row(ui, title, note, title, &mut on) {
+                *intent = Some(Intent::SetSettingFlag(flag, next));
+            }
+        }
+        pick(
+            ui,
+            "Resource cap during transfers",
+            "st-cap",
+            Setting::ResourceCap,
+            &ws.settings.resource_cap,
+            Some("Upper bound of CPU and disk MigrateX may use while you keep working."),
+            intent,
+        );
+    });
+}
+
+fn flag_of(ws: &WorkspaceState, flag: SettingFlag) -> bool {
+    let s = &ws.settings;
+    match flag {
+        SettingFlag::Autosave => s.autosave,
+        SettingFlag::Toasts => s.toasts,
+        SettingFlag::Sound => s.sound,
+        SettingFlag::Dedupe => s.dedupe,
+        SettingFlag::Lan => s.lan,
+        SettingFlag::Wifi => s.wifi,
+        SettingFlag::Direct => s.direct,
+        SettingFlag::Nas => s.nas,
+        SettingFlag::Cloud => s.cloud,
+        SettingFlag::ExportSecrets => s.export_secrets,
+        SettingFlag::RequirePass => s.require_passphrase,
+        SettingFlag::TrustedOnly => s.trusted_only,
+        SettingFlag::AllowUnverified => s.allow_unverified,
+        SettingFlag::BackupAuto => s.backup_auto,
+        SettingFlag::ShareDiagnostics => s.share_diagnostics,
+        SettingFlag::PluginUnverified => s.plugin_unverified,
+    }
+}
+
+/// Destination agent (`t.connections`): the mockup's three `.opt` radios.
+fn agent(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Destination agent", |ui| {
+        let p = theme::palette(ui);
+        text::text(
+            ui,
+            typography::T_SUB,
+            p.text2,
+            "The agent runs on the destination PC to receive and restore data. It is \
+             installed or started only with your approval.",
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = OPT_GAP;
+            for (label, note) in AGENT_MODES {
+                let on = ws.settings.agent_mode == label;
+                if form::opt(ui, on, true, label, |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        text::text(ui, ROW_TITLE, p.text, label);
+                        text::text(ui, typography::T_CAP, p.text3, note);
+                    });
+                })
+                .clicked()
+                {
+                    *intent = Some(Intent::SetSetting(Setting::AgentMode, label.to_owned()));
+                }
+            }
+        });
+    });
+}
+
+/// Security (`t.security`).
+fn security(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Security", |ui| {
+        surface::callout(ui, Tone::Info, Icon::Lock, |ui| {
+            surface::callout_text(
+                ui,
+                &[Run::plain(
+                    "Packages with sensitive data are always encrypted: AES-256-GCM with a \
+                 key derived from your passphrase using Argon2id. This cannot be turned \
+                 off.",
+                )],
+            );
+        });
+        let s = &ws.settings;
+        let mut require = s.require_passphrase;
+        if let Some(on) = switch_row(
+            ui,
+            "Require a passphrase for every package",
+            "When off, MigrateX asks each time before creating one.",
+            "Require passphrase",
+            &mut require,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::RequirePass, on));
+        }
+        // Turning it on goes through the dialog; turning it off is silent.
+        let mut secrets = s.export_secrets;
+        if let Some(on) = switch_row(
+            ui,
+            "Allow exporting secrets and private keys",
+            "Off by default. SSH keys, tokens and saved passwords are never exported \
+             silently.",
+            "Allow exporting secrets",
+            &mut secrets,
+        ) {
+            *intent = Some(if on {
+                Intent::Confirm(Confirmation::AllowExportingSecrets)
+            } else {
+                Intent::SetSettingFlag(SettingFlag::ExportSecrets, false)
+            });
+        }
+        let mut trusted = s.trusted_only;
+        if let Some(on) = switch_row(
+            ui,
+            "Only connect to paired, trusted devices",
+            "Blocks transfers to unknown hosts.",
+            "Trusted devices only",
+            &mut trusted,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::TrustedOnly, on));
+        }
+        let mut unverified = s.allow_unverified;
+        if let Some(on) = switch_row(
+            ui,
+            "Allow restoring unverified packages",
+            "Off by default. Validation is otherwise required before restore.",
+            "Allow unverified packages",
+            &mut unverified,
+        ) {
+            *intent = Some(if on {
+                Intent::Confirm(Confirmation::AllowUnverifiedPackages)
+            } else {
+                Intent::SetSettingFlag(SettingFlag::AllowUnverified, false)
+            });
+        }
+    });
+}
+
+/// Storage (`t.storage`): the store path input, the quota, the dedupe switch.
+fn storage(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Packages and storage", |ui| {
+        let ok = ws.settings.store_path_ok();
+        form::field(ui, &[Run::plain("Package store")], |ui| {
+            let mut path = ws.settings.store_path.clone();
+            let response = Input::new(&mut path).mono().error(!ok).show(ui);
+            if response.changed() {
+                *intent = Some(Intent::SetStorePath(path));
+            }
+            help(
+                ui,
+                if ok {
+                    "Packages are written here. The folder is created if it does not \
+                     exist."
+                } else {
+                    "Enter a full Windows path such as E:\\MigrateX or \\\\NAS\\share."
+                },
+                !ok,
+            );
+        });
+        pick(
+            ui,
+            "Storage quota",
+            "st-quota",
+            Setting::Quota,
+            &ws.settings.quota,
+            None,
+            intent,
+        );
+        let mut dedupe = ws.settings.dedupe;
+        if let Some(on) = switch_row(
+            ui,
+            "Deduplicate identical files in packages",
+            "Saves space. Each package is still self-contained for restore.",
+            "Deduplicate",
+            &mut dedupe,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::Dedupe, on));
+        }
+    });
+}
+
+/// Backup (`t.backup`).
+fn backups(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Backups", |ui| {
+        let mut auto = ws.settings.backup_auto;
+        if let Some(on) = switch_row(
+            ui,
+            "Back up destination files before they are overwritten",
+            "Default for new migrations. You can change it per migration.",
+            "Automatic backups",
+            &mut auto,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::BackupAuto, on));
+        }
+        pick(
+            ui,
+            "Keep backups for",
+            "st-keep",
+            Setting::BackupKeep,
+            &ws.settings.backup_keep,
+            Some("Backups are never removed while a job that uses them is recoverable."),
+            intent,
+        );
+    });
+}
+
+/// Plugin defaults (`t.plugins`).
+fn plugins(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Plugin defaults", |ui| {
+        pick(
+            ui,
+            "Plugin updates",
+            "st-pu",
+            Setting::PluginUpdates,
+            &ws.settings.plugin_updates,
+            Some(
+                "Updates are never installed without your approval, and the previous \
+                 version is kept for rollback.",
+            ),
+            intent,
+        );
+        // Turning it on goes through the dialog; turning it off is silent.
+        let mut unverified = ws.settings.plugin_unverified;
+        if let Some(on) = switch_row(
+            ui,
+            "Allow installing unverified plugins",
+            "Off by default. Unverified plugins are always shown with a warning and no \
+             permission is granted silently.",
+            "Allow unverified plugins",
+            &mut unverified,
+        ) {
+            *intent = Some(if on {
+                Intent::Confirm(Confirmation::AllowUnverifiedPlugins)
+            } else {
+                Intent::SetSettingFlag(SettingFlag::PluginUnverified, false)
+            });
+        }
+        pick(
+            ui,
+            "Default CPU limit per plugin",
+            "st-pc",
+            Setting::PluginCpu,
+            &ws.settings.plugin_cpu,
+            Some(
+                "Applies to newly installed plugins. Each plugin can be changed in \
+                 Plugin Manager.",
+            ),
+            intent,
+        );
+        if Button::new("Open Plugin Manager").show(ui).clicked() {
+            *intent = Some(Intent::Go(crate::ui::navigation::Route::page(
+                crate::ui::navigation::Page::Plugins,
+            )));
+        }
+    });
+}
+
+/// Diagnostics (`t.diagnostics`).
+fn diagnostics(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
+    titled(ui, "Diagnostics and logs", |ui| {
+        pick(
+            ui,
+            "Log level",
+            "st-log",
+            Setting::LogLevel,
+            &ws.settings.log_level,
+            Some(
+                "Logs never contain credentials, tokens, private keys or file \
+                 contents.",
+            ),
+            intent,
+        );
+        let mut share = ws.settings.share_diagnostics;
+        if let Some(on) = switch_row(
+            ui,
+            "Share anonymous diagnostics",
+            "Off by default. MigrateX is offline-first and sends nothing unless you \
+             turn this on.",
+            "Share diagnostics",
+            &mut share,
+        ) {
+            *intent = Some(Intent::SetSettingFlag(SettingFlag::ShareDiagnostics, on));
+        }
+        surface::row(ui, button::HEIGHT, SPACE_2, |ui| {
+            if Button::new("Clear scan cache").show(ui).clicked() {
+                *intent = Some(Intent::ClearScanCache);
+            }
+            let p = theme::palette(ui);
+            let g = typography::T_CAP.galley(
+                ui,
+                "Removes cached snapshots. Packages and backups are not touched.",
+                p.text3,
+                None,
+            );
+            ui.add_space(6.0);
+            ui.painter().galley(
+                pos2(
+                    ui.cursor().left(),
+                    ui.cursor().center().y - g.size().y / 2.0,
+                ),
+                g,
+                p.text3,
+            );
+        });
+    });
+}
+
+/// Dashboard (`t.dashboard`): a switch per widget, and Reset layout in the header.
+/// The card reads the Dashboard page's layout; the shell's `apply` arms raise the
+/// intents this page asks for.
+fn dashboard(
+    ui: &mut Ui,
+    layout: &crate::ui::pages::dashboard::layout::Layout,
+    intent: &mut Option<Intent>,
+) {
+    let slots = crate::ui::pages::dashboard::layout::WidgetId::ALL;
+    surface::card(ui, |ui| {
+        surface::card_header(ui, 20.0, |ui| {
+            surface::card_title(ui, "Dashboard");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::new("Reset layout")
+                    .icon(Icon::Undo, RESET_ICON)
+                    .small()
+                    .show(ui)
+                    .clicked()
+                {
+                    *intent = Some(Intent::ResetDashboardLayout);
+                }
+            });
+        });
+        surface::card_body(ui, false, |ui| {
+            let p = theme::palette(ui);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            text::text(
+                ui,
+                typography::T_SUB,
+                p.text2,
+                "Choose which widgets appear. Drag, resize and add widgets with \
+                 Customize on the Dashboard itself.",
+            );
+            ui.add_space(10.0);
+            for (id, (title, note)) in slots.iter().zip(WIDGETS) {
+                widget_row(ui, *id, title, note, layout, intent);
+            }
+        });
+    });
+}
+
+/// Each Dashboard widget's settings row (`WN`): title and caption, in the layout's
+/// order. The card lists hidden and removed widgets too.
+const WIDGETS: [(&str, &str); 8] = [
+    (
+        "Migration Overview",
+        "Status of active, queued and finished jobs.",
+    ),
+    (
+        "Connected Devices",
+        "Sources, destinations and storage that are online.",
+    ),
+    ("Packages and Storage", "Package library and space used."),
+    ("Quick Actions", "Shortcuts to common tasks."),
+    ("Migration Activity", "Timeline of recent events."),
+    ("System Status", "CPU, memory, network and disk of this PC."),
+    ("Active Job", "Live progress of the job in focus."),
+    (
+        "Needs Attention",
+        "Failed, interrupted and unverified items.",
+    ),
+];
+
+/// One widget row: the switch, the title and its note, the size badge at the end,
+/// `border-top` above. The row shows the layout's slot for the widget; the switch
+/// asks the shell to flip it between shown and hidden.
+fn widget_row(
+    ui: &mut Ui,
+    id: crate::ui::pages::dashboard::layout::WidgetId,
+    title: &str,
+    note: &str,
+    layout: &crate::ui::pages::dashboard::layout::Layout,
+    intent: &mut Option<Intent>,
+) {
+    use crate::ui::pages::dashboard::layout::{Span, Visibility};
+    let p = theme::palette(ui);
+    let width = ui.available_width();
+    let slot = layout.slot(id);
+    let size = match slot.map(|s| s.span).unwrap_or(Span::Medium) {
+        Span::Small => "Small",
+        Span::Medium | Span::Full => "Medium",
+        Span::Large => "Large",
+    };
+    let badge_width = typography::T_CAP.galley(ui, size, p.text2, None).size().x + 16.0;
+    let shown = slot
+        .map(|s| s.visibility == Visibility::Shown)
+        .unwrap_or(false);
+    let text_width = width - SWITCH - WIDGET_GAP - badge_width - WIDGET_GAP;
+    let head = ROW_TITLE.rich(ui, &[Run::bold(title)], p.text, None);
+    let body = typography::T_CAP.rich(ui, &[Run::plain(note)], p.text3, Some(text_width));
+    let inner = head.size().y.max(20.0).max(body.size().y + NOTE_GAP);
+    let height = WIDGET_PAD + inner + WIDGET_PAD;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.top() + 0.5,
+        eframe::epaint::Stroke::new(1.0, p.border),
+    );
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(rect.left(), rect.top() + WIDGET_PAD),
+                pos2(rect.right(), rect.bottom() - WIDGET_PAD),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = WIDGET_GAP;
+    let mut on = shown;
+    let flipped = form::switch(&mut row, &mut on, &format!("Show {title}")).changed();
+    if flipped {
+        *intent = Some(Intent::SetWidgetVisibility {
+            widget: id,
+            shown: on,
+        });
+    }
+    let head_y = head.size().y;
+    // The text column paints its own galleys: the placeholder keeps the row's size.
+    let origin = row.cursor().min;
+    let text_height = head_y.max(20.0).max(body.size().y + NOTE_GAP);
+    let _ = row.allocate_ui_with_layout(
+        vec2(text_width, text_height),
+        Layout::top_down(Align::Min),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+        },
+    );
+    row.painter().galley(origin, head, p.text);
+    row.painter()
+        .galley(pos2(origin.x, origin.y + head_y + NOTE_GAP), body, p.text3);
+    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        badge::badge(ui, Tone::Neutral, None, size);
+    });
+}
+
+/// About (`t.about`).
+fn about(ui: &mut Ui) {
+    titled(ui, "About", |ui| {
+        let p = theme::palette(ui);
+        surface::row(ui, BRAND_SIZE, 12.0, |ui| {
+            let tile = Rect::from_min_size(ui.cursor().min, vec2(BRAND_SIZE, BRAND_SIZE));
+            ui.allocate_rect(tile, Sense::hover());
+            crate::ui::navigation::paint_logo(ui, tile);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                text::text(ui, BRAND_TEXT, p.text, "MigrateX");
+                text::text(
+                    ui,
+                    typography::T_SUB,
+                    p.text2,
+                    "Windows migration and environment transfer",
+                );
+            });
+        });
+        surface::kv(ui, KV_LABEL, |kv| {
+            kv.text(
+                "Version",
+                &format!("{} (design prototype)", env!("CARGO_PKG_VERSION")),
+            );
+            kv.text("Stack", "Rust and egui (this is a visual reference)");
+            kv.text("Mode", "Offline-first. No cloud account needed.");
+            kv.text("Data", "All data in this prototype is simulated.");
+        });
+        surface::row(ui, button::HEIGHT, SPACE_2, |ui| {
+            if Button::new("Copy version info")
+                .icon(Icon::Copy, HEADER_ICON)
+                .show(ui)
+                .clicked()
+            {
+                ui.ctx().copy_text(format!(
+                    "MigrateX {} (design prototype), Windows, offline-first",
+                    env!("CARGO_PKG_VERSION")
+                ));
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::epaint::Shape;
+    use eframe::egui::{
+        Context, FullOutput, RawInput, Rect, ThemePreference, UiBuilder, pos2, vec2,
+    };
+
+    use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::{Setting, Workspace};
+    use crate::ui::pages::dashboard::layout::WidgetId;
+    use crate::ui::pages::test_support::{rects, texts};
+
+    /// The 1152px page at the 1440 window (`Settings.dc.html`).
+    const PAGE: f32 = 1152.0;
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        ctx
+    }
+
+    fn run(
+        ctx: &Context,
+        view: &mut SettingsView,
+        ws: &WorkspaceState,
+        events: Vec<eframe::egui::Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let layout = crate::ui::pages::dashboard::layout::Layout::default();
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 4000.0));
+        let input = RawInput {
+            screen_rect: Some(window),
+            events,
+            ..Default::default()
+        };
+        let mut intent = None;
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut col = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 4000.0)))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            col.set_width(PAGE);
+            intent = show(&mut col, view, ws, &layout);
+        });
+        out.textures_delta.clear();
+        (out, intent)
+    }
+
+    fn texts_of(view: &mut SettingsView, ws: &WorkspaceState) -> Vec<String> {
+        let ctx = ctx();
+        run(&ctx, view, ws, vec![]);
+        let (out, _) = run(&ctx, view, ws, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        texts(&s).into_iter().map(|(t, _)| t).collect()
+    }
+
+    fn shapes(view: &mut SettingsView, ws: &WorkspaceState) -> Vec<Shape> {
+        let ctx = ctx();
+        run(&ctx, view, ws, vec![]);
+        let (out, _) = run(&ctx, view, ws, vec![]);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn ws() -> SimulatedWorkspace {
+        SimulatedWorkspace::new(1)
+    }
+
+    /// Clicks `at` on a settled page, and returns what the click asked for.
+    fn click(
+        view: &mut SettingsView,
+        ws: &WorkspaceState,
+        at: eframe::egui::Pos2,
+    ) -> Option<Intent> {
+        use eframe::egui::{Event, Modifiers, PointerButton};
+        let ctx = ctx();
+        run(&ctx, view, ws, vec![]);
+        run(&ctx, view, ws, vec![]);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let (_, intent) = run(&ctx, view, ws, events);
+            if intent.is_some() {
+                return intent;
+            }
+        }
+        None
+    }
+
+    // ---- the initial page --------------------------------------------------
+
+    /// The page opens on General: the section nav lists all eleven sections, and the
+    /// General card shows the fixture's selects and its help lines.
+    #[test]
+    fn the_page_opens_on_general() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView::default();
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s == "Settings"));
+        assert!(t.iter().any(|s| s.starts_with("Changes apply immediately")));
+        for label in [
+            "General",
+            "Appearance",
+            "Dashboard",
+            "Notifications",
+            "Connections",
+            "Security",
+            "Storage",
+            "Backup",
+            "Plugins",
+            "Diagnostics",
+            "About",
+        ] {
+            assert!(t.iter().any(|s| s == label), "missing section: {label}");
+        }
+        for text in [
+            "Language",
+            "Open on startup",
+            "Save migration wizard progress",
+            "Parallel jobs",
+            "Interface labels. Thai text in file names and reports is always supported.",
+            "Lets you leave a half-configured migration and return to it.",
+            "Queue order is always kept. Applies to the Job Center.",
+        ] {
+            assert!(t.iter().any(|s| s == text), "missing: {text}");
+        }
+    }
+
+    /// The General select shows the fixture's stored labels, word for word.
+    #[test]
+    fn the_selects_show_the_fixture_labels() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView::default();
+        let t = texts_of(view, state);
+        for label in ["English", "Dashboard", "2"] {
+            assert!(t.iter().any(|s| s == label), "missing: {label}");
+        }
+    }
+
+    // ---- the section nav ---------------------------------------------------
+
+    /// Clicking a section shows its card: Security's callout, Connections' two cards,
+    /// and Diagnostics' clear-cache row.
+    #[test]
+    fn the_nav_picks_a_section() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView::default();
+        view.section = 5;
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s.starts_with("Packages with sensitive")));
+        view.section = 4;
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s == "Transfer methods"));
+        assert!(t.iter().any(|s| s == "Destination agent"));
+        assert!(
+            t.iter()
+                .any(|s| s.starts_with("Choose which methods can be offered"))
+        );
+        assert!(t.iter().any(|s| s == "LAN"));
+        assert!(t.iter().any(|s| s == "Cloud (optional)"));
+        assert!(t.iter().any(|s| s == "On demand"));
+        view.section = 9;
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s == "Clear scan cache"));
+        assert!(
+            t.iter()
+                .any(|s| s == "Removes cached snapshots. Packages and backups are not touched.")
+        );
+    }
+
+    // ---- the switches ------------------------------------------------------
+
+    /// The autosave switch asks for the flag; the workspace stores it.
+    #[test]
+    fn the_autosave_switch_flips_the_flag() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView::default();
+        // The first 36x20 switch on the page is autosave's, below the two selects.
+        let switches: Vec<Rect> = rects(&shapes(view, state))
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.width() - 36.0).abs() <= 0.5 && (r.height() - 20.0).abs() <= 0.5)
+            .collect();
+        let at = switches
+            .first()
+            .map(|r| r.center())
+            .expect("General has a switch");
+        let intent = click(view, state, at);
+        assert_eq!(
+            intent,
+            Some(Intent::SetSettingFlag(SettingFlag::Autosave, false))
+        );
+        let mut after = ws();
+        after.set_flag(SettingFlag::Autosave, false);
+        assert!(!after.state().settings.autosave);
+    }
+
+    /// Turning "Allow exporting secrets" on asks for the dialog; turning it off is
+    /// silent. The dialog's yes arm flips the flag through the shell.
+    #[test]
+    fn the_danger_switches_confirm_before_they_turn_on() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView { section: 5 };
+        let switches: Vec<Rect> = rects(&shapes(view, state))
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.width() - 36.0).abs() <= 0.5 && (r.height() - 20.0).abs() <= 0.5)
+            .collect();
+        // The second switch is export secrets' (the first is Require passphrase).
+        let at = switches[1].center();
+        let intent = click(view, state, at);
+        assert_eq!(
+            intent,
+            Some(Intent::Confirm(Confirmation::AllowExportingSecrets))
+        );
+        // With the flag on, the same switch flips it back without a dialog.
+        let mut on = ws();
+        on.set_flag(SettingFlag::ExportSecrets, true);
+        let state = on.state();
+        let intent = click(view, state, at);
+        assert_eq!(
+            intent,
+            Some(Intent::SetSettingFlag(SettingFlag::ExportSecrets, false))
+        );
+    }
+
+    /// The Do not disturb switch goes through its own intent.
+    #[test]
+    fn the_dnd_switch_uses_its_intent() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView { section: 3 };
+        let switches: Vec<Rect> = rects(&shapes(view, state))
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.width() - 36.0).abs() <= 0.5 && (r.height() - 20.0).abs() <= 0.5)
+            .collect();
+        let third = switches.get(2).map(|r| r.center()).expect("three switches");
+        let intent = click(view, state, third);
+        assert_eq!(intent, Some(Intent::SetDoNotDisturb(true)));
+    }
+
+    // ---- the store path ----------------------------------------------------
+
+    /// The store path check accepts a drive path and a UNC share, refuses a bare name
+    /// and the characters Windows forbids.
+    #[test]
+    fn the_store_path_check_follows_the_mockups_regex() {
+        let ok = |path: &str| {
+            crate::application::services::workspace::Settings {
+                store_path: path.to_owned(),
+                ..Default::default()
+            }
+            .store_path_ok()
+        };
+        assert!(ok("E:\\MigrateX"));
+        assert!(ok("  E:\\MigrateX  "));
+        assert!(ok("\\\\NAS\\share"));
+        assert!(ok("C:\\"));
+        assert!(!ok("E:MigrateX"));
+        assert!(!ok("MigrateX"));
+        assert!(!ok("E:\\Mig<x>"));
+        assert!(!ok("E:\\a|b"));
+        assert!(!ok("E:\\a?b"));
+        assert!(!ok(""));
+    }
+
+    /// The input's help names the fix when the path is wrong.
+    #[test]
+    fn a_bad_store_path_shows_the_error_help() {
+        let mut w = ws();
+        w.set_store_path("not a path".to_owned());
+        let state = w.state();
+        let view = &mut SettingsView { section: 6 };
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s.starts_with("Enter a full Windows path")));
+        let w = ws();
+        let state = w.state();
+        let t = texts_of(view, state);
+        assert!(
+            t.iter()
+                .any(|s| s.starts_with("Packages are written here."))
+        );
+    }
+
+    // ---- the Dashboard card ------------------------------------------------
+
+    /// The card lists all eight widgets with their mockup captions, and the first
+    /// switch asks the shell to hide the widget.
+    #[test]
+    fn the_widget_rows_ask_for_visibility_changes() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView { section: 2 };
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s == "Packages and Storage"));
+        assert!(t.iter().any(|s| s == "Needs Attention"));
+        assert!(
+            t.iter()
+                .any(|s| s == "Failed, interrupted and unverified items.")
+        );
+        assert!(t.iter().any(|s| s == "Small"));
+        assert!(t.iter().any(|s| s == "Large"));
+        let switches: Vec<Rect> = rects(&shapes(view, state))
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.width() - 36.0).abs() <= 0.5 && (r.height() - 20.0).abs() <= 0.5)
+            .collect();
+        assert_eq!(switches.len(), 8);
+        let intent = click(view, state, switches[0].center());
+        assert_eq!(
+            intent,
+            Some(Intent::SetWidgetVisibility {
+                widget: WidgetId::Overview,
+                shown: false,
+            })
+        );
+    }
+
+    // ---- the workspace side ------------------------------------------------
+
+    /// `set_setting` stores the mockup's labels and updates the parallel count; a
+    /// label the field does not list is refused; `reset_settings` puts the fixture
+    /// back.
+    #[test]
+    fn the_workspace_stores_and_resets_the_settings() {
+        let mut w = ws();
+        assert!(w.set_setting(Setting::Language, "ไทย (Thai)"));
+        assert_eq!(w.state().settings.language, "ไทย (Thai)");
+        assert!(w.set_setting(Setting::Parallel, "3"));
+        assert_eq!(w.state().parallel_jobs, 3);
+        assert!(w.set_setting(Setting::Refresh, "5 s"));
+        assert!(!w.set_setting(Setting::Language, "Klingon"));
+        assert_eq!(w.state().settings.language, "ไทย (Thai)");
+        w.set_flag(SettingFlag::Cloud, true);
+        w.set_store_path("\\\\NAS\\migratex".to_owned());
+        assert!(w.state().settings.cloud);
+        w.reset_settings();
+        let s = &w.state().settings;
+        assert_eq!(
+            *s,
+            crate::application::services::workspace::Settings::default()
+        );
+        assert_eq!(w.state().parallel_jobs, 2);
+    }
+}

@@ -188,6 +188,11 @@ impl Layout {
             .filter(|s| s.visibility == Visibility::Shown)
     }
 
+    /// The slot `id` holds, with its span and visibility.
+    pub fn slot(&self, id: WidgetId) -> Option<Slot> {
+        self.slots.iter().find(|s| s.id == id).copied()
+    }
+
     pub fn with(&self, visibility: Visibility) -> impl Iterator<Item = WidgetId> + '_ {
         self.slots
             .iter()

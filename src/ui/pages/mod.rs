@@ -9,13 +9,15 @@ pub mod migration;
 pub mod notifications;
 pub mod packages;
 pub mod plugins;
+pub mod settings;
 #[cfg(test)]
 pub mod test_support;
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::application::services::workspace::{
-    ConflictResolution, Decision, DeviceKind, Method, NewDevice, PluginAction, WorkspaceState,
+    ConflictResolution, Decision, DeviceKind, Method, NewDevice, PluginAction, Setting,
+    SettingFlag, WorkspaceState,
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
@@ -186,6 +188,29 @@ pub enum Intent {
         id: String,
         action: PluginAction,
     },
+    /// Store one Settings dropdown's pick (`setting(k, v)`), refused silently when the
+    /// label does not belong to the field.
+    SetSetting(Setting, String),
+    /// Flip one Settings switch (`setting(k, !v)`), the fields the mockup toggles
+    /// directly.
+    SetSettingFlag(SettingFlag, bool),
+    /// Store what the package store path input holds (`on.storePath`). The page has
+    /// already validated it.
+    SetStorePath(String),
+    /// Put every setting back to the fixture (`resetAll`), once confirmed; the shell
+    /// also turns the theme back to light and raises the mockup's toast.
+    ResetSettings,
+    /// Clear scan cache (`clearCache`): a toast, nothing else.
+    ClearScanCache,
+    /// Show this Dashboard widget again or take it out (`dashVis`), from the Settings
+    /// page's Dashboard card.
+    SetWidgetVisibility {
+        widget: crate::ui::pages::dashboard::layout::WidgetId,
+        shown: bool,
+    },
+    /// Put the Dashboard's widgets back to their default (`dashReset`), from the same
+    /// card.
+    ResetDashboardLayout,
 }
 
 /// What a confirmation dialog asks about.
@@ -223,6 +248,14 @@ pub enum Confirmation {
     /// Uninstall this plugin after review (`plugAct(id, 'uninstall')`): its
     /// permissions are revoked and its isolated storage is removed.
     UninstallPlugin(String),
+    /// Turn "Allow exporting secrets" on (`tgSecrets`).
+    AllowExportingSecrets,
+    /// Turn "Allow restoring unverified packages" on (`tgUnver`).
+    AllowUnverifiedPackages,
+    /// Turn "Allow installing unverified plugins" on (Plugin defaults' `toggleUnver`).
+    AllowUnverifiedPlugins,
+    /// Restore every setting to its default (`resetAll`).
+    RestoreDefaultSettings,
 }
 
 /// The pages' view state, kept while the user moves between them.
@@ -235,6 +268,7 @@ pub struct Pages {
     pub notifications: notifications::NotificationsView,
     pub packages: packages::PackagesView,
     pub plugins: plugins::PluginsView,
+    pub settings: settings::SettingsView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -267,12 +301,20 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Plugins {
         pages.plugins = plugins::PluginsView::default();
     }
+    // Settings too: the section nav starts over on General on every visit.
+    if route.page != Page::Settings {
+        pages.settings = settings::SettingsView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
         Page::Packages => packages::show(ui, &mut pages.packages, ws),
         Page::Plugins => plugins::show(ui, &mut pages.plugins, ws),
+        Page::Settings => {
+            let layout = pages.dashboard.layout.clone();
+            settings::show(ui, &mut pages.settings, ws, &layout)
+        }
         Page::Notifications => notifications::show(ui, &mut pages.notifications, ws),
         Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
         Page::Devices if route.sub == "details" => {

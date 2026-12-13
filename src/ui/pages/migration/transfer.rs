@@ -48,9 +48,6 @@ const BANDWIDTH_WIDTH: f32 = 420.0;
 /// The range: `min="0" max="500" step="50"`, in MB/s.
 const BANDWIDTH_MAX: f32 = 500.0;
 const BANDWIDTH_STEP: f32 = 50.0;
-/// Whether a cloud provider is configured (`settings.cloud`). Settings → Connections is
-/// not built yet; the mockup's default is off, and cloud is never required.
-const CLOUD_ENABLED: bool = false;
 
 /// How the package travels (`t.method`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,8 +217,8 @@ pub(super) fn choices(page: &MigrationPage, ws: &WorkspaceState) -> Vec<Choice> 
                     ),
                 ),
                 Method::Cloud => (
-                    CLOUD_ENABLED,
-                    if CLOUD_ENABLED {
+                    ws.settings.cloud,
+                    if ws.settings.cloud {
                         "Provider configured in Settings".to_owned()
                     } else {
                         "Off. Enable it in Settings → Connections to use it.".to_owned()
@@ -357,4 +354,32 @@ fn options_card(ui: &mut Ui, form: &mut TransferForm, method: Method) {
             surface::callout_text(ui, &[Run::plain(TLS_NOTE)]);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::{SettingFlag, Workspace};
+
+    /// The cloud method is offered only with Settings → Connections' Cloud switch on,
+    /// the mockup's `settings.cloud`.
+    #[test]
+    fn the_cloud_method_follows_the_settings_switch() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let page = MigrationPage::default();
+        let off = choices(&page, ws.state())
+            .into_iter()
+            .find(|c| c.method == Method::Cloud)
+            .expect("cloud is always listed");
+        assert!(!off.available);
+        assert!(off.detail.starts_with("Off. Enable it in Settings"));
+        ws.set_flag(SettingFlag::Cloud, true);
+        let on = choices(&page, ws.state())
+            .into_iter()
+            .find(|c| c.method == Method::Cloud)
+            .expect("cloud is always listed");
+        assert!(on.available);
+        assert_eq!(on.detail, "Provider configured in Settings");
+    }
 }
