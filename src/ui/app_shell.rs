@@ -8,7 +8,8 @@ use eframe::egui::{
 };
 
 use crate::application::services::workspace::{
-    EventKind, JobStatus, NewDeviceError, Notice, Workspace, WorkspaceState, generate_passphrase,
+    EventKind, JobStatus, NewDeviceError, Notice, PluginAction, PluginSummary, PluginTrust,
+    Workspace, WorkspaceState, generate_passphrase,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -117,6 +118,44 @@ const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be w
 const DISABLE_BACKUPS_TITLE: &str = "Turn off backups?";
 const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destination will not \
      be saved. This cannot be undone from MigrateX.";
+
+/// The uninstall-plugin dialog's body (`Plugins.dc.html` `confirm`).
+const UNINSTALL_PLUGIN_BODY: &str = "Its permissions are revoked and its isolated storage \
+     is removed. Packages already created with it stay valid.";
+
+/// The install dialog's permission and limits text (`grantText`): what is requested,
+/// at what risk, and under what limits.
+fn grant_text(plugin: &PluginSummary) -> String {
+    let mut text = String::from("Permissions requested:");
+    for perm in &plugin.permissions {
+        text.push_str(&format!(
+            "\n\u{2022} {} (risk: {})",
+            perm.label,
+            perm.risk.label()
+        ));
+    }
+    text.push_str(&format!(
+        "\n\nResource limits: {}% CPU, {} MB memory. Runtime: {}.",
+        plugin.cpu_limit,
+        plugin.memory_limit_mb,
+        plugin.runtime.label()
+    ));
+    if plugin.trust == PluginTrust::Unverified {
+        text.push_str("\n\nThis plugin is unverified. Its output is untrusted.");
+    }
+    text
+}
+
+/// The update dialog's body: the roll-back note, then the same grant text, then the
+/// simulation note (`update` in the mockup).
+fn update_text(plugin: &PluginSummary) -> String {
+    format!(
+        "Current version {} stays in the version history, so you can roll back. \
+         Permissions are re-checked after the update.\n\n{}\n\n(Simulated)",
+        plugin.version,
+        grant_text(plugin)
+    )
+}
 
 impl Default for Shell {
     fn default() -> Self {
@@ -509,6 +548,19 @@ impl Shell {
             Intent::MarkAllNotificationsRead => ws.mark_all_notifications_read(),
             Intent::ToggleNotificationPin(id) => ws.toggle_notification_pin(&id),
             Intent::DeleteNotification(id) => ws.delete_notification(&id),
+            Intent::PluginAction { id, action } => {
+                if let Some(notice) = ws.apply_plugin_action(&id, &action) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+                // Uninstalling closes the drawer in the mockup; the view's open id
+                // stays, and the drawer shows Not installed until it is closed.
+                if matches!(action, PluginAction::Uninstall) {
+                    self.pages.plugins.open = None;
+                }
+            }
         }
     }
 
@@ -1283,6 +1335,110 @@ impl Shell {
                         }
                     });
                 }
+                Dialog::Confirm(Confirmation::InstallPlugin(id)) => {
+                    let Some(plugin) = state.plugins.iter().find(|p| p.id == *id) else {
+                        return;
+                    };
+                    let title = format!("Install {} v{}?", plugin.name, plugin.version);
+                    overlay::modal_header(
+                        ui,
+                        match plugin.trust {
+                            PluginTrust::Verified => Tone::Info,
+                            PluginTrust::Unverified => Tone::Err,
+                        },
+                        match plugin.trust {
+                            PluginTrust::Verified => Icon::Shieldcheck,
+                            PluginTrust::Unverified => Icon::Alert,
+                        },
+                        &title,
+                    );
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, &grant_text(plugin));
+                        overlay::modal_text(ui, "(Simulated: nothing is downloaded.)");
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Grant and install")
+                            .primary()
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::UpdatePlugin(id)) => {
+                    let Some(plugin) = state.plugins.iter().find(|p| p.id == *id) else {
+                        return;
+                    };
+                    let title = format!("Update {} to {}?", plugin.name, plugin.update);
+                    overlay::modal_header(ui, Tone::Info, Icon::Shieldcheck, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, &update_text(plugin));
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Approve update").primary().show(ui).clicked() {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::RollBackPlugin { id, version }) => {
+                    let Some(plugin) = state.plugins.iter().find(|p| p.id == *id) else {
+                        return;
+                    };
+                    let title = format!("Roll back to v{version}?");
+                    overlay::modal_header(ui, Tone::Info, Icon::Undo, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(
+                            ui,
+                            &format!(
+                                "{} returns to v{} and the version is pinned, so it will \
+                                 not update on its own. Plugin data stays in its isolated \
+                                 storage.",
+                                plugin.name, version
+                            ),
+                        );
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Roll back and pin")
+                            .primary()
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::UninstallPlugin(id)) => {
+                    let Some(plugin) = state.plugins.iter().find(|p| p.id == *id) else {
+                        return;
+                    };
+                    let title = format!("Uninstall {}?", plugin.name);
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, &title);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, UNINSTALL_PLUGIN_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Uninstall")
+                            .kind(Kind::Danger)
+                            .show(ui)
+                            .clicked()
+                        {
+                            yes = true;
+                        }
+                    });
+                }
                 Dialog::Confirm(Confirmation::ApproveAgent) => {
                     let title = format!("Start the MigrateX Agent on {destination_name}?");
                     overlay::modal_header(ui, Tone::Info, Icon::Info, &title);
@@ -1337,6 +1493,30 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::DeletePackage(id)) => {
                     intent = Some(Intent::DeletePackage(id.clone()));
+                }
+                Dialog::Confirm(Confirmation::InstallPlugin(id)) => {
+                    intent = Some(Intent::PluginAction {
+                        id: id.clone(),
+                        action: PluginAction::Install,
+                    });
+                }
+                Dialog::Confirm(Confirmation::UpdatePlugin(id)) => {
+                    intent = Some(Intent::PluginAction {
+                        id: id.clone(),
+                        action: PluginAction::Update,
+                    });
+                }
+                Dialog::Confirm(Confirmation::RollBackPlugin { id, version }) => {
+                    intent = Some(Intent::PluginAction {
+                        id: id.clone(),
+                        action: PluginAction::RollBack(version.clone()),
+                    });
+                }
+                Dialog::Confirm(Confirmation::UninstallPlugin(id)) => {
+                    intent = Some(Intent::PluginAction {
+                        id: id.clone(),
+                        action: PluginAction::Uninstall,
+                    });
                 }
                 Dialog::About | Dialog::Quit => {}
             }

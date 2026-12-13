@@ -547,6 +547,132 @@ pub struct PluginUpdate {
     pub version: String,
 }
 
+/// The runtime a plugin runs in (`plugins[].rt`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginRuntime {
+    NativeRust,
+    WebAssembly,
+    ExternalProcess,
+}
+
+impl PluginRuntime {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NativeRust => "Native Rust",
+            Self::WebAssembly => "WebAssembly",
+            Self::ExternalProcess => "External process",
+        }
+    }
+}
+
+/// Whether a plugin's source and identity were verified (`SECURITY.md` §9.4): only
+/// the official marketplace with a valid signature is Verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginTrust {
+    Verified,
+    Unverified,
+}
+
+impl PluginTrust {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Verified => "Verified",
+            Self::Unverified => "Unverified",
+        }
+    }
+}
+
+/// One permission a plugin declares, with the user's grant (`plugins[].perms`).
+/// Nothing is granted silently: an install starts everything off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginPermission {
+    /// `a`, `b`, … The stable id the permission toggle sends (`plugAct(id, 'perm',
+    /// x.id)`).
+    pub id: String,
+    /// What exactly is requested, as the review dialog and the drawer show it.
+    pub label: String,
+    /// `Risk: …` under the label, and its badge.
+    pub risk: PermissionRisk,
+    pub granted: bool,
+}
+
+/// The risk badge a permission carries (the mockup's `RISK`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionRisk {
+    Low,
+    Medium,
+    High,
+}
+
+impl PermissionRisk {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "med",
+            Self::High => "high",
+        }
+    }
+}
+
+/// One plugin of the Plugin Manager (`plugins` in `Plugins.dc.html`): installed ones
+/// can be enabled, configured and uninstalled; available ones wait for Review and
+/// install.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSummary {
+    /// `pl1`, `pl2`, …
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// `MigrateX Core`, `Community · harbor-labs`.
+    pub publisher: String,
+    pub version: String,
+    /// The version an update would bring, empty when none (`upd`).
+    pub update: String,
+    pub runtime: PluginRuntime,
+    pub trust: PluginTrust,
+    /// `Stable`, `Beta`.
+    pub channel: String,
+    pub installed: bool,
+    pub enabled: bool,
+    pub pinned: bool,
+    pub permissions: Vec<PluginPermission>,
+    /// The CPU limit, 5 to 100 in steps of 5 (`cpu`).
+    pub cpu_limit: u32,
+    /// The memory limit, 64 to 2048 MB in steps of 64 (`ram`).
+    pub memory_limit_mb: u32,
+    /// Versions installed before, oldest first (`hist`).
+    pub history: Vec<String>,
+    /// The tools the plugin needs, as the drawer's Dependencies row shows them.
+    pub dependencies: String,
+}
+
+/// What `plugAct` asks the workspace to do with a plugin. Every action goes through
+/// the user's review — installs and updates through the dialog the page raises.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginAction {
+    /// Enable or disable an installed plugin (`plugAct(id, 'toggle')`).
+    Toggle,
+    /// Grant or withdraw one permission of an installed plugin
+    /// (`plugAct(id, 'perm', x.id)`).
+    Permission(String),
+    /// Set the CPU limit (`plugAct(id, 'cpu', v)`), clamped to the slider's bounds.
+    Cpu(u32),
+    /// Set the memory limit (`plugAct(id, 'ram', v)`).
+    Memory(u32),
+    /// Install after the user approved the permissions in the dialog
+    /// (`plugAct(id, 'install')`).
+    Install,
+    /// Update after the user approved (`plugAct(id, 'update')`).
+    Update,
+    /// Roll back to a version in the history and pin it (`plugAct(id, 'rollback', v)`).
+    RollBack(String),
+    /// Pin or unpin the current version (`plugAct(id, 'pin')`).
+    Pin,
+    /// Uninstall: permissions revoked, isolated storage gone (`plugAct(id,
+    /// 'uninstall')`).
+    Uninstall,
+}
+
 /// The priority a notification carries (`notifs[].prio`): it picks its badge and tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
@@ -1415,6 +1541,8 @@ pub struct WorkspaceState {
     /// Whether Do not disturb is on (`settings.dnd`): toasts are hidden, notifications
     /// still arrive, and failed or interrupted jobs stay pinned.
     pub do_not_disturb: bool,
+    /// The Plugin Manager's plugins (`plugins`), installed and available.
+    pub plugins: Vec<PluginSummary>,
     pub metrics: Metrics,
     pub agent: AgentSummary,
     /// What the agent is doing in the background, as it reports it.
@@ -1722,6 +1850,13 @@ pub trait Workspace {
     /// Deletes notification `id` (`notifAct(id, 'delete')`). It is gone from the list;
     /// a pinned item the user dismissed does not come back.
     fn delete_notification(&mut self, id: &str);
+
+    /// Applies the user's reviewed `action` to plugin `id` (`plugAct`). A plugin that
+    /// is not installed refuses everything except Install; an enable with a permission
+    /// still ungranted is refused (`SECURITY.md` §9.2: validate permissions before
+    /// activation). Returns the toast to show, or `None` when the action was refused
+    /// or silent.
+    fn apply_plugin_action(&mut self, id: &str, action: &PluginAction) -> Option<Notice>;
 }
 
 /// A size in MB as the mockups write it (`fmt`): TB and GB with one decimal, MB whole.
@@ -1863,6 +1998,7 @@ mod tests {
             unread_notifications: 0,
             notifications: vec![],
             do_not_disturb: false,
+            plugins: vec![],
             metrics: Metrics {
                 cpu: metric(),
                 ram: metric(),

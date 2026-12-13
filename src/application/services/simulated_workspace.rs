@@ -11,10 +11,11 @@ use super::workspace::{
     DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice,
     ImportablePackage, ItemOutcome, JobRun, JobStatus, JobSummary, Method, Metric, Metrics,
     NewDevice, NewDeviceError, Notice, Notification, NotificationKind, PackageSummary,
-    PackageValidation, PluginUpdate, Priority, Risk, RunStatus, Scan, ScanCategory, StartBlocker,
-    Support, TargetPage, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace,
-    WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable, item_outcome,
-    job_results, needed_dependencies, safest, start_blocker,
+    PackageValidation, PermissionRisk, PluginAction, PluginPermission, PluginRuntime,
+    PluginSummary, PluginTrust, PluginUpdate, Priority, Risk, RunStatus, Scan, ScanCategory,
+    StartBlocker, Support, TargetPage, Validation, ValidationCheck, ValidationOutcome, Volume,
+    Workspace, WorkspaceState, active_conflicts, format_size, is_finished, is_recoverable,
+    item_outcome, job_results, needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -711,6 +712,182 @@ const NOTIFS: [NotifFixture; 10] = [
         target: (TargetPage::Devices, "diagnostics"),
     },
 ];
+
+macro_rules! perms {
+    ($([$id:expr, $label:expr, $risk:ident, $granted:literal]),* $(,)?) => {
+        vec![$(PluginPermission {
+            id: $id.to_string(),
+            label: $label.to_string(),
+            risk: PermissionRisk::$risk,
+            granted: $granted,
+        }),*]
+    };
+}
+
+/// The Plugin Manager's plugins (`plugins` in `Plugins.dc.html`), verbatim: four
+/// installed (one disabled with both permissions ungranted, one with an update), three
+/// in the marketplace. `dependencies` is the drawer's special case: `pl1` and `pl3`
+/// name their detected tools, the rest get `None`.
+fn plugins() -> Vec<PluginSummary> {
+    vec![
+        PluginSummary {
+            id: "pl1".into(),
+            name: "winget-installer".into(),
+            description: "Reinstalls applications from winget and the local package cache.".into(),
+            publisher: "MigrateX Core".into(),
+            version: "1.4.2".into(),
+            update: String::new(),
+            runtime: PluginRuntime::NativeRust,
+            trust: PluginTrust::Verified,
+            channel: "Stable".into(),
+            installed: true,
+            enabled: true,
+            pinned: true,
+            permissions: perms![
+                [
+                    "a",
+                    "Run installers with administrator approval per run",
+                    High,
+                    true
+                ],
+                ["b", "Read installed application list", Low, true],
+            ],
+            cpu_limit: 25,
+            memory_limit_mb: 256,
+            history: vec!["1.4.2".into(), "1.4.1".into(), "1.3.9".into()],
+            dependencies: "winget 1.8 (detected)".into(),
+        },
+        PluginSummary {
+            id: "pl2".into(),
+            name: "vscode-extension-sync".into(),
+            description: "Exports and restores VS Code settings and extensions.".into(),
+            publisher: "MigrateX Core".into(),
+            version: "0.8.0".into(),
+            update: String::new(),
+            runtime: PluginRuntime::WebAssembly,
+            trust: PluginTrust::Verified,
+            channel: "Stable".into(),
+            installed: true,
+            enabled: true,
+            pinned: false,
+            permissions: perms![
+                ["a", "Read %APPDATA%\\Code", Low, true],
+                ["b", "Write %APPDATA%\\Code", Medium, true],
+            ],
+            cpu_limit: 10,
+            memory_limit_mb: 64,
+            history: vec!["0.8.0".into(), "0.7.3".into()],
+            dependencies: "None".into(),
+        },
+        PluginSummary {
+            id: "pl3".into(),
+            name: "postgres-dump".into(),
+            description: "Consistent pg_dump and pg_restore with checkpointing.".into(),
+            publisher: "MigrateX Core".into(),
+            version: "2.1.0".into(),
+            update: String::new(),
+            runtime: PluginRuntime::ExternalProcess,
+            trust: PluginTrust::Verified,
+            channel: "Stable".into(),
+            installed: true,
+            enabled: true,
+            pinned: true,
+            permissions: perms![
+                ["a", "Start pg_dump.exe and pg_restore.exe", Medium, true],
+                ["b", "Connect to localhost:5432", Medium, true],
+            ],
+            cpu_limit: 40,
+            memory_limit_mb: 512,
+            history: vec!["2.1.0".into(), "2.0.4".into(), "2.0.0".into()],
+            dependencies: "PostgreSQL client tools 16 (detected)".into(),
+        },
+        PluginSummary {
+            id: "pl4".into(),
+            name: "docker-image-exporter".into(),
+            description: "Saves selected Docker images and volumes as archives.".into(),
+            publisher: "Community \u{b7} harbor-labs".into(),
+            version: "0.3.0-beta".into(),
+            update: "0.3.1-beta".into(),
+            runtime: PluginRuntime::ExternalProcess,
+            trust: PluginTrust::Unverified,
+            channel: "Beta".into(),
+            installed: true,
+            enabled: false,
+            pinned: false,
+            permissions: perms![
+                ["a", "Start docker.exe", High, false],
+                ["b", "Read Docker volume data", High, false],
+            ],
+            cpu_limit: 30,
+            memory_limit_mb: 1024,
+            history: vec!["0.3.0-beta".into(), "0.2.5".into()],
+            dependencies: "None".into(),
+        },
+        PluginSummary {
+            id: "pl5".into(),
+            name: "jetbrains-settings".into(),
+            description: "Exports IDE settings for IntelliJ, PyCharm and CLion.".into(),
+            publisher: "MigrateX Core".into(),
+            version: "1.0.3".into(),
+            update: String::new(),
+            runtime: PluginRuntime::WebAssembly,
+            trust: PluginTrust::Verified,
+            channel: "Stable".into(),
+            installed: false,
+            enabled: false,
+            pinned: false,
+            permissions: perms![["a", "Read %APPDATA%\\JetBrains", Low, false]],
+            cpu_limit: 10,
+            memory_limit_mb: 64,
+            history: vec!["1.0.3".into()],
+            dependencies: "None".into(),
+        },
+        PluginSummary {
+            id: "pl6".into(),
+            name: "wsl-distro-export".into(),
+            description: "Exports WSL 2 distributions as tar archives.".into(),
+            publisher: "MigrateX Core".into(),
+            version: "0.9.0".into(),
+            update: String::new(),
+            runtime: PluginRuntime::ExternalProcess,
+            trust: PluginTrust::Verified,
+            channel: "Stable".into(),
+            installed: false,
+            enabled: false,
+            pinned: false,
+            permissions: perms![
+                ["a", "Start wsl.exe", Medium, false],
+                ["b", "Write archives to the package store", Low, false],
+            ],
+            cpu_limit: 30,
+            memory_limit_mb: 512,
+            history: vec!["0.9.0".into()],
+            dependencies: "None".into(),
+        },
+        PluginSummary {
+            id: "pl7".into(),
+            name: "sql-server-backup".into(),
+            description: "Native SQL Server backup and restore.".into(),
+            publisher: "Community \u{b7} datakit".into(),
+            version: "3.2.0".into(),
+            update: String::new(),
+            runtime: PluginRuntime::ExternalProcess,
+            trust: PluginTrust::Unverified,
+            channel: "Stable".into(),
+            installed: false,
+            enabled: false,
+            pinned: false,
+            permissions: perms![
+                ["a", "Start sqlcmd.exe", Medium, false],
+                ["b", "Network access to configured SQL hosts", High, false],
+            ],
+            cpu_limit: 30,
+            memory_limit_mb: 512,
+            history: vec!["3.2.0".into()],
+            dependencies: "None".into(),
+        },
+    ]
+}
 const CPU: [f32; 30] = [
     28.214, 39.286, 37.143, 46.071, 47.5, 42.143, 40.714, 40.357, 35.357, 39.286, 34.286, 26.429,
     26.429, 23.214, 28.214, 31.786, 29.286, 22.5, 33.214, 37.857, 43.571, 44.286, 46.071, 46.429,
@@ -1441,6 +1618,7 @@ impl SimulatedWorkspace {
                 })
                 .collect(),
             do_not_disturb: false,
+            plugins: plugins(),
             metrics: Metrics {
                 cpu: metric(&CPU, 100.0),
                 ram: metric(&RAM, 100.0),
@@ -2565,6 +2743,114 @@ impl Workspace for SimulatedWorkspace {
             let removed = self.state.notifications.remove(position);
             if removed.unread {
                 self.state.unread_notifications = self.state.unread_notifications.saturating_sub(1);
+            }
+        }
+    }
+
+    fn apply_plugin_action(&mut self, id: &str, action: &PluginAction) -> Option<Notice> {
+        let plugin = self.state.plugins.iter_mut().find(|p| p.id == id)?;
+        // A plugin that is not installed refuses everything except Install
+        // (`Plugin.dc.html` `plugAct`: the actions are listed per view).
+        if !plugin.installed && !matches!(action, PluginAction::Install) {
+            return Some(Notice {
+                text: "This plugin is not installed yet.".into(),
+                kind: EventKind::Err,
+            });
+        }
+        // Only install, update and roll back raise the mockup's toast; the drawer's
+        // other controls apply silently. Guarded refusals (the not-installed arm and
+        // the ungranted enable below) stay loud.
+        match action {
+            PluginAction::Install => {
+                if plugin.installed {
+                    return None;
+                }
+                // The marketplace entry's version is already its history's head
+                // (`hist` holds it), so installing adds nothing.
+                plugin.installed = true;
+                plugin.enabled = false;
+                Some(Notice {
+                    text: format!(
+                        "{} installed with the permissions you reviewed.",
+                        plugin.name
+                    ),
+                    kind: EventKind::Ok,
+                })
+            }
+            PluginAction::Toggle => {
+                if plugin.enabled {
+                    plugin.enabled = false;
+                    None
+                } else {
+                    // SECURITY.md §9.2: a plugin is not activated with permissions it
+                    // has not been granted.
+                    if plugin.permissions.iter().any(|p| !p.granted) {
+                        return Some(Notice {
+                            text: format!(
+                                "{} has ungranted permissions. Grant them before enabling.",
+                                plugin.name
+                            ),
+                            kind: EventKind::Err,
+                        });
+                    }
+                    plugin.enabled = true;
+                    None
+                }
+            }
+            PluginAction::Permission(pid) => {
+                if let Some(perm) = plugin.permissions.iter_mut().find(|p| p.id == *pid) {
+                    perm.granted = !perm.granted;
+                }
+                None
+            }
+            PluginAction::Cpu(v) => {
+                plugin.cpu_limit = (*v).clamp(5, 100);
+                None
+            }
+            PluginAction::Memory(v) => {
+                plugin.memory_limit_mb = (*v).clamp(64, 2048);
+                None
+            }
+            PluginAction::Update => {
+                let next = plugin.update.clone();
+                if next.is_empty() {
+                    return None;
+                }
+                plugin.history.push(plugin.version.clone());
+                plugin.version = next;
+                plugin.update.clear();
+                Some(Notice {
+                    text: format!("{} updated. Roll back is available.", plugin.name),
+                    kind: EventKind::Ok,
+                })
+            }
+            PluginAction::RollBack(version) => {
+                if !plugin.history.iter().any(|v| v == version) {
+                    return Some(Notice {
+                        text: format!("{} was not installed before.", version),
+                        kind: EventKind::Err,
+                    });
+                }
+                plugin.history.push(plugin.version.clone());
+                plugin.version = version.clone();
+                plugin.update.clear();
+                plugin.pinned = true;
+                Some(Notice {
+                    text: format!("{} rolled back to v{} and pinned.", plugin.name, version),
+                    kind: EventKind::Info,
+                })
+            }
+            PluginAction::Pin => {
+                plugin.pinned = !plugin.pinned;
+                None
+            }
+            PluginAction::Uninstall => {
+                plugin.installed = false;
+                plugin.enabled = false;
+                for perm in &mut plugin.permissions {
+                    perm.granted = false;
+                }
+                None
             }
         }
     }
