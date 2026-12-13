@@ -5,7 +5,7 @@ use std::time::Duration;
 use eframe::egui::{self, ThemePreference};
 
 use crate::application::services::simulated_workspace::SimulatedWorkspace;
-use crate::application::services::workspace::Workspace;
+use crate::application::services::workspace::{Settings, Workspace};
 use crate::ui::app_shell::Shell;
 use crate::ui::pages::dashboard::layout::Layout;
 use crate::ui::theme;
@@ -19,6 +19,8 @@ pub const APP_NAME: &str = "MigrateX";
 const THEME_KEY: &str = "theme";
 /// Storage key for the Dashboard's widget layout (`DESIGN.md` §6.2: saved automatically).
 const DASHBOARD_KEY: &str = "dashboard";
+/// Storage key for the Settings page's preferences ("saved on this PC").
+const SETTINGS_KEY: &str = "settings";
 /// Seed of the simulated metrics' jitter.
 const SIMULATION_SEED: u64 = 0x4D58_2041;
 
@@ -34,10 +36,12 @@ impl MigrateXApp {
         theme::install(&cc.egui_ctx, load_theme(cc.storage));
         let mut shell = Shell::default();
         shell.set_dashboard_layout(load_layout(cc.storage));
+        let mut workspace = SimulatedWorkspace::new(SIMULATION_SEED);
+        workspace.restore_settings(load_settings(cc.storage));
         Self {
             ctx: cc.egui_ctx.clone(),
             shell,
-            workspace: Box::new(SimulatedWorkspace::new(SIMULATION_SEED)),
+            workspace: Box::new(workspace),
         }
     }
 }
@@ -59,6 +63,7 @@ impl eframe::App for MigrateXApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         save_theme(storage, self.ctx.options(|opt| opt.theme_preference));
         save_layout(storage, self.shell.dashboard_layout());
+        save_settings(storage, &self.workspace.state().settings);
     }
 }
 
@@ -84,6 +89,18 @@ fn save_layout(storage: &mut dyn eframe::Storage, layout: &Layout) {
 
 fn save_theme(storage: &mut dyn eframe::Storage, preference: ThemePreference) {
     storage.set_string(THEME_KEY, theme::preference_key(preference).to_owned());
+}
+
+/// Stored Settings preferences, or the defaults when missing or unreadable.
+fn load_settings(storage: Option<&dyn eframe::Storage>) -> Settings {
+    storage
+        .and_then(|s| s.get_string(SETTINGS_KEY))
+        .and_then(|v| Settings::decode(&v))
+        .unwrap_or_default()
+}
+
+fn save_settings(storage: &mut dyn eframe::Storage, settings: &Settings) {
+    storage.set_string(SETTINGS_KEY, settings.encode());
 }
 
 #[cfg(test)]
@@ -158,5 +175,32 @@ mod tests {
             storage.0.insert(DASHBOARD_KEY.to_owned(), value.to_owned());
             assert_eq!(load_layout(Some(&storage)), Layout::default(), "{value}");
         }
+    }
+
+    #[test]
+    fn settings_round_trip_through_storage() {
+        assert_eq!(load_settings(None), Settings::default());
+        let mut storage = MemoryStorage::default();
+        assert_eq!(load_settings(Some(&storage)), Settings::default());
+        let mut settings = Settings::default();
+        settings.set_flag(
+            crate::application::services::workspace::SettingFlag::Cloud,
+            true,
+        );
+        settings.set(
+            crate::application::services::workspace::Setting::LogLevel,
+            "Debug",
+        );
+        save_settings(&mut storage, &settings);
+        assert_eq!(load_settings(Some(&storage)), settings);
+    }
+
+    #[test]
+    fn unreadable_settings_fall_back_to_default() {
+        let mut storage = MemoryStorage::default();
+        storage
+            .0
+            .insert(SETTINGS_KEY.to_owned(), "<script>".to_owned());
+        assert_eq!(load_settings(Some(&storage)), Settings::default());
     }
 }

@@ -13,7 +13,7 @@ use super::workspace::{
     NewDevice, NewDeviceError, Notice, Notification, NotificationKind, PackageSummary,
     PackageValidation, PermissionRisk, PluginAction, PluginPermission, PluginRuntime,
     PluginSummary, PluginTrust, PluginUpdate, Priority, Risk, RunStatus, Scan, ScanCategory,
-    Setting, SettingFlag, StartBlocker, Support, TargetPage, Validation, ValidationCheck,
+    Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage, Validation, ValidationCheck,
     ValidationOutcome, Volume, Workspace, WorkspaceState, active_conflicts, format_size,
     is_finished, is_recoverable, item_outcome, job_results, needed_dependencies, safest,
     start_blocker,
@@ -2716,35 +2716,13 @@ impl Workspace for SimulatedWorkspace {
 
     fn set_setting(&mut self, setting: Setting, label: &str) -> bool {
         if setting == Setting::Parallel {
-            // "1 (one at a time)" is 1; the bare digits are the rest.
-            let jobs = label.chars().next().and_then(|c| c.to_digit(10));
-            if let Some(jobs) = jobs.filter(|j| (1..=3).contains(j)) {
-                self.state.parallel_jobs = jobs as u8;
-            }
+            self.state.parallel_jobs = Settings::parallel_slots(label);
         }
         self.state.settings.set(setting, label)
     }
 
     fn set_flag(&mut self, flag: SettingFlag, on: bool) {
-        let s = &mut self.state.settings;
-        match flag {
-            SettingFlag::Autosave => s.autosave = on,
-            SettingFlag::Toasts => s.toasts = on,
-            SettingFlag::Sound => s.sound = on,
-            SettingFlag::Dedupe => s.dedupe = on,
-            SettingFlag::Lan => s.lan = on,
-            SettingFlag::Wifi => s.wifi = on,
-            SettingFlag::Direct => s.direct = on,
-            SettingFlag::Nas => s.nas = on,
-            SettingFlag::Cloud => s.cloud = on,
-            SettingFlag::ExportSecrets => s.export_secrets = on,
-            SettingFlag::RequirePass => s.require_passphrase = on,
-            SettingFlag::TrustedOnly => s.trusted_only = on,
-            SettingFlag::AllowUnverified => s.allow_unverified = on,
-            SettingFlag::BackupAuto => s.backup_auto = on,
-            SettingFlag::ShareDiagnostics => s.share_diagnostics = on,
-            SettingFlag::PluginUnverified => s.plugin_unverified = on,
-        }
+        self.state.settings.set_flag(flag, on);
     }
 
     fn set_store_path(&mut self, path: String) {
@@ -2754,6 +2732,11 @@ impl Workspace for SimulatedWorkspace {
     fn reset_settings(&mut self) {
         self.state.settings.reset_to_defaults();
         self.state.parallel_jobs = 2;
+    }
+
+    fn restore_settings(&mut self, settings: Settings) {
+        self.state.parallel_jobs = Settings::parallel_slots(&settings.parallel);
+        self.state.settings = settings;
     }
 
     fn set_notification_read(&mut self, id: &str, unread: bool) {
