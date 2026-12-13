@@ -8,13 +8,14 @@ pub mod jobs;
 pub mod migration;
 pub mod notifications;
 pub mod packages;
+pub mod plugins;
 #[cfg(test)]
 pub mod test_support;
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::application::services::workspace::{
-    ConflictResolution, Decision, DeviceKind, Method, NewDevice, WorkspaceState,
+    ConflictResolution, Decision, DeviceKind, Method, NewDevice, PluginAction, WorkspaceState,
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{measure_size, surface, text};
@@ -178,6 +179,13 @@ pub enum Intent {
     ToggleNotificationPin(String),
     /// Delete this notification (`notifAct(id, 'delete')`): it is gone from the list.
     DeleteNotification(String),
+    /// Apply one plugin action (`plugAct`): install, toggle, one permission, the
+    /// resource limits, pin, or uninstall. Installs and updates have already passed
+    /// their review dialog.
+    PluginAction {
+        id: String,
+        action: PluginAction,
+    },
 }
 
 /// What a confirmation dialog asks about.
@@ -204,6 +212,17 @@ pub enum Confirmation {
     /// Delete this package from the store (`pkgAct(id, 'delete')`): its file is
     /// removed from the store only; the source PC and destinations are not touched.
     DeletePackage(String),
+    /// Install this plugin with the permissions shown in the dialog (`plugAct(id,
+    /// 'install')` after review).
+    InstallPlugin(String),
+    /// Update this plugin after review (`plugAct(id, 'update')`).
+    UpdatePlugin(String),
+    /// Roll this plugin back to a version in its history and pin it
+    /// (`plugAct(id, 'rollback', v)` after review).
+    RollBackPlugin { id: String, version: String },
+    /// Uninstall this plugin after review (`plugAct(id, 'uninstall')`): its
+    /// permissions are revoked and its isolated storage is removed.
+    UninstallPlugin(String),
 }
 
 /// The pages' view state, kept while the user moves between them.
@@ -215,6 +234,7 @@ pub struct Pages {
     pub discovery: discovery::DiscoveryView,
     pub notifications: notifications::NotificationsView,
     pub packages: packages::PackagesView,
+    pub plugins: plugins::PluginsView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
 }
@@ -242,11 +262,17 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Notifications {
         pages.notifications = notifications::NotificationsView::default();
     }
+    // The Plugin Manager remounts as well: the tab, the search and the drawer start
+    // over on every visit.
+    if route.page != Page::Plugins {
+        pages.plugins = plugins::PluginsView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
         Page::Jobs => jobs::show(ui, &mut pages.jobs, ws),
         Page::Packages => packages::show(ui, &mut pages.packages, ws),
+        Page::Plugins => plugins::show(ui, &mut pages.plugins, ws),
         Page::Notifications => notifications::show(ui, &mut pages.notifications, ws),
         Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
         Page::Devices if route.sub == "details" => {
