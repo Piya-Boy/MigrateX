@@ -6,20 +6,6 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
-### Q-003 — Device pairing, discovery, and device persistence technology
-
-- Raised: 2026-12-08
-- Trigger: §4.1 (a network protocol and crates not on the allowlist) and `ARCHITECTURE.md` §14 ("Select the database technology after reviewing the data model")
-- Blocks: roadmap item 4, slices "Pairing and certificate authentication", "Automatic discovery", "Device persistence". The in-memory device registry (manual add, remove trust, remove, connection status, local device capabilities) does not depend on this and continues. Since then (2026-12-08) it also blocks: plan readiness on real devices (item 6: manual devices start untrusted), destination compatibility (item 7), and destination dependency status (item 8, now `Blocked`), and network transfer: LAN, Wi-Fi, Direct PC-to-PC and the bandwidth limit (item 11, now `Blocked`; transfer to a storage folder continues), and through (c) persistent job queue state, checkpoint storage and crash recovery (item 12, now `Blocked`; the in-memory queue continues).
-- Context: `SPEC.md` §5 and `SECURITY.md` §5.1 require secure pairing, QR pairing where supported, certificate-based authentication, and automatic discovery. `SECURITY.md` §6 requires authenticated, encrypted network transfer. `std` covers none of these, and no allowlisted crate does certificates, TLS, or discovery. Candidates (crates.io, checked 2026-12-08; none vetted or added):
-  - TLS with certificates pinned at pairing: `rustls` 0.23.48 (github.com/rustls/rustls) and `rcgen` 0.14.12 (github.com/rustls/rcgen) for self-signed device certificates. The QR code or a short code carries the certificate fingerprint.
-  - Crypto provider for those two (crates.io, checked 2026-12-08): `rustls` 0.23.48 needs one, enabled by feature; its default is `aws-lc-rs` 1.19.0 (github.com/aws/aws-lc-rs; license ISC AND (Apache-2.0 OR ISC), and its `aws-lc-sys` 0.47.0 adds Apache-2.0, MIT, BSD-3-Clause terms), with `ring` 0.17.14 (github.com/briansmith/ring; Apache-2.0 AND ISC) as the alternative. `rcgen` 0.14.12 defaults to `ring`. All these licenses are on the `deny.toml` allow list. Other required dependencies: `rustls-pki-types`, `rustls-webpki`, `subtle`, `zeroize`, `once_cell` (rustls); `time`, `yasna`, `rustls-pki-types` (rcgen). Each would need an allowlist entry.
-  - Pairing code without certificates: `spake2` 0.4.0 (github.com/RustCrypto/PAKEs), a password-authenticated key exchange. This does not meet "certificate-based authentication" on its own.
-  - Discovery: `mdns-sd` 0.22.1 (github.com/keepsimple1/mdns-sd), multicast DNS service discovery, or a custom UDP broadcast with no crate.
-  - Persistence of device and trusted-device metadata: a JSON file through `serde_json` (pre-approved), or SQLite through `rusqlite` 0.43.0 (github.com/rusqlite/rusqlite).
-- Question: (a) Which pairing and authentication design: TLS with pinned self-signed certificates (`rustls` + `rcgen`), or another? (b) Which discovery mechanism: mDNS (`mdns-sd`) or a custom UDP broadcast? (c) Device persistence: a JSON file (`serde_json`), or SQLite (`rusqlite`), or decide later together with jobs and checkpoints?
-- Recommendation: (a) `rustls` + `rcgen` with the fingerprint shown as a QR code and a short code, both using the `ring` provider (rustls with default features off plus `ring`, `std`, `tls12`), so one crypto provider is linked; it meets certificate-based authentication and `SECURITY.md` §6 in one design. Pairing must refuse the local device's own identity. (b) `mdns-sd`; it is a standard protocol, and manual connection by IP covers networks that block multicast. (c) A JSON file for now, written atomically. Settings and devices are small, and the choice can be revisited with job checkpoints (item 12).
-- Answer:
 ### Q-004 — Plugin runtime and protocol
 
 - Raised: 2026-12-08
@@ -105,16 +91,6 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: keep it tied to its destination; the dialog names one PC.
 - Answer:
 
-### Q-015 — What does a file-based item package, and where does restore write it?
-
-- Raised: 2026-12-13
-- Trigger: §4.4 (a design decision the documents do not cover, and it crosses items: the scan (item 5), the strategy registry (item 7), the package format (item 9), and the restore engine (item 13))
-- Blocks: roadmap item 13, slice "Other methods" (the file-based, reinstallation and application-specific executors). Nothing in Phase 1's real flow offers those methods today, so the variables executor and every other slice continue. The engine reports such items `Waiting(method)` with no outcome, so their job cannot finish — honest, but unfished work.
-- Context: `SPEC.md` §7 lists "File-based migration" and `ARCHITECTURE.md` §6 lists a "File-based" strategy, but no document says what the source collects for such an item or where restore puts the files. The package builder refuses a file-based item (`UnsupportedMethod`): the scan snapshot holds applications (registry uninstall entries), environment variables and capabilities, but no file contents, and `CLAUDE.md` forbids modifying the source device, so collection must be a read-only operation like diagnostics. `SECURITY.md` §8 treats a package as untrusted input, so restore would have to re-derive every destination path from declared data, never from the archive's names alone. The generic strategies (item 7) offer only ConfigurationExportImport for variables and Manual for unrecognized applications; application-specific strategies are Deferred because no Phase 1 document names an application to handle. The wizard's fixture items do offer file-based methods, so the UI promise already exists.
-- Question: (a) What should a file-based item's package entries hold: files a strategy declares per application (which un-defers part of item 7), a generic selection of well-known configuration folders, or something else? (b) Where does restore write them: the destination's original paths under the restore approval, or a root the user picks in the UI?
-- Recommendation: (a) strategies declare the file locations per application — a generic folder guess would copy unrelated user data, and `ARCHITECTURE.md` §6 already says the registry exposes strategy capabilities; collection becomes a new read-only scan area, so freshness and change detection (item 5) apply to it too. (b) the destination's original paths, gated by the existing restore approval, with the backup-before-overwrite rule of `SPEC.md` §9 (the file executor is also that slice's stated prerequisite).
-- Answer:
-
 ### Q-014 — Should Migration Progress report skipped items as restored?
 
 - Raised: 2026-12-09
@@ -163,6 +139,31 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Answer:
 
 ## Resolved
+
+### Q-015 — What does a file-based item package, and where does restore write it?
+
+- Raised: 2026-12-13
+- Trigger: §4.4 (a design decision the documents do not cover, and it crosses items: the scan (item 5), the strategy registry (item 7), the package format (item 9), and the restore engine (item 13))
+- Blocks: roadmap item 13, slice "Other methods" (the file-based, reinstallation and application-specific executors). Nothing in Phase 1's real flow offers those methods today, so the variables executor and every other slice continue. The engine reports such items `Waiting(method)` with no outcome, so their job cannot finish — honest, but unfished work.
+- Context: `SPEC.md` §7 lists "File-based migration" and `ARCHITECTURE.md` §6 lists a "File-based" strategy, but no document says what the source collects for such an item or where restore puts the files. The package builder refuses a file-based item (`UnsupportedMethod`): the scan snapshot holds applications (registry uninstall entries), environment variables and capabilities, but no file contents, and `CLAUDE.md` forbids modifying the source device, so collection must be a read-only operation like diagnostics. `SECURITY.md` §8 treats a package as untrusted input, so restore would have to re-derive every destination path from declared data, never from the archive's names alone. The generic strategies (item 7) offer only ConfigurationExportImport for variables and Manual for unrecognized applications; application-specific strategies are Deferred because no Phase 1 document names an application to handle. The wizard's fixture items do offer file-based methods, so the UI promise already exists.
+- Question: (a) What should a file-based item's package entries hold: files a strategy declares per application (which un-defers part of item 7), a generic selection of well-known configuration folders, or something else? (b) Where does restore write them: the destination's original paths under the restore approval, or a root the user picks in the UI?
+- Recommendation: (a) strategies declare the file locations per application — a generic folder guess would copy unrelated user data, and `ARCHITECTURE.md` §6 already says the registry exposes strategy capabilities; collection becomes a new read-only scan area, so freshness and change detection (item 5) apply to it too. (b) the destination's original paths, gated by the existing restore approval, with the backup-before-overwrite rule of `SPEC.md` §9 (the file executor is also that slice's stated prerequisite).
+- Answer (owner, 2026-12-13): per the recommendation. (a) strategies declare the file locations per application; collection becomes a new read-only scan area with freshness and change detection (item 5). (b) restore writes to the destination's original paths under the existing restore approval, with backup-before-overwrite per `SPEC.md` §9. Applies the answer and moves the entry to `Resolved`.
+
+### Q-003 — Device pairing, discovery, and device persistence technology
+
+- Raised: 2026-12-08
+- Trigger: §4.1 (a network protocol and crates not on the allowlist) and `ARCHITECTURE.md` §14 ("Select the database technology after reviewing the data model")
+- Blocks: roadmap item 4, slices "Pairing and certificate authentication", "Automatic discovery", "Device persistence". The in-memory device registry (manual add, remove trust, remove, connection status, local device capabilities) does not depend on this and continues. Since then (2026-12-08) it also blocks: plan readiness on real devices (item 6: manual devices start untrusted), destination compatibility (item 7), and destination dependency status (item 8, now `Blocked`), and network transfer: LAN, Wi-Fi, Direct PC-to-PC and the bandwidth limit (item 11, now `Blocked`; transfer to a storage folder continues), and through (c) persistent job queue state, checkpoint storage and crash recovery (item 12, now `Blocked`; the in-memory queue continues).
+- Context: `SPEC.md` §5 and `SECURITY.md` §5.1 require secure pairing, QR pairing where supported, certificate-based authentication, and automatic discovery. `SECURITY.md` §6 requires authenticated, encrypted network transfer. `std` covers none of these, and no allowlisted crate does certificates, TLS, or discovery. Candidates (crates.io, checked 2026-12-08; none vetted or added):
+  - TLS with certificates pinned at pairing: `rustls` 0.23.48 (github.com/rustls/rustls) and `rcgen` 0.14.12 (github.com/rustls/rcgen) for self-signed device certificates. The QR code or a short code carries the certificate fingerprint.
+  - Crypto provider for those two (crates.io, checked 2026-12-08): `rustls` 0.23.48 needs one, enabled by feature; its default is `aws-lc-rs` 1.19.0 (github.com/aws/aws-lc-rs; license ISC AND (Apache-2.0 OR ISC), and its `aws-lc-sys` 0.47.0 adds Apache-2.0, MIT, BSD-3-Clause terms), with `ring` 0.17.14 (github.com/briansmith/ring; Apache-2.0 AND ISC) as the alternative. `rcgen` 0.14.12 defaults to `ring`. All these licenses are on the `deny.toml` allow list. Other required dependencies: `rustls-pki-types`, `rustls-webpki`, `subtle`, `zeroize`, `once_cell` (rustls); `time`, `yasna`, `rustls-pki-types` (rcgen). Each would need an allowlist entry.
+  - Pairing code without certificates: `spake2` 0.4.0 (github.com/RustCrypto/PAKEs), a password-authenticated key exchange. This does not meet "certificate-based authentication" on its own.
+  - Discovery: `mdns-sd` 0.22.1 (github.com/keepsimple1/mdns-sd), multicast DNS service discovery, or a custom UDP broadcast with no crate.
+  - Persistence of device and trusted-device metadata: a JSON file through `serde_json` (pre-approved), or SQLite through `rusqlite` 0.43.0 (github.com/rusqlite/rusqlite).
+- Question: (a) Which pairing and authentication design: TLS with pinned self-signed certificates (`rustls` + `rcgen`), or another? (b) Which discovery mechanism: mDNS (`mdns-sd`) or a custom UDP broadcast? (c) Device persistence: a JSON file (`serde_json`), or SQLite (`rusqlite`), or decide later together with jobs and checkpoints?
+- Recommendation: (a) `rustls` + `rcgen` with the fingerprint shown as a QR code and a short code, both using the `ring` provider (rustls with default features off plus `ring`, `std`, `tls12`), so one crypto provider is linked; it meets certificate-based authentication and `SECURITY.md` §6 in one design. Pairing must refuse the local device's own identity. (b) `mdns-sd`; it is a standard protocol, and manual connection by IP covers networks that block multicast. (c) A JSON file for now, written atomically. Settings and devices are small, and the choice can be revisited with job checkpoints (item 12).
+- Answer (owner, 2026-12-13): (a) `rustls` + `rcgen` with the `ring` provider, per the recommendation. (b) `mdns-sd`. (c) A JSON file through `serde_json`, written atomically, as recommended; revisitable with job checkpoints (item 12). Applies the answer and moves the entry to `Resolved`.
 
 ### Q-002 — Use the recovered mockup stylesheet for values DESIGN.md does not define?
 
