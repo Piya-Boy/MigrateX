@@ -9,7 +9,7 @@ use eframe::egui::{
 
 use crate::application::services::workspace::{
     EventKind, JobStatus, NewDeviceError, Notice, PluginAction, PluginSummary, PluginTrust,
-    Workspace, WorkspaceState, generate_passphrase,
+    SettingFlag, Workspace, WorkspaceState, generate_passphrase,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -17,7 +17,7 @@ use crate::ui::components::form::Input;
 use crate::ui::components::overlay::{self, TipSide};
 use crate::ui::components::{Lead, button_name, text};
 use crate::ui::navigation::{self, NARROW_WIDTH, Page, Route};
-use crate::ui::pages::{self, Confirmation, Intent, Pages, migration};
+use crate::ui::pages::{self, Confirmation, Intent, Pages, dashboard, migration};
 use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::{self, colors, typography};
 
@@ -61,6 +61,9 @@ pub struct Shell {
     /// The workspace's Do not disturb (`settings.dnd`), mirrored so `tick` can hide
     /// toasts: notifications still arrive on the page, only their popups stop.
     do_not_disturb: bool,
+    /// Restore defaults asked for the light theme (`resetAll`'s `setTheme('light')`),
+    /// applied on the next frame.
+    theme_after_reset: bool,
     /// A press began on the top bar's free space: moving on drags the window.
     bar_press: bool,
 }
@@ -123,6 +126,30 @@ const DISABLE_BACKUPS_BODY: &str = "Files that are overwritten on the destinatio
 const UNINSTALL_PLUGIN_BODY: &str = "Its permissions are revoked and its isolated storage \
      is removed. Packages already created with it stay valid.";
 
+/// The Settings page's confirmations (`Settings.dc.html`), word for word. Exporting
+/// secrets is danger; unverified packages and plugins likewise; Restore defaults is
+/// not.
+const ALLOW_EXPORT_SECRETS_TITLE: &str = "Allow exporting secrets?";
+const ALLOW_EXPORT_SECRETS_BODY: &str = "Private keys, tokens and saved passwords could \
+     be written into packages. They stay encrypted, but anyone with the passphrase can \
+     read them.\n\nMigrateX will still ask before each secret is included.";
+const ALLOW_UNVERIFIED_TITLE: &str = "Allow unverified packages?";
+const ALLOW_UNVERIFIED_BODY: &str = "Restoring a package whose integrity was never \
+     checked can write corrupted or tampered data to a destination. Validation will no \
+     longer be required before restore.";
+const ALLOW_UNVERIFIED_PLUGINS_TITLE: &str = "Allow unverified plugins?";
+const ALLOW_UNVERIFIED_PLUGINS_BODY: &str = "Unverified plugins are not signed by \
+     MigrateX. They still need your approval for every permission, and their output is \
+     treated as untrusted.";
+const RESTORE_SETTINGS_TITLE: &str = "Restore default settings?";
+const RESTORE_SETTINGS_BODY: &str = "All options on this screen return to their defaults. \
+     Packages, jobs and devices are not affected.";
+/// The mockup's toasts on the Settings page.
+const SETTINGS_RESTORED: &str = "Settings restored to defaults.";
+const SCAN_CACHE_CLEARED: &str = "Scan cache cleared (simulated).";
+/// The Dashboard card's Reset layout, as the Dashboard page words its own toast.
+const DASHBOARD_LAYOUT_RESET: &str = "Dashboard layout reset to default.";
+
 /// The install dialog's permission and limits text (`grantText`): what is requested,
 /// at what risk, and under what limits.
 fn grant_text(plugin: &PluginSummary) -> String {
@@ -170,6 +197,7 @@ impl Default for Shell {
             pages: Pages::default(),
             toasts: Vec::new(),
             do_not_disturb: false,
+            theme_after_reset: false,
             bar_press: false,
         }
     }
@@ -561,6 +589,55 @@ impl Shell {
                     self.pages.plugins.open = None;
                 }
             }
+            Intent::SetSetting(setting, label) => {
+                ws.set_setting(setting, &label);
+            }
+            Intent::SetSettingFlag(flag, on) => ws.set_flag(flag, on),
+            Intent::SetStorePath(path) => ws.set_store_path(path),
+            Intent::ResetSettings => {
+                ws.reset_settings();
+                self.do_not_disturb = false;
+                // The mockup's `resetAll` also turns the theme back to light; the
+                // shell's next frame applies it like the top bar's theme menu.
+                self.theme_after_reset = true;
+                self.toasts.push(Toast {
+                    notice: Notice {
+                        text: SETTINGS_RESTORED.to_owned(),
+                        kind: EventKind::Ok,
+                    },
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
+            Intent::ClearScanCache => {
+                self.toasts.push(Toast {
+                    notice: Notice {
+                        text: SCAN_CACHE_CLEARED.to_owned(),
+                        kind: EventKind::Ok,
+                    },
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
+            Intent::SetWidgetVisibility { widget, shown } => {
+                let visibility = if shown {
+                    dashboard::layout::Visibility::Shown
+                } else {
+                    dashboard::layout::Visibility::Hidden
+                };
+                self.pages
+                    .dashboard
+                    .layout
+                    .set_visibility(widget, visibility);
+            }
+            Intent::ResetDashboardLayout => {
+                self.pages.dashboard.layout = dashboard::layout::Layout::default();
+                self.toasts.push(Toast {
+                    notice: Notice {
+                        text: DASHBOARD_LAYOUT_RESET.to_owned(),
+                        kind: EventKind::Info,
+                    },
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
         }
     }
 
@@ -573,6 +650,10 @@ impl Shell {
         let p = theme::palette(ui);
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, p.bg);
+        if self.theme_after_reset {
+            self.theme_after_reset = false;
+            ui.ctx().set_theme(ThemePreference::Light);
+        }
         let expanded = self.expanded(full.width());
         let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(full));
         if let Some(page) = navigation::sidebar(
@@ -1458,6 +1539,67 @@ impl Shell {
                         }
                     });
                 }
+                Dialog::Confirm(Confirmation::AllowExportingSecrets) => {
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, ALLOW_EXPORT_SECRETS_TITLE);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, ALLOW_EXPORT_SECRETS_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Allow").kind(Kind::Danger).show(ui).clicked() {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::AllowUnverifiedPackages) => {
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, ALLOW_UNVERIFIED_TITLE);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, ALLOW_UNVERIFIED_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Allow").kind(Kind::Danger).show(ui).clicked() {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::AllowUnverifiedPlugins) => {
+                    overlay::modal_header(
+                        ui,
+                        Tone::Err,
+                        Icon::Alert,
+                        ALLOW_UNVERIFIED_PLUGINS_TITLE,
+                    );
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, ALLOW_UNVERIFIED_PLUGINS_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Allow").kind(Kind::Danger).show(ui).clicked() {
+                            yes = true;
+                        }
+                    });
+                }
+                Dialog::Confirm(Confirmation::RestoreDefaultSettings) => {
+                    overlay::modal_header(ui, Tone::Info, Icon::Info, RESTORE_SETTINGS_TITLE);
+                    overlay::modal_body(ui, |ui| {
+                        overlay::modal_text(ui, RESTORE_SETTINGS_BODY);
+                    });
+                    overlay::modal_footer(ui, |ui| {
+                        if Button::new("Cancel").show(ui).clicked() {
+                            close = true;
+                        }
+                        if Button::new("Restore defaults").primary().show(ui).clicked() {
+                            yes = true;
+                        }
+                    });
+                }
             },
         );
         if yes {
@@ -1517,6 +1659,18 @@ impl Shell {
                         id: id.clone(),
                         action: PluginAction::Uninstall,
                     });
+                }
+                Dialog::Confirm(Confirmation::AllowExportingSecrets) => {
+                    intent = Some(Intent::SetSettingFlag(SettingFlag::ExportSecrets, true));
+                }
+                Dialog::Confirm(Confirmation::AllowUnverifiedPackages) => {
+                    intent = Some(Intent::SetSettingFlag(SettingFlag::AllowUnverified, true));
+                }
+                Dialog::Confirm(Confirmation::AllowUnverifiedPlugins) => {
+                    intent = Some(Intent::SetSettingFlag(SettingFlag::PluginUnverified, true));
+                }
+                Dialog::Confirm(Confirmation::RestoreDefaultSettings) => {
+                    intent = Some(Intent::ResetSettings);
                 }
                 Dialog::About | Dialog::Quit => {}
             }
@@ -2246,14 +2400,14 @@ mod tests {
     fn a_new_route_scrolls_to_the_top() {
         let ctx = ctx();
         let mut shell = Shell::default();
-        // Two placeholder pages: their centered titles are easy to find.
-        shell.go(Route::page(Page::Reports));
+        // The Settings page is long enough to scroll; its title sits at the page's top.
+        shell.go(Route::page(Page::Settings));
         let size = vec2(1416.0, 200.0);
         let title_y = |shapes: &[Shape], label: &str| {
             texts(shapes)
                 .into_iter()
-                // The placeholder's centered title, not the crumb.
-                .find(|t| t.0 == label && t.1.center().x > 700.0)
+                // The page title, not the breadcrumb in the top bar.
+                .find(|t| t.0 == label && t.1.top() > 56.0)
                 .map(|t| t.1.top())
                 .unwrap_or(f32::NAN)
         };
@@ -2265,7 +2419,8 @@ mod tests {
                 .collect()
         };
         run(&mut shell, vec![]);
-        let top = title_y(&run(&mut shell, vec![]), "Reports");
+        let top = title_y(&run(&mut shell, vec![]), "Settings");
+        assert!(!top.is_nan(), "the page title is on screen");
         let wheel = Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: vec2(0.0, -200.0),
@@ -2280,8 +2435,13 @@ mod tests {
         for _ in 0..30 {
             run(&mut shell, vec![]);
         }
-        let scrolled = title_y(&run(&mut shell, vec![]), "Reports");
-        assert!(scrolled < top, "the page scrolled: {scrolled} < {top}");
+        let scrolled = title_y(&run(&mut shell, vec![]), "Settings");
+        assert!(
+            scrolled.is_nan() || scrolled < top,
+            "the page scrolled: {scrolled:?} < {top}"
+        );
+        shell.go(Route::page(Page::Reports));
+        run(&mut shell, vec![]);
         shell.go(Route::page(Page::Settings));
         run(&mut shell, vec![]);
         assert_eq!(title_y(&run(&mut shell, vec![]), "Settings"), top);

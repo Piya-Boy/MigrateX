@@ -691,6 +691,224 @@ impl Priority {
     }
 }
 
+/// The one choice of every dropdown on Settings (`settings.*` strings). Each variant's
+/// options list its labels in the mockup's order; [`Settings::set`] stores the label so
+/// the page shows what the mockup's `settings` fixture keeps. A label the variant does
+/// not list is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// `settings.lang`: interface labels.
+    Language,
+    /// `settings.startup`: what opens at start.
+    Startup,
+    /// `settings.refresh`: how often live data redraws.
+    Refresh,
+    /// `settings.parallel`: the Job Center's parallel slots.
+    Parallel,
+    /// `settings.resourceCap`: CPU and disk during transfers.
+    ResourceCap,
+    /// `settings.quota`: the package store's quota.
+    Quota,
+    /// `settings.backupKeep`: how long destination backups stay.
+    BackupKeep,
+    /// `settings.logLevel`.
+    LogLevel,
+    /// `settings.agentMode`: when the destination agent may run.
+    AgentMode,
+    /// `settings.pluginAuto`.
+    PluginUpdates,
+    /// `settings.pluginCpu`.
+    PluginCpu,
+}
+
+/// The switches the Settings page flips directly (`setting(k, !v)`), one variant each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingFlag {
+    /// `settings.autosave`.
+    Autosave,
+    /// `settings.toasts`.
+    Toasts,
+    /// `settings.sound`.
+    Sound,
+    /// `settings.dedupe`.
+    Dedupe,
+    /// `settings.lan`.
+    Lan,
+    /// `settings.wifi`.
+    Wifi,
+    /// `settings.direct`.
+    Direct,
+    /// `settings.nas`.
+    Nas,
+    /// `settings.cloud`.
+    Cloud,
+    /// `settings.exportSecrets`.
+    ExportSecrets,
+    /// `settings.requirePass`.
+    RequirePass,
+    /// `settings.trustedOnly`.
+    TrustedOnly,
+    /// `settings.allowUnverified`.
+    AllowUnverified,
+    /// `settings.backupAuto`.
+    BackupAuto,
+    /// `settings.shareDiag`.
+    ShareDiagnostics,
+    /// `settings.pluginUnverified`.
+    PluginUnverified,
+}
+
+impl Setting {
+    /// The mockup's options, in order.
+    pub fn options(&self) -> &'static [&'static str] {
+        match self {
+            Self::Language => &["English", "ไทย (Thai)"],
+            Self::Startup => &["Dashboard", "New Migration", "Job Center"],
+            Self::Refresh => &["1 s", "2 s", "5 s"],
+            Self::Parallel => &["1 (one at a time)", "2", "3"],
+            Self::ResourceCap => &["25%", "50%", "75%", "100%"],
+            Self::Quota => &["250 GB", "500 GB", "1 TB", "No limit"],
+            Self::BackupKeep => &["7 days", "30 days", "90 days", "Until I delete them"],
+            Self::LogLevel => &["Error", "Warning", "Info", "Debug"],
+            Self::AgentMode => &["On demand", "Installed service", "Manual only"],
+            Self::PluginUpdates => &["Ask me", "Notify only", "Never check"],
+            Self::PluginCpu => &["10%", "25%", "50%"],
+        }
+    }
+
+    /// The stored label's index in [`Setting::options`], for a closed select.
+    pub fn index(&self, stored: &str) -> usize {
+        self.options()
+            .iter()
+            .position(|o| *o == stored)
+            .unwrap_or(0)
+    }
+}
+
+/// The mockup's `settings` fixture: every Settings control's stored value. Selects
+/// keep the mockup's label, so the page renders the fixture word for word; the
+/// variants they name sit beside each field in [`Settings::set`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub language: String,
+    pub startup: String,
+    /// The density select's label; its one option is disabled in the mockup, so the
+    /// value never changes.
+    pub density: String,
+    pub autosave: bool,
+    pub refresh: String,
+    pub toasts: bool,
+    pub sound: bool,
+    pub dedupe: bool,
+    pub lan: bool,
+    pub wifi: bool,
+    pub direct: bool,
+    pub nas: bool,
+    pub cloud: bool,
+    pub agent_mode: String,
+    pub export_secrets: bool,
+    pub require_passphrase: bool,
+    pub trusted_only: bool,
+    pub allow_unverified: bool,
+    pub store_path: String,
+    pub quota: String,
+    pub backup_keep: String,
+    pub backup_auto: bool,
+    pub resource_cap: String,
+    pub log_level: String,
+    pub share_diagnostics: bool,
+    pub parallel: String,
+    pub plugin_updates: String,
+    pub plugin_cpu: String,
+    pub plugin_unverified: bool,
+}
+
+impl Default for Settings {
+    /// The mockup's `settings` fixture, verbatim.
+    fn default() -> Self {
+        Self {
+            language: "English".to_owned(),
+            startup: "Dashboard".to_owned(),
+            density: "Comfortable".to_owned(),
+            autosave: true,
+            refresh: "2 s".to_owned(),
+            toasts: true,
+            sound: false,
+            dedupe: true,
+            lan: true,
+            wifi: true,
+            direct: true,
+            nas: true,
+            cloud: false,
+            agent_mode: "On demand".to_owned(),
+            export_secrets: false,
+            require_passphrase: true,
+            trusted_only: true,
+            allow_unverified: false,
+            store_path: "E:\\MigrateX".to_owned(),
+            quota: "1 TB".to_owned(),
+            backup_keep: "30 days".to_owned(),
+            backup_auto: true,
+            resource_cap: "50%".to_owned(),
+            log_level: "Info".to_owned(),
+            share_diagnostics: false,
+            parallel: "2".to_owned(),
+            plugin_updates: "Ask me".to_owned(),
+            plugin_cpu: "25%".to_owned(),
+            plugin_unverified: false,
+        }
+    }
+}
+
+impl Settings {
+    /// Stores `label` under the field `setting` names (`setting(k, v)`). A label the
+    /// field does not list is refused: `false` and nothing changes.
+    pub fn set(&mut self, setting: Setting, label: &str) -> bool {
+        if !setting.options().contains(&label) {
+            return false;
+        }
+        let field = match &setting {
+            Setting::Language => &mut self.language,
+            Setting::Startup => &mut self.startup,
+            Setting::Refresh => &mut self.refresh,
+            Setting::Parallel => &mut self.parallel,
+            Setting::ResourceCap => &mut self.resource_cap,
+            Setting::Quota => &mut self.quota,
+            Setting::BackupKeep => &mut self.backup_keep,
+            Setting::LogLevel => &mut self.log_level,
+            Setting::AgentMode => &mut self.agent_mode,
+            Setting::PluginUpdates => &mut self.plugin_updates,
+            Setting::PluginCpu => &mut self.plugin_cpu,
+        };
+        *field = label.to_owned();
+        true
+    }
+
+    /// `resetAll`'s dictionary, word for word, then the theme goes back to light (the
+    /// page asks the shell for that separately).
+    pub fn reset_to_defaults(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The path input's check (`on.storePath`): a drive root or a UNC share, then
+    /// anything but the characters Windows forbids in a path.
+    pub fn store_path_ok(&self) -> bool {
+        let path = self.store_path.trim();
+        if path.len() < 3 {
+            return false;
+        }
+        let drive = {
+            let b = path.as_bytes();
+            b[1] == b':' && b[2] == b'\\' && (b[0] as char).is_ascii_alphabetic()
+        };
+        let unc = path.starts_with("\\\\");
+        (drive || unc)
+            && !path
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    }
+}
+
 /// The area a notification comes from (`notifs[].type`): it names the row and picks
 /// its icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1576,6 +1794,10 @@ pub struct WorkspaceState {
     pub parallel_jobs: u8,
     /// The device Details and Diagnostics show (`selDevice`).
     pub selected_device: String,
+    /// The Settings page's stored preferences (`settings`). Selects keep the mockup's
+    /// labels; the page renders the fixture word for word. Changing the parallel count
+    /// also updates `parallel_jobs` through [`Workspace::set_setting`].
+    pub settings: Settings,
     /// What Details shows beyond each summary row, by device id (`selDevice`'s fields
     /// the rows do not carry). A device without an entry has not been scanned.
     pub details: Vec<DeviceDetails>,
@@ -1836,6 +2058,22 @@ pub trait Workspace {
     /// notifications still arrive and important items stay pinned.
     fn set_do_not_disturb(&mut self, on: bool);
 
+    /// Stores one Settings dropdown's pick (`setting(k, v)`). A label the field does
+    /// not list is refused. `Setting::Parallel` also updates `parallel_jobs` (1 to 3).
+    fn set_setting(&mut self, setting: Setting, label: &str) -> bool;
+
+    /// Flips one Settings switch (`setting(k, !v)`), the fields the mockup toggles
+    /// directly. Unknown fields do nothing and return `false`.
+    fn set_flag(&mut self, flag: SettingFlag, on: bool);
+
+    /// Rewrites the package store path (`on.storePath`); the page validates before
+    /// raising the intent, and stores what it typed either way.
+    fn set_store_path(&mut self, path: String);
+
+    /// Puts every setting back to the mockup's fixture (`resetAll`), the parallel
+    /// count included.
+    fn reset_settings(&mut self);
+
     /// Marks notification `id` read (`unread: false`) or back to unread
     /// (`notifAct(id, 'read' | 'unread')`). An unknown id is ignored.
     fn set_notification_read(&mut self, id: &str, unread: bool);
@@ -2043,6 +2281,7 @@ mod tests {
             speed: 1,
             parallel_jobs: 2,
             selected_device: String::new(),
+            settings: Settings::default(),
             details: Vec::new(),
             discovery: JobRun::default(),
             found: vec![],
