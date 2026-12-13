@@ -167,7 +167,7 @@ fn in_tab(tab: usize, job: &JobSummary) -> bool {
 }
 
 /// `nm`: a device's name, or its id when it is gone.
-fn device_name<'a>(devices: &'a [DeviceSummary], id: &'a str) -> &'a str {
+pub(super) fn device_name<'a>(devices: &'a [DeviceSummary], id: &'a str) -> &'a str {
     devices
         .iter()
         .find(|d| d.id == id)

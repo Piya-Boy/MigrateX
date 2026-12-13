@@ -9,6 +9,7 @@ pub mod migration;
 pub mod notifications;
 pub mod packages;
 pub mod plugins;
+pub mod reports;
 pub mod settings;
 #[cfg(test)]
 pub mod test_support;
@@ -211,6 +212,12 @@ pub enum Intent {
     /// Put the Dashboard's widgets back to their default (`dashReset`), from the same
     /// card.
     ResetDashboardLayout,
+    /// Generate this job's report in this format (`ex.run`). Nothing is written to
+    /// disk; the shell raises the mockup's toast.
+    GenerateReport {
+        job: String,
+        format: &'static str,
+    },
 }
 
 /// What a confirmation dialog asks about.
@@ -268,6 +275,7 @@ pub struct Pages {
     pub notifications: notifications::NotificationsView,
     pub packages: packages::PackagesView,
     pub plugins: plugins::PluginsView,
+    pub reports: reports::ReportsView,
     pub settings: settings::SettingsView,
     pub migration: migration::MigrationPage,
     pub jobs: jobs::JobsView,
@@ -305,6 +313,10 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     if route.page != Page::Settings {
         pages.settings = settings::SettingsView::default();
     }
+    // Reports remounts as well: the tab, the filter and the export choices start over.
+    if route.page != Page::Reports {
+        pages.reports = reports::ReportsView::default();
+    }
     match route.page {
         Page::Dashboard => dashboard::show(ui, &mut pages.dashboard, ws),
         Page::Migration => migration::show(ui, route, &mut pages.migration, ws),
@@ -315,6 +327,7 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
             let layout = pages.dashboard.layout.clone();
             settings::show(ui, &mut pages.settings, ws, &layout)
         }
+        Page::Reports => reports::show(ui, &mut pages.reports, ws),
         Page::Notifications => notifications::show(ui, &mut pages.notifications, ws),
         Page::Devices if route.sub == "manager" => devices::show(ui, &mut pages.devices, ws),
         Page::Devices if route.sub == "details" => {

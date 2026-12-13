@@ -638,6 +638,18 @@ impl Shell {
                     ttl: ACTION_TOAST_TICKS,
                 });
             }
+            Intent::GenerateReport { job, format } => {
+                self.toasts.push(Toast {
+                    notice: Notice {
+                        text: format!(
+                            "{format} report for {job} generated (simulated). Nothing was \
+                             written to disk in this prototype."
+                        ),
+                        kind: EventKind::Ok,
+                    },
+                    ttl: ACTION_TOAST_TICKS,
+                });
+            }
         }
     }
 
