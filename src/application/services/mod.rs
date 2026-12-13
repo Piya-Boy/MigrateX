@@ -8,5 +8,13 @@
     )
 )]
 pub mod device_registry;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into the real shell by item 16; registry is a simulation until then"
+    )
+)]
+pub mod device_store;
 pub mod simulated_workspace;
 pub mod workspace;
