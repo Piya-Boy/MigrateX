@@ -61,7 +61,9 @@ impl PlatformAdapter for Tracked {
             PlatformCapability::DiscoverApplications | PlatformCapability::InspectEnvironment => {
                 true
             }
-            PlatformCapability::CollectDiagnostics | PlatformCapability::MeasureFreeSpace => false,
+            PlatformCapability::CollectDiagnostics
+            | PlatformCapability::MeasureFreeSpace
+            | PlatformCapability::LocateDataFolder => false,
         }
     }
 

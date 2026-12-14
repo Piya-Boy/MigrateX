@@ -6,7 +6,7 @@
 //! the destination (ADR 0005).
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, ComponentValue, EnvironmentComponent};
@@ -20,6 +20,9 @@ pub enum PlatformCapability {
     CollectDiagnostics,
     /// Free space in a folder, for a transfer target (`SPEC.md` §10).
     MeasureFreeSpace,
+    /// The folder this installation keeps its own operational state in
+    /// (`ARCHITECTURE.md` §14).
+    LocateDataFolder,
 }
 
 /// Why a platform operation did not produce a result.
@@ -87,6 +90,14 @@ pub trait PlatformAdapter: Send + Sync {
             PlatformCapability::MeasureFreeSpace,
         ))
     }
+
+    /// The folder this installation keeps its own state in. This names the folder
+    /// only; the application creates it, because adapters never write.
+    fn data_folder(&self) -> Result<PathBuf, PlatformError> {
+        Err(PlatformError::Unsupported(
+            PlatformCapability::LocateDataFolder,
+        ))
+    }
 }
 
 /// A read or write of a destination variable that failed. The message is shown to the
@@ -150,6 +161,8 @@ pub mod fixture {
                 PlatformCapability::CollectDiagnostics => self.diagnostics.is_some(),
                 // Uses the trait's default, which reports it unsupported.
                 PlatformCapability::MeasureFreeSpace => false,
+                // Uses the trait's default: tests name their own folders.
+                PlatformCapability::LocateDataFolder => false,
             }
         }
 
