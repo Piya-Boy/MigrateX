@@ -234,3 +234,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-14 | 12 Persistence: the installation state folder | Completed slice | merge of feature/state-folder
 2026-12-15 | 12 Queue: record the time each job was queued | Completed slice | merge of feature/queued-time
 2026-12-15 | 12 Queue: rebuild the queue a restart shows | Completed slice | merge of feature/stored-queue-rebuild
+2026-12-15 | 16 Report export: write the file | Completed slice | merge of feature/report-export-writer
