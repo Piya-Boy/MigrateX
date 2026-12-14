@@ -1,5 +1,15 @@
 //! Application services shared by use cases.
 
+// The backup registry's stored file (`SPEC.md` §9, Q-003 (c)); the real shell
+// wires it by item 16.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into the real shell by item 16; the Backup page is a simulation until then"
+    )
+)]
+pub mod backup_registry;
 #[cfg_attr(
     not(test),
     expect(
