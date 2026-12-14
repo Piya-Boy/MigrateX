@@ -13,11 +13,12 @@
 //! credentials, no trust, no capability claims.
 //!
 //! The advertisement uses the daemon's automatic interface addresses
-//! (`enable_addr_auto`), so this slice does not need to know this
-//! computer's LAN address — which cannot be detected without enumerating
-//! interfaces. Host-name conflicts (two devices advertising the same host)
-//! are resolved by the daemon per RFC 6762 §9; watching those reports
-//! comes with the slice that wires discovery into the workspace.
+//! (`enable_addr_auto`), so advertising does not need this computer's
+//! LAN address. The daemon still knows which addresses it uses:
+//! [`Discovery::lan_addresses`] reports them for the Discovery page.
+//! The daemon also resolves host-name conflicts itself (RFC 6762 §9);
+//! [`Discovery::take_conflicts`] drains those reports so the user sees
+//! the renamed device instead of two identical entries.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -25,7 +26,8 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use mdns_sd::{
-    RecvTimeoutError, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo, instance_name_unescaped,
+    DaemonEvent, DaemonStatus, DnsNameChange, RRType, RecvTimeoutError, RunningState, ScopedIp,
+    ServiceDaemon, ServiceEvent, ServiceInfo, instance_name_unescaped,
 };
 
 /// The service type every MigrateX device advertises and browses for. The
@@ -46,6 +48,9 @@ pub enum DiscoveryError {
     /// The discovery channel ended unexpectedly: the daemon stopped while
     /// a browse was running.
     Disconnected,
+    /// The daemon did not answer a status request within its grace
+    /// period, so interface data could not be read.
+    Unresponsive,
 }
 
 impl fmt::Display for DiscoveryError {
@@ -53,6 +58,7 @@ impl fmt::Display for DiscoveryError {
         match self {
             Self::Daemon(e) => write!(f, "mDNS discovery failed: {e}"),
             Self::Disconnected => write!(f, "the mDNS daemon stopped during the browse"),
+            Self::Unresponsive => write!(f, "the mDNS daemon did not answer a status request"),
         }
     }
 }
@@ -61,7 +67,7 @@ impl std::error::Error for DiscoveryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Daemon(e) => Some(e),
-            Self::Disconnected => None,
+            Self::Disconnected | Self::Unresponsive => None,
         }
     }
 }
@@ -85,13 +91,19 @@ pub struct FoundDevice {
 /// dropping it stops the daemon.
 pub struct Discovery {
     daemon: ServiceDaemon,
+    /// The daemon's event monitor, watched for name-change reports. The
+    /// daemon delivers events best-effort (a full channel drops them),
+    /// so [`Discovery::take_conflicts`] drains it on every call.
+    monitor: mdns_sd::Receiver<DaemonEvent>,
 }
 
 impl Discovery {
-    /// Starts the mDNS daemon thread.
+    /// Starts the mDNS daemon thread and subscribes to its event
+    /// monitor, which reports name conflicts (RFC 6762 §9).
     pub fn new() -> Result<Self, DiscoveryError> {
         let daemon = ServiceDaemon::new().map_err(DiscoveryError::Daemon)?;
-        Ok(Self { daemon })
+        let monitor = daemon.monitor().map_err(DiscoveryError::Daemon)?;
+        Ok(Self { daemon, monitor })
     }
 
     /// Advertises this computer as a MigrateX device named `instance` on
@@ -149,6 +161,51 @@ impl Discovery {
         devices.sort_by(|a, b| a.instance.cmp(&b.instance));
         Ok(devices)
     }
+
+    /// Reports the LAN addresses the daemon's discovery sockets use, as
+    /// of when the daemon handled the request: every non-loopback address
+    /// of the enabled interfaces, IPv4 before IPv6, each family sorted.
+    /// Empty when no usable interface is up. An address can still miss a
+    /// recently added interface until the daemon's next interface check.
+    pub fn lan_addresses(&self) -> Result<Vec<IpAddr>, DiscoveryError> {
+        let receiver = self.daemon.status().map_err(DiscoveryError::Daemon)?;
+        let running: RunningState = match receiver.recv_timeout(Duration::from_secs(2)) {
+            Ok(DaemonStatus::Running(state)) => state,
+            // `DaemonStatus` is `#[non_exhaustive]`: a shutdown or any
+            // other status the crate adds means this daemon stopped
+            // serving discovery.
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => {
+                return Err(DiscoveryError::Disconnected);
+            }
+            Err(RecvTimeoutError::Timeout) => return Err(DiscoveryError::Unresponsive),
+        };
+        let mut addresses: Vec<IpAddr> = running
+            .enabled_intfs()
+            .iter()
+            .flat_map(|intf| {
+                intf.ipv4()
+                    .into_iter()
+                    .chain(intf.ipv6())
+                    .flat_map(|membership| membership.addrs().iter().copied())
+            })
+            .filter(|addr| !addr.is_loopback())
+            .collect();
+        addresses.sort();
+        addresses.dedup();
+        Ok(addresses)
+    }
+
+    /// Takes the name-conflict reports (RFC 6762 §9) that arrived since
+    /// the last call, draining the daemon's monitor. Reports are
+    /// best-effort: the daemon's monitor channel is fixed-size and drops
+    /// events when full, so the UI should drain on every pass.
+    pub fn take_conflicts(&self) -> Vec<NameConflict> {
+        let mut drained = Vec::new();
+        while let Ok(event) = self.monitor.try_recv() {
+            drained.push(event);
+        }
+        conflicts_from_events(drained)
+    }
 }
 
 impl Drop for Discovery {
@@ -156,6 +213,66 @@ impl Drop for Discovery {
         // Best effort: the daemon thread must not outlive the handle.
         let _ = self.daemon.shutdown();
     }
+}
+
+/// A name conflict the daemon resolved (RFC 6762 §9). The daemon renamed
+/// this device because another device already used the name; the user
+/// should see that, not two identical device entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameConflict {
+    /// The instance name the daemon had advertised before the conflict.
+    pub original: String,
+    /// The name the daemon renamed the advertisement to (RFC 6762 §9:
+    /// the conflict suffix). This is the name other devices now see.
+    pub renamed_to: String,
+    /// What clashed and how the daemon renamed it.
+    pub kind: NameConflictKind,
+    /// The interface the daemon performed the rename on.
+    pub interface: String,
+}
+
+/// What kind of name clashed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameConflictKind {
+    /// Another device advertised the same service instance name; the
+    /// advertisement was renamed.
+    ServiceInstance,
+    /// Another device used the same DNS host name; the host name was
+    /// renamed.
+    HostName,
+    /// Any other renaming the daemon reports.
+    Other,
+}
+
+/// Maps a daemon name-change event onto a [`NameConflict`]. The daemon
+/// emits `NameChange` only when a conflict resolution renamed a record
+/// (RFC 6762 §9), so every such event is a conflict report. Events of
+/// other kinds (search lifecycle, announcements) never reach the user
+/// and are dropped upstream: they carry nothing the user must act on.
+fn conflict_from_change(change: &DnsNameChange) -> NameConflict {
+    let kind = match change.rr_type {
+        RRType::SRV => NameConflictKind::ServiceInstance,
+        RRType::A | RRType::AAAA => NameConflictKind::HostName,
+        _ => NameConflictKind::Other,
+    };
+    NameConflict {
+        original: instance_name_unescaped(&change.original),
+        renamed_to: instance_name_unescaped(&change.new_name),
+        kind,
+        interface: change.intf_name.clone(),
+    }
+}
+
+/// Reduces daemon events to their conflict reports, keeping arrival
+/// order. Pure so tests can pin it against real event values.
+fn conflicts_from_events(events: Vec<DaemonEvent>) -> Vec<NameConflict> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            DaemonEvent::NameChange(change) => Some(conflict_from_change(&change)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The guard for a running advertisement: unregisters the service when
@@ -313,6 +430,116 @@ mod tests {
         assert!(
             found.iter().any(|d| d.instance == "Discovery Test PC"),
             "the advertisement was not found (does this environment allow multicast?): {found:?}"
+        );
+    }
+
+    /// A name-change report as the daemon delivers it: a rename of the
+    /// record type it had to change.
+    fn name_change(rr_type: RRType) -> DnsNameChange {
+        DnsNameChange {
+            original: "Conflict Test PC".to_string(),
+            new_name: "Conflict Test PC (2)".to_string(),
+            rr_type,
+            intf_name: "test0".to_string(),
+        }
+    }
+
+    #[test]
+    fn rename_reports_map_by_record_type() {
+        let conflicts = conflicts_from_events(vec![
+            DaemonEvent::NameChange(name_change(RRType::SRV)),
+            DaemonEvent::NameChange(name_change(RRType::A)),
+            DaemonEvent::NameChange(name_change(RRType::AAAA)),
+            DaemonEvent::NameChange(name_change(RRType::PTR)),
+        ]);
+        assert_eq!(conflicts.len(), 4, "every rename is a conflict report");
+        assert_eq!(conflicts[0].kind, NameConflictKind::ServiceInstance);
+        assert_eq!(conflicts[1].kind, NameConflictKind::HostName);
+        assert_eq!(conflicts[2].kind, NameConflictKind::HostName);
+        assert_eq!(conflicts[3].kind, NameConflictKind::Other);
+        for (original, renamed) in conflicts.iter().map(|c| (&c.original, &c.renamed_to)) {
+            assert_eq!(original, "Conflict Test PC");
+            assert_eq!(renamed, "Conflict Test PC (2)");
+            assert_ne!(original, renamed);
+        }
+        assert!(
+            conflicts.iter().all(|c| c.interface == "test0"),
+            "the report names the interface the daemon renamed on"
+        );
+    }
+
+    #[test]
+    fn events_without_a_rename_are_not_conflict_reports() {
+        let conflicts = conflicts_from_events(vec![
+            DaemonEvent::Announce(
+                SERVICE_TYPE.to_string(),
+                "Neighbor PC._migratex._tcp.local.".to_string(),
+            ),
+            DaemonEvent::IpAdd(IpAddr::from([192, 168, 1, 9])),
+            DaemonEvent::Respond(SERVICE_TYPE.to_string()),
+        ]);
+        assert!(
+            conflicts.is_empty(),
+            "search lifecycle and announcement events are not conflicts: {conflicts:?}"
+        );
+    }
+
+    /// The daemon knows this computer's real LAN addresses.
+    #[test]
+    fn the_daemon_reports_usable_lan_addresses() {
+        let discovery = Discovery::new().expect("daemon");
+        let addresses = discovery.lan_addresses().expect("status");
+        assert!(
+            !addresses.is_empty(),
+            "the daemon has no usable interface (does this machine have a LAN address?)"
+        );
+        assert!(
+            addresses.iter().all(|addr| !addr.is_loopback()),
+            "loopback addresses are never LAN addresses: {addresses:?}"
+        );
+        assert!(
+            addresses.windows(2).all(|w| w[0] < w[1]),
+            "addresses are sorted with IPv4 before IPv6, without duplicates: {addresses:?}"
+        );
+    }
+
+    /// Two devices advertising the same instance name: the daemon
+    /// resolves the clash itself (RFC 6762 §9) and reports the rename.
+    /// Both daemons live in this process, on this machine's interfaces.
+    /// The first advertisement is given time to announce, so the second
+    /// daemon's probe gets an answer; two peers probing simultaneously
+    /// never answer each other. The ports differ because identical SRV
+    /// rdata is not a conflict under RFC 6762 §9. Fails when the
+    /// environment blocks multicast; the failure message says so.
+    #[test]
+    fn a_clashing_instance_name_is_resolved_and_reported() {
+        let first = Discovery::new().expect("daemon");
+        let second = Discovery::new().expect("daemon");
+        let _ad_first = first
+            .advertise("Conflict Test PC", 5_350)
+            .expect("advertise");
+        // The first daemon must be announced before the second one probes.
+        std::thread::sleep(Duration::from_secs(3));
+        let _ad_second = second
+            .advertise("Conflict Test PC", 5_351)
+            .expect("advertise");
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut reported = Vec::new();
+        while Instant::now() < deadline && reported.is_empty() {
+            for discovery in [&first, &second] {
+                reported.extend(discovery.take_conflicts());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(
+            reported.iter().any(|c| {
+                c.original == "Conflict Test PC"
+                    && c.kind == NameConflictKind::ServiceInstance
+                    && c.renamed_to != c.original
+            }),
+            "no daemon reported the instance-name conflict (does this \
+             environment allow multicast?): {reported:?}"
         );
     }
 }
