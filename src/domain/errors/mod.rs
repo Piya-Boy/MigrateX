@@ -118,6 +118,10 @@ pub enum JobError {
     OutcomesMissing(usize),
     /// Only a running or paused job has progress to keep in a checkpoint.
     NoCheckpoint(JobState),
+    /// A stored job reports a start time, but a job in this state never ran.
+    NotStarted(JobState),
+    /// A stored job reports an end time, but its state is not terminal.
+    NotEnded(JobState),
 }
 
 impl fmt::Display for JobError {
@@ -140,6 +144,12 @@ impl fmt::Display for JobError {
                     f,
                     "job is {s:?}; only a running or paused job has a checkpoint"
                 )
+            }
+            Self::NotStarted(s) => {
+                write!(f, "job is {s:?}; a job in this state has not started")
+            }
+            Self::NotEnded(s) => {
+                write!(f, "job is {s:?}; a job in this state has not ended")
             }
         }
     }

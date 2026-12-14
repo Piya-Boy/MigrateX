@@ -167,6 +167,22 @@ impl JobQueue {
         self.find(id).map(|i| &self.jobs[i])
     }
 
+    /// Every job, in no particular order. For saving the queue's state; the order
+    /// that decides starts is [`Self::queued`].
+    pub fn jobs(&self) -> &[MigrationJob] {
+        &self.jobs
+    }
+
+    /// The parallel limit as it is now.
+    pub fn limit(&self) -> ParallelLimit {
+        self.limit
+    }
+
+    /// Every retry link: `(retry, failed job it retries)`.
+    pub fn retries(&self) -> &[(JobId, JobId)] {
+        &self.retries
+    }
+
     /// The failed job that `retry` retries, if it is a retry.
     pub fn retry_of(&self, retry: &JobId) -> Option<&JobId> {
         self.retries

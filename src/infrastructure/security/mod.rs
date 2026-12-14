@@ -28,3 +28,7 @@ pub mod device_identity;
     )
 )]
 pub mod pairing;
+
+// Sealed application state (`SECURITY.md` 6.1, 14); the queue's persistence
+// module (jobs/persistence) is its consumer.
+pub mod state_crypto;

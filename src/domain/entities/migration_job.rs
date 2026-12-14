@@ -147,6 +147,54 @@ impl MigrationJob {
         ))
     }
 
+    /// Rebuilds a job read back from storage (`SECURITY.md` §14). Only the
+    /// persistence store calls this. The stored parts are checked the way a live
+    /// job would have kept them: every outcome is for an item of the plan, each
+    /// item once, and every outcome kind is one a job can record (never
+    /// Unsupported or Cancelled, `MigrationJob::record`). A start time without a
+    /// state that ran is refused, and a terminal end time without a terminal state.
+    /// The state is taken as stored; whether the job may still resume is checked
+    /// later, against the devices as they are then, and only with the user's
+    /// approval (`recovery::checkpoint::validate`).
+    pub(crate) fn from_stored(
+        id: JobId,
+        plan: MigrationPlan,
+        state: JobState,
+        outcomes: Vec<(ItemId, CompletionState)>,
+        started_at: Option<SystemTime>,
+        ended_at: Option<SystemTime>,
+    ) -> Result<Self, JobError> {
+        let mut recorded = HashMap::new();
+        for (item, outcome) in outcomes {
+            if !plan.items.iter().any(|i| i.id() == &item) {
+                return Err(JobError::UnknownItem(item));
+            }
+            if matches!(
+                outcome,
+                CompletionState::Unsupported | CompletionState::Cancelled
+            ) {
+                return Err(JobError::InvalidOutcome(outcome));
+            }
+            if recorded.insert(item.clone(), outcome).is_some() {
+                return Err(JobError::OutcomeAlreadyRecorded(item));
+            }
+        }
+        if started_at.is_some() && state == JobState::Pending {
+            return Err(JobError::NotStarted(state));
+        }
+        if ended_at.is_some() && !state.is_terminal() {
+            return Err(JobError::NotEnded(state));
+        }
+        Ok(Self {
+            id,
+            plan,
+            state,
+            outcomes: recorded,
+            started_at,
+            ended_at,
+        })
+    }
+
     pub fn id(&self) -> &JobId {
         &self.id
     }
@@ -227,7 +275,7 @@ pub(crate) mod tests {
     }
 
     /// Items are applications found on the source, keyed by `s`.
-    fn item_id(s: &str) -> ItemId {
+    pub(crate) fn item_id(s: &str) -> ItemId {
         ItemId::new(format!("app:{s}")).expect("valid id")
     }
 
@@ -499,5 +547,79 @@ pub(crate) mod tests {
                 "{outcomes:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_stored_job_rebuilds_with_its_parts() {
+        let mut job = running_job(&["a", "b"]);
+        job.record(&item_id("b"), Failed).expect("recorded");
+        job.record(&item_id("a"), Completed).expect("recorded");
+        job.finish(at(9)).expect("finished");
+        let rebuilt = MigrationJob::from_stored(
+            job.id().clone(),
+            job.plan().clone(),
+            job.state(),
+            vec![(item_id("b"), Failed), (item_id("a"), Completed)],
+            job.started_at(),
+            job.ended_at(),
+        )
+        .expect("consistent");
+        assert_eq!(rebuilt, job);
+    }
+
+    #[test]
+    fn inconsistent_stored_jobs_are_refused() {
+        let plan = plan(&["a", "b"]);
+        let id = JobId::new("MX-1").expect("valid id");
+        let good = |outcomes: Vec<(ItemId, CompletionState)>| {
+            MigrationJob::from_stored(
+                id.clone(),
+                plan.clone(),
+                JobState::Paused,
+                outcomes,
+                Some(at(5)),
+                None,
+            )
+        };
+        // An outcome for an item outside the plan.
+        assert_eq!(
+            good(vec![(item_id("zzz"), Completed)]),
+            Err(JobError::UnknownItem(item_id("zzz")))
+        );
+        // An outcome kind a job cannot record.
+        for outcome in [Unsupported, Cancelled] {
+            assert_eq!(
+                good(vec![(item_id("a"), outcome)]),
+                Err(JobError::InvalidOutcome(outcome))
+            );
+        }
+        // One item twice.
+        assert_eq!(
+            good(vec![(item_id("a"), Completed), (item_id("a"), Failed)]),
+            Err(JobError::OutcomeAlreadyRecorded(item_id("a")))
+        );
+        // A start time on a state that never ran, and an end on a live state.
+        assert_eq!(
+            MigrationJob::from_stored(
+                id.clone(),
+                plan.clone(),
+                JobState::Pending,
+                vec![],
+                Some(at(5)),
+                None,
+            ),
+            Err(JobError::NotStarted(JobState::Pending))
+        );
+        assert_eq!(
+            MigrationJob::from_stored(
+                id.clone(),
+                plan,
+                JobState::Paused,
+                vec![],
+                None,
+                Some(at(5)),
+            ),
+            Err(JobError::NotEnded(JobState::Paused))
+        );
     }
 }
