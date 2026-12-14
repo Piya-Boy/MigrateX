@@ -249,6 +249,8 @@ The approved Package step encrypts every package ('It is encrypted automatically
 
 ### Item 16 progress
 
+Real-data wiring waits on Q-018 (report destination, real job titles, local time for "Queued 14:20") and on Q-007 to Q-014 for flow behavior and copy. The decision-free pieces below land meanwhile.
+
 | Slice | Status | Notes |
 |---|---|---|
 | Report export: write the file | Completed | 2026-12-15. `reporting::export::write_report(report, format, path)` writes the CSV, HTML or JSON body whole through `infrastructure::persistence::write_atomic`, so no half-written export appears, an existing file is replaced in one step, and a failed write leaves no file. CSV gets a UTF-8 BOM (Thai names open correctly in Excel); HTML and JSON are plain. `ReportFormat::file_name` builds `MigrateX-<job>-report.<ext>`, replacing every character but ASCII letters, digits, `-` and `_`, so a job id can never add a path separator or traverse out of the folder. PDF is not a variant: Q-005 leaves it out of Phase 1, and the page keeps that choice visibly unsupported. `expect(dead_code)` lifts when the Reports page's Generate button calls it. Hand-off: that wiring still needs a destination for the file (a save dialog, which needs a crate, or a chosen folder, which the mockup does not show) — a decision for the owner. |
