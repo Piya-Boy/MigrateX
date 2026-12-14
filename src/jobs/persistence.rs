@@ -113,6 +113,16 @@ pub struct StoredQueueState {
     pub checkpoints: Vec<Checkpoint>,
 }
 
+impl StoredQueueState {
+    /// The queue a restart shows: the same jobs, start order with their queued times,
+    /// and retry links. The checkpoints are the caller's (the Job Center's recovery
+    /// offers them for approval); nothing resumes from here. Held slots are absent,
+    /// as no worker survives a restart.
+    pub fn into_queue(self) -> JobQueue {
+        JobQueue::from_stored(self.limit, self.jobs, self.queued, self.retries)
+    }
+}
+
 /// The queue state file of one folder: a key file beside it and the sealed state.
 pub struct JobStateStore {
     path: PathBuf,
@@ -1091,6 +1101,38 @@ mod tests {
                 (JobId::new("MX-3").expect("id"), UNIX_EPOCH)
             ],
             "each queued job keeps its own time, and the start order"
+        );
+    }
+
+    #[test]
+    fn a_saved_queue_rebuilds_with_its_order_and_times() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut store = JobStateStore::new(dir.path()).expect("store");
+        let mut queue = JobQueue::new(ParallelLimit::new(2).expect("limit"));
+        queue
+            .enqueue(pending_job("MX-1", &["a"]), UNIX_EPOCH)
+            .expect("queued");
+        queue
+            .enqueue(pending_job("MX-2", &["b"]), queued_time())
+            .expect("queued");
+        store.save(&queue, &[]).expect("saved");
+
+        let rebuilt = store.load().expect("loaded").expect("a file").into_queue();
+        assert_eq!(rebuilt.limit(), ParallelLimit::new(2).expect("limit"));
+        assert_eq!(rebuilt.jobs().len(), 2);
+        assert_eq!(
+            rebuilt.queued(),
+            [
+                (JobId::new("MX-1").expect("id"), UNIX_EPOCH),
+                (JobId::new("MX-2").expect("id"), queued_time())
+            ],
+            "the rebuilt queue starts in the saved order"
+        );
+        assert_eq!(
+            rebuilt
+                .job(&JobId::new("MX-1").expect("id"))
+                .map(MigrationJob::state),
+            Some(JobState::Pending)
         );
     }
 
