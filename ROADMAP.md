@@ -247,6 +247,12 @@ The approved Package step encrypts every package ('It is encrypted automatically
 | Install and update events | Completed | 2026-12-08. `SecurityEvent::Plugin { action, id, version, trust }` with codes `plugin-installed`, `plugin-updated`, `plugin-rolled-back` (a rollback changes version and trust, so it has its own code) and `plugin-removed`; subject `<id>:<version>` (ids cannot hold `:`), percent-encoded so a version from the plugin's source cannot forge a line, and versions are capped at 128 bytes (`MAX_VERSION_LEN`, refused before any action) so the longest event, every byte encoded, still fits a line; detail `verified` or `unverified`. `application::use_cases::manage_plugins` (`install`, `update`, `roll_back`, `uninstall`) does the action, then records it, the application layer calling both plugins and infrastructure (`ARCHITECTURE.md` §2 diagram). A refused or failed action records nothing; an action the log missed returns `NotRecorded`, and the caller must tell the user. No install-from-source path exists yet: these take a plugin already built, so the signature-crate question waits for that path. Hand-off to item 16: the Plugins page calls these. |
 | Runtime host and protocol | Blocked | Q-004: which runtime types (external process, WebAssembly, native) and crates. Includes enforcing resource limits and timeouts per runtime (`SECURITY.md` §9.3), with limitations documented per OS. |
 
+### Item 16 progress
+
+| Slice | Status | Notes |
+|---|---|---|
+| Report export: write the file | Completed | 2026-12-15. `reporting::export::write_report(report, format, path)` writes the CSV, HTML or JSON body whole through `infrastructure::persistence::write_atomic`, so no half-written export appears, an existing file is replaced in one step, and a failed write leaves no file. CSV gets a UTF-8 BOM (Thai names open correctly in Excel); HTML and JSON are plain. `ReportFormat::file_name` builds `MigrateX-<job>-report.<ext>`, replacing every character but ASCII letters, digits, `-` and `_`, so a job id can never add a path separator or traverse out of the folder. PDF is not a variant: Q-005 leaves it out of Phase 1, and the page keeps that choice visibly unsupported. `expect(dead_code)` lifts when the Reports page's Generate button calls it. Hand-off: that wiring still needs a destination for the file (a save dialog, which needs a crate, or a chosen folder, which the mockup does not show) — a decision for the owner. |
+
 ### Item 10 progress
 
 | Slice | Status | Notes |
