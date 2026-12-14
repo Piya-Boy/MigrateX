@@ -123,8 +123,9 @@ impl std::error::Error for QueueError {}
 
 pub struct JobQueue {
     jobs: Vec<MigrationJob>,
-    /// Pending jobs, in the order they will start.
-    queued: Vec<JobId>,
+    /// Pending jobs, in the order they will start, each with the time it was queued.
+    /// The Job Center shows that time ("Queued 14:20").
+    queued: Vec<(JobId, SystemTime)>,
     limit: ParallelLimit,
     /// For a retry job, the failed job it retries.
     retries: Vec<(JobId, JobId)>,
@@ -145,21 +146,21 @@ impl JobQueue {
         }
     }
 
-    /// Add a new job at the end of the queue.
-    pub fn enqueue(&mut self, job: MigrationJob) -> Result<(), QueueError> {
+    /// Add a new job at the end of the queue, queued at `at`.
+    pub fn enqueue(&mut self, job: MigrationJob, at: SystemTime) -> Result<(), QueueError> {
         if self.find(job.id()).is_some() {
             return Err(QueueError::DuplicateJob(job.id().clone()));
         }
         if job.state() != JobState::Pending {
             return Err(QueueError::NotNew(job.id().clone()));
         }
-        self.queued.push(job.id().clone());
+        self.queued.push((job.id().clone(), at));
         self.jobs.push(job);
         Ok(())
     }
 
-    /// Queued jobs in the order they will start.
-    pub fn queued(&self) -> &[JobId] {
+    /// Queued jobs in the order they will start, each with the time it was queued.
+    pub fn queued(&self) -> &[(JobId, SystemTime)] {
         &self.queued
     }
 
@@ -276,7 +277,7 @@ impl JobQueue {
     ) -> Result<Vec<JobId>, QueueError> {
         let mut started = Vec::new();
         while self.active() < self.limit.get() {
-            let Some(id) = self.queued.first().cloned() else {
+            let Some(id) = self.queued.first().map(|(id, _)| id.clone()) else {
                 break;
             };
             let job = self
@@ -333,7 +334,7 @@ impl JobQueue {
     /// Cancel a job. A queued job leaves the queue; nothing has run for it.
     pub fn cancel(&mut self, id: &JobId, at: SystemTime) -> Result<(), QueueError> {
         self.advance(id, JobState::Cancelled, at)?;
-        self.queued.retain(|q| q != id);
+        self.queued.retain(|(q, _)| q != id);
         Ok(())
     }
 
@@ -365,10 +366,10 @@ impl JobQueue {
         job.finish(at).map_err(|e| QueueError::Job(id.clone(), e))
     }
 
-    /// Queue a separate job, `new_id`, for a failed job's plan, checked again against
-    /// the devices as they are now (`source`, `destination`) and `snapshot`, a new scan
-    /// of the source (`ARCHITECTURE.md` §11, `SECURITY.md` §14). The failed job and its
-    /// results stay as they are.
+    /// Queue a separate job, `new_id`, queued at `at`, for a failed job's plan, checked
+    /// again against the devices as they are now (`source`, `destination`) and
+    /// `snapshot`, a new scan of the source (`ARCHITECTURE.md` §11, `SECURITY.md` §14).
+    /// The failed job and its results stay as they are.
     pub fn retry(
         &mut self,
         failed: &JobId,
@@ -376,6 +377,7 @@ impl JobQueue {
         source: &Device,
         destination: &Device,
         snapshot: &ScanSnapshot,
+        at: SystemTime,
     ) -> Result<(), QueueError> {
         let original = self
             .job(failed)
@@ -392,7 +394,7 @@ impl JobQueue {
         plan.destination = destination.clone();
         let job = MigrationJob::new(new_id.clone(), plan, snapshot)
             .map_err(|e| QueueError::Job(new_id.clone(), e))?;
-        self.enqueue(job)?;
+        self.enqueue(job, at)?;
         self.retries.push((new_id, failed.clone()));
         Ok(())
     }
@@ -414,7 +416,7 @@ impl JobQueue {
         }
         self.queued
             .iter()
-            .position(|q| q == id)
+            .position(|(q, _)| q == id)
             .ok_or_else(|| QueueError::NotQueued(id.clone()))
     }
 
@@ -469,7 +471,7 @@ pub(super) mod tests {
         MethodChoice, MigrationItem, MigrationMethod, SupportLevel,
     };
     use crate::domain::entities::migration_plan::{MigrationPlan, PlanBlocker};
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn device(id: &str, role: DeviceRole) -> Device {
         Device {
@@ -531,9 +533,14 @@ pub(super) mod tests {
     pub(in crate::jobs) fn queue(limit: usize, jobs: &[&str]) -> JobQueue {
         let mut queue = JobQueue::new(ParallelLimit::new(limit).expect("limit"));
         for s in jobs {
-            queue.enqueue(job(s)).expect("queued");
+            queue.enqueue(job(s), UNIX_EPOCH).expect("queued");
         }
         queue
+    }
+
+    /// The queued job ids, in start order, without their queued times.
+    fn queued_ids(queue: &JobQueue) -> Vec<JobId> {
+        queue.queued().iter().map(|(id, _)| id.clone()).collect()
     }
 
     pub(in crate::jobs) fn state(queue: &JobQueue, s: &str) -> JobState {
@@ -563,7 +570,7 @@ pub(super) mod tests {
             queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
             [id("a"), id("b")]
         );
-        assert_eq!(queue.queued(), [id("c")]);
+        assert_eq!(queued_ids(&queue), [id("c")]);
         assert_eq!(state(&queue, "a"), JobState::Preparing);
         assert_eq!(
             queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
@@ -584,7 +591,7 @@ pub(super) mod tests {
         queue
             .start(&id("b"), &destination(), UNIX_EPOCH)
             .expect("started");
-        assert_eq!(queue.queued(), [id("a")]);
+        assert_eq!(queued_ids(&queue), [id("a")]);
         assert_eq!(
             queue.start(&id("b"), &destination(), UNIX_EPOCH),
             Err(QueueError::NotQueued(id("b")))
@@ -599,14 +606,14 @@ pub(super) mod tests {
     fn the_queue_order_can_be_changed() {
         let mut queue = queue(1, &["a", "b", "c"]);
         queue.reorder(&id("c"), Move::Earlier).expect("moved");
-        assert_eq!(queue.queued(), [id("a"), id("c"), id("b")]);
+        assert_eq!(queued_ids(&queue), [id("a"), id("c"), id("b")]);
         queue.reorder(&id("a"), Move::Later).expect("moved");
-        assert_eq!(queue.queued(), [id("c"), id("a"), id("b")]);
+        assert_eq!(queued_ids(&queue), [id("c"), id("a"), id("b")]);
         queue
             .reorder(&id("c"), Move::Earlier)
             .expect("at the front");
         queue.reorder(&id("b"), Move::Later).expect("at the back");
-        assert_eq!(queue.queued(), [id("c"), id("a"), id("b")]);
+        assert_eq!(queued_ids(&queue), [id("c"), id("a"), id("b")]);
         assert_eq!(
             queue.start_next(&devices(), UNIX_EPOCH).expect("started"),
             [id("c")]
@@ -700,7 +707,14 @@ pub(super) mod tests {
         queue.hold(&id("a")).expect("held");
         queue.fail(&id("a"), UNIX_EPOCH).expect("failed");
         let retry = |queue: &mut JobQueue| {
-            queue.retry(&id("a"), id("a2"), &source(), &destination(), &snapshot())
+            queue.retry(
+                &id("a"),
+                id("a2"),
+                &source(),
+                &destination(),
+                &snapshot(),
+                UNIX_EPOCH,
+            )
         };
         assert_eq!(retry(&mut queue), Err(QueueError::StillStopping(id("a"))));
         queue.release(&id("a"));
@@ -732,7 +746,11 @@ pub(super) mod tests {
             queue.start(&id("a"), &other, UNIX_EPOCH),
             Err(QueueError::OtherDestination(id("a")))
         );
-        assert_eq!(queue.queued(), [id("a")], "a refused job keeps its place");
+        assert_eq!(
+            queued_ids(&queue),
+            [id("a")],
+            "a refused job keeps its place"
+        );
         assert_eq!(queue.active(), 0);
 
         queue
@@ -760,8 +778,8 @@ pub(super) mod tests {
     #[test]
     fn a_job_whose_destination_is_away_holds_the_queue() {
         let mut queue = JobQueue::new(ParallelLimit::new(3).expect("limit"));
-        queue.enqueue(job_for_nas("a")).expect("queued");
-        queue.enqueue(job("b")).expect("queued");
+        queue.enqueue(job_for_nas("a"), UNIX_EPOCH).expect("queued");
+        queue.enqueue(job("b"), UNIX_EPOCH).expect("queued");
         // The NAS is not among the devices.
         assert_eq!(
             queue
@@ -779,7 +797,7 @@ pub(super) mod tests {
                 .expect("nothing failed"),
             []
         );
-        assert_eq!(queue.queued(), [id("a"), id("b")]);
+        assert_eq!(queued_ids(&queue), [id("a"), id("b")]);
         assert_eq!(queue.active(), 0);
         nas.status = ConnectionStatus::Online;
         with_nas.pop();
@@ -858,7 +876,7 @@ pub(super) mod tests {
     fn cancelling_a_queued_job_removes_it_from_the_queue() {
         let mut queue = queue(1, &["a", "b"]);
         queue.cancel(&id("b"), UNIX_EPOCH).expect("cancelled");
-        assert_eq!(queue.queued(), [id("a")]);
+        assert_eq!(queued_ids(&queue), [id("a")]);
         assert_eq!(state(&queue, "b"), JobState::Cancelled);
         queue.start_next(&devices(), UNIX_EPOCH).expect("started");
         queue.cancel(&id("a"), UNIX_EPOCH).expect("cancelled");
@@ -873,15 +891,53 @@ pub(super) mod tests {
     fn only_new_unique_jobs_are_queued() {
         let mut queue = queue(1, &["a"]);
         assert_eq!(
-            queue.enqueue(job("a")),
+            queue.enqueue(job("a"), UNIX_EPOCH),
             Err(QueueError::DuplicateJob(id("a")))
         );
         let mut started = job("b");
         started
             .advance(JobState::Preparing, UNIX_EPOCH)
             .expect("allowed");
-        assert_eq!(queue.enqueue(started), Err(QueueError::NotNew(id("b"))));
-        assert_eq!(queue.queued(), [id("a")]);
+        assert_eq!(
+            queue.enqueue(started, UNIX_EPOCH),
+            Err(QueueError::NotNew(id("b")))
+        );
+        assert_eq!(queued_ids(&queue), [id("a")]);
+    }
+
+    #[test]
+    fn each_job_keeps_the_time_it_was_queued() {
+        let later = UNIX_EPOCH + Duration::from_secs(1_800);
+        let mut unordered = queue(1, &["a", "b"]);
+        unordered.reorder(&id("b"), Move::Earlier).expect("moved");
+        unordered.enqueue(job("c"), later).expect("queued");
+        assert_eq!(
+            unordered.queued(),
+            [
+                (id("b"), UNIX_EPOCH),
+                (id("a"), UNIX_EPOCH),
+                (id("c"), later)
+            ],
+            "a job keeps its queued time across a reorder and later jobs"
+        );
+
+        let mut retried = queue(1, &["a"]);
+        failed(&mut retried, "a");
+        retried
+            .retry(
+                &id("a"),
+                id("r"),
+                &source(),
+                &destination(),
+                &snapshot(),
+                later,
+            )
+            .expect("retried");
+        assert_eq!(
+            retried.queued(),
+            [(id("r"), later)],
+            "a retry is queued when it is made, not when the failed job was"
+        );
     }
 
     #[test]
@@ -910,9 +966,10 @@ pub(super) mod tests {
                 &source(),
                 &destination(),
                 &snapshot(),
+                UNIX_EPOCH,
             )
             .expect("queued");
-        assert_eq!(queue.queued(), [id("a-retry")]);
+        assert_eq!(queued_ids(&queue), [id("a-retry")]);
         assert_eq!(queue.retry_of(&id("a-retry")), Some(&id("a")));
         assert_eq!(state(&queue, "a"), JobState::Failed);
         assert_eq!(state(&queue, "a-retry"), JobState::Pending);
@@ -922,13 +979,27 @@ pub(super) mod tests {
     fn a_retry_needs_a_failed_job_and_a_ready_plan() {
         let mut queue = queue(1, &["a", "b"]);
         assert_eq!(
-            queue.retry(&id("a"), id("r"), &source(), &destination(), &snapshot()),
+            queue.retry(
+                &id("a"),
+                id("r"),
+                &source(),
+                &destination(),
+                &snapshot(),
+                UNIX_EPOCH
+            ),
             Err(QueueError::NotRetryable(id("a"), JobState::Pending))
         );
         failed(&mut queue, "a");
         let gone = snapshot_of_apps("old-pc", &[]);
         assert_eq!(
-            queue.retry(&id("a"), id("r"), &source(), &destination(), &gone),
+            queue.retry(
+                &id("a"),
+                id("r"),
+                &source(),
+                &destination(),
+                &gone,
+                UNIX_EPOCH
+            ),
             Err(QueueError::Job(
                 id("r"),
                 JobError::PlanNotReady(vec![PlanBlocker::NotInSnapshot(
@@ -936,7 +1007,7 @@ pub(super) mod tests {
                 )])
             ))
         );
-        assert_eq!(queue.queued(), [id("b")]);
+        assert_eq!(queued_ids(&queue), [id("b")]);
         assert_eq!(queue.retry_of(&id("r")), None);
     }
 
@@ -947,7 +1018,14 @@ pub(super) mod tests {
         let mut untrusted = destination();
         untrusted.trust = TrustState::Untrusted;
         assert_eq!(
-            queue.retry(&id("a"), id("r"), &source(), &untrusted, &snapshot()),
+            queue.retry(
+                &id("a"),
+                id("r"),
+                &source(),
+                &untrusted,
+                &snapshot(),
+                UNIX_EPOCH
+            ),
             Err(QueueError::Job(
                 id("r"),
                 JobError::PlanNotReady(vec![PlanBlocker::Destination(
@@ -958,7 +1036,14 @@ pub(super) mod tests {
         assert!(queue.job(&id("r")).is_none());
         let other = device("other-pc", DeviceRole::Destination);
         assert_eq!(
-            queue.retry(&id("a"), id("r"), &source(), &other, &snapshot()),
+            queue.retry(
+                &id("a"),
+                id("r"),
+                &source(),
+                &other,
+                &snapshot(),
+                UNIX_EPOCH
+            ),
             Err(QueueError::OtherDevices(id("a")))
         );
         let other_source = device("other-old", DeviceRole::Source);
@@ -968,10 +1053,11 @@ pub(super) mod tests {
                 id("r"),
                 &other_source,
                 &destination(),
-                &snapshot()
+                &snapshot(),
+                UNIX_EPOCH
             ),
             Err(QueueError::OtherDevices(id("a")))
         );
-        assert_eq!(queue.queued(), []);
+        assert!(queued_ids(&queue).is_empty());
     }
 }

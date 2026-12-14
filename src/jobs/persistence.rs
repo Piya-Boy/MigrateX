@@ -44,7 +44,7 @@ use crate::infrastructure::persistence::write_atomic;
 use crate::infrastructure::security::state_crypto::{StateCryptoError, StateKey};
 use crate::jobs::queue::{JobQueue, ParallelLimit};
 
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 const FILE_NAME: &str = "jobs.state";
 const KEY_FILE_NAME: &str = "jobs.state.key";
 
@@ -105,8 +105,8 @@ pub struct StoredQueueState {
     /// One to three, the Job Center's choices.
     pub limit: ParallelLimit,
     pub jobs: Vec<MigrationJob>,
-    /// Job ids in the order queued jobs would start.
-    pub queued: Vec<JobId>,
+    /// Queued jobs in the order they would start, each with the time it was queued.
+    pub queued: Vec<(JobId, SystemTime)>,
     /// `(retry, the failed job it retries)`, as the queue held them.
     pub retries: Vec<(JobId, JobId)>,
     /// The checkpoints that were saved with the state.
@@ -152,7 +152,9 @@ impl JobStateStore {
             "version": VERSION,
             "limit": queue.limit().get(),
             "jobs": queue.jobs().iter().map(encode_job).collect::<Vec<_>>(),
-            "queued": queue.queued().iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>(),
+            "queued": queue.queued().iter()
+                .map(|(id, at)| serde_json::json!([id.as_str(), time(*at)]))
+                .collect::<Vec<_>>(),
             "retries": queue.retries().iter()
                 .map(|(retry, original)| serde_json::json!([retry.as_str(), original.as_str()]))
                 .collect::<Vec<_>>(),
@@ -440,6 +442,25 @@ fn array<'a>(
         })
 }
 
+/// Reads a required time value, `{secs, nanos}` since the epoch. `what` names the
+/// value in a refusal.
+fn time_value(value: &Value, what: &str) -> Result<SystemTime, JobStateStoreError> {
+    let time = object(value, &format!("{what} is not a time"))?;
+    let secs = time
+        .get("secs")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| JobStateStoreError::Corrupt(format!("{what} has no seconds")))?;
+    let nanos = time
+        .get("nanos")
+        .and_then(Value::as_u64)
+        .filter(|n| *n < 1_000_000_000)
+        .map(|n| n as u32)
+        .ok_or_else(|| JobStateStoreError::Corrupt(format!("{what} has a bad nanosecond count")))?;
+    UNIX_EPOCH
+        .checked_add(Duration::new(secs, nanos))
+        .ok_or_else(|| JobStateStoreError::Corrupt(format!("{what} is too large")))
+}
+
 /// Reads an optional time field: absent or `null` is `None`.
 fn opt_time(
     entry: &Map<String, Value>,
@@ -447,28 +468,7 @@ fn opt_time(
 ) -> Result<Option<SystemTime>, JobStateStoreError> {
     match entry.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => {
-            let time = object(value, &format!("the {field} field is not a time"))?;
-            let secs = time.get("secs").and_then(Value::as_u64).ok_or_else(|| {
-                JobStateStoreError::Corrupt(format!("the {field} field has no seconds"))
-            })?;
-            let nanos = time
-                .get("nanos")
-                .and_then(Value::as_u64)
-                .filter(|n| *n < 1_000_000_000)
-                .map(|n| n as u32)
-                .ok_or_else(|| {
-                    JobStateStoreError::Corrupt(format!(
-                        "the {field} field has a bad nanosecond count"
-                    ))
-                })?;
-            UNIX_EPOCH
-                .checked_add(Duration::new(secs, nanos))
-                .map(Some)
-                .ok_or_else(|| {
-                    JobStateStoreError::Corrupt(format!("the {field} field is too large"))
-                })
-        }
+        Some(value) => time_value(value, &format!("the {field} field")).map(Some),
     }
 }
 
@@ -909,20 +909,25 @@ fn decode(plain: &[u8]) -> Result<StoredQueueState, JobStateStoreError> {
     let find = |id: &str| jobs.iter().find(|job| job.id().as_str() == id);
     let queued = array(file, "queued")?
         .iter()
-        .map(|id| {
-            let id = id
+        .map(|entry| {
+            let entry = entry
+                .as_array()
+                .filter(|pair| pair.len() == 2)
+                .ok_or_else(|| corrupt("a queued entry is not a pair".to_owned()))?;
+            let id = entry[0]
                 .as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| corrupt("a queued id is not text".to_owned()))?;
+            let at = time_value(&entry[1], &format!("the queued time of {id}"))?;
             match find(&id) {
                 Some(job) if job.state() == JobState::Pending => {
-                    Ok(JobId::new(id).expect("stored id"))
+                    Ok((JobId::new(id).expect("stored id"), at))
                 }
                 Some(_) => Err(corrupt(format!("{id} is queued but not pending"))),
                 None => Err(corrupt(format!("{id} is queued but not stored"))),
             }
         })
-        .collect::<Result<Vec<JobId>, _>>()?;
+        .collect::<Result<Vec<(JobId, SystemTime)>, _>>()?;
     let retries = array(file, "retries")?
         .iter()
         .map(|pair| {
@@ -1009,10 +1014,15 @@ mod tests {
         .expect("readable")
     }
 
+    /// The time the test queues put their jobs in.
+    fn queued_time() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_800)
+    }
+
     fn queue_with(jobs: Vec<MigrationJob>, limit: usize) -> JobQueue {
         let mut queue = JobQueue::new(ParallelLimit::new(limit).expect("limit"));
         for job in jobs {
-            queue.enqueue(job).expect("queued");
+            queue.enqueue(job, queued_time()).expect("queued");
         }
         queue
     }
@@ -1040,8 +1050,8 @@ mod tests {
         assert_eq!(
             loaded.queued,
             [
-                JobId::new("MX-1").expect("id"),
-                JobId::new("MX-2").expect("id")
+                (JobId::new("MX-1").expect("id"), queued_time()),
+                (JobId::new("MX-2").expect("id"), queued_time())
             ]
         );
         assert_eq!(loaded.checkpoints, [checkpoint]);
@@ -1050,6 +1060,37 @@ mod tests {
         assert_eq!(
             store.load().expect("loaded").expect("a file").checkpoints,
             []
+        );
+    }
+
+    #[test]
+    fn queued_times_survive_a_roundtrip() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut store = JobStateStore::new(dir.path()).expect("store");
+        let mut queue = JobQueue::new(ParallelLimit::new(2).expect("limit"));
+        queue
+            .enqueue(pending_job("MX-1", &["a"]), UNIX_EPOCH)
+            .expect("queued");
+        queue
+            .enqueue(pending_job("MX-2", &["b"]), queued_time())
+            .expect("queued");
+        // A clock before 1970 is kept as the epoch's zero, as `time` does.
+        queue
+            .enqueue(
+                pending_job("MX-3", &["a", "b"]),
+                UNIX_EPOCH - Duration::from_secs(5),
+            )
+            .expect("queued");
+        store.save(&queue, &[]).expect("saved");
+        let loaded = store.load().expect("loaded").expect("a file");
+        assert_eq!(
+            loaded.queued,
+            [
+                (JobId::new("MX-1").expect("id"), UNIX_EPOCH),
+                (JobId::new("MX-2").expect("id"), queued_time()),
+                (JobId::new("MX-3").expect("id"), UNIX_EPOCH)
+            ],
+            "each queued job keeps its own time, and the start order"
         );
     }
 
@@ -1096,7 +1137,7 @@ mod tests {
             "version": VERSION,
             "limit": 1,
             "jobs": [encode_job(&job)],
-            "queued": ["MX-1"],
+            "queued": [["MX-1", time(UNIX_EPOCH)]],
             "retries": [],
             "checkpoints": [],
         });
@@ -1131,17 +1172,30 @@ mod tests {
             ])),
             JobStateStoreError::Corrupt(_)
         ));
-        // A queued id that names no stored job, and one that is not pending.
+        // A queued id that names no stored job, one that is not pending, and a queued
+        // entry that is not a pair or has no time.
         assert!(matches!(
-            broken_file(|f| f["queued"] = serde_json::json!(["MX-9"])),
+            broken_file(|f| f["queued"] = serde_json::json!([["MX-9", time(UNIX_EPOCH)]])),
             JobStateStoreError::Corrupt(_)
         ));
         assert!(matches!(
             broken_file(|f| {
                 f["jobs"][0]["state"] = "running".into();
                 f["jobs"][0]["started_at"] = serde_json::json!({"secs": 1, "nanos": 0});
-                f["queued"] = serde_json::json!(["MX-1"]);
+                f["queued"] = serde_json::json!([["MX-1", time(UNIX_EPOCH)]]);
             }),
+            JobStateStoreError::Corrupt(_)
+        ));
+        assert!(matches!(
+            broken_file(|f| f["queued"] = serde_json::json!(["MX-1"])),
+            JobStateStoreError::Corrupt(_)
+        ));
+        assert!(matches!(
+            broken_file(|f| f["queued"] = serde_json::json!([["MX-1"]])),
+            JobStateStoreError::Corrupt(_)
+        ));
+        assert!(matches!(
+            broken_file(|f| f["queued"] = serde_json::json!([["MX-1", "14:20"]])),
             JobStateStoreError::Corrupt(_)
         ));
         // A job id twice, a retry link and a checkpoint that name no stored job.
