@@ -66,6 +66,7 @@ pub(super) fn restore_label(result: &RestoreResult) -> String {
         RestoreResult::ReadFailed(message) => format!("Read failed: {message}"),
         RestoreResult::WriteFailed(message) => format!("Write failed: {message}"),
         RestoreResult::Waiting(method) => format!("Waiting: {}", method_label(*method)),
+        RestoreResult::AlreadyRestored => "Restored before the interruption".to_owned(),
     }
 }
 

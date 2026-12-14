@@ -61,6 +61,10 @@ pub enum RestoreResult {
     WriteFailed(String),
     /// The item's method has no restore step yet.
     Waiting(MigrationMethod),
+    /// The job was resumed from its recorded progress: the item's outcome was
+    /// recorded before the interruption, and restore wrote nothing for it now
+    /// (`SECURITY.md` §14).
+    AlreadyRestored,
 }
 
 /// Whether running programs were told about restored values.

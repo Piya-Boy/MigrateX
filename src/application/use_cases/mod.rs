@@ -26,5 +26,11 @@ pub mod manage_plugins;
 )]
 pub mod roll_back_restore;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the Job Center's resume (item 16)")
+)]
+pub mod resume_restore;
+
 #[cfg(test)]
 mod tracked;

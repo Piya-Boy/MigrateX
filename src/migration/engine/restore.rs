@@ -132,6 +132,10 @@ pub enum ItemResult {
     WriteFailed(StoreError),
     /// No executor for this item's method yet. No outcome is recorded.
     Waiting(MigrationMethod),
+    /// The job was resumed from its recorded progress (`SECURITY.md` §14): the item's
+    /// outcome was recorded before the interruption, and nothing was written now. The
+    /// outcome in the report is the one the job already holds.
+    AlreadyRestored,
 }
 
 impl ItemResult {
@@ -148,7 +152,7 @@ impl ItemResult {
             | Self::NotText
             | Self::ReadFailed(_)
             | Self::WriteFailed(_) => Some(CompletionState::Failed),
-            Self::Waiting(_) => None,
+            Self::Waiting(_) | Self::AlreadyRestored => None,
         }
     }
 }
@@ -204,6 +208,7 @@ impl ItemResult {
             Self::ReadFailed(e) => RestoreResult::ReadFailed(e.0.clone()),
             Self::WriteFailed(e) => RestoreResult::WriteFailed(e.0.clone()),
             Self::Waiting(method) => RestoreResult::Waiting(*method),
+            Self::AlreadyRestored => RestoreResult::AlreadyRestored,
         }
     }
 }
@@ -263,6 +268,59 @@ pub fn restore(
     {
         return Err(RestoreError::AlreadyRestored);
     }
+    run_restore(job, &plan, package, variables, store, &HashSet::new())
+}
+
+/// Resumes a job whose restore was interrupted: items whose outcome is already
+/// recorded are reported as [`ItemResult::AlreadyRestored`] and nothing is written
+/// for them; the rest is restored as a first run (`SECURITY.md` §14: skip items
+/// already done). Only the recovery use case calls this, after
+/// `recovery::checkpoint::validate` checked a stored checkpoint against `job` and
+/// the destination as it is now, and only with the user's approval to resume this
+/// job — the [`RestoreApproval`] names the package and destination to write to,
+/// never the decision to resume. A checkpoint the job contradicts must never reach
+/// here, or recorded work could be written twice.
+pub fn resume_restore(
+    job: &mut MigrationJob,
+    package: &Package,
+    approval: &RestoreApproval,
+    variables: &[VariablePayload],
+    store: &mut dyn VariableStore,
+) -> Result<RestoreReport, RestoreError> {
+    if job.state() != JobState::Running {
+        return Err(RestoreError::JobNotRunning(job.state()));
+    }
+    let plan = job.plan().clone();
+    if let Some(blocker) = package.restore_blocker(&plan.destination.id) {
+        return Err(RestoreError::Package(blocker));
+    }
+    if approval.package != package.id || approval.destination != plan.destination.id {
+        return Err(RestoreError::NotApproved);
+    }
+    // Guided manual steps are recorded by the user, before or after restore; their
+    // outcome stands whether it was recorded before or after the interruption.
+    let manual =
+        |i: &&MigrationItem| i.choice() == Some(MethodChoice::Migrate(MigrationMethod::Manual));
+    let already: HashSet<ItemId> = plan
+        .items
+        .iter()
+        .filter(|i| !manual(i))
+        .filter(|i| job.outcome(i.id()).is_some())
+        .map(|i| i.id().clone())
+        .collect();
+    run_restore(job, &plan, package, variables, store, &already)
+}
+
+/// The restore both entry points share. `already` holds the items whose recorded
+/// outcomes stand: they are reported and never written or recorded again.
+fn run_restore(
+    job: &mut MigrationJob,
+    plan: &MigrationPlan,
+    package: &Package,
+    variables: &[VariablePayload],
+    store: &mut dyn VariableStore,
+    already: &HashSet<ItemId>,
+) -> Result<RestoreReport, RestoreError> {
     let mut seen = HashSet::new();
     for payload in variables {
         if !seen.insert(&payload.item) {
@@ -280,7 +338,7 @@ pub fn restore(
         }
     }
 
-    let steps = restore_order(&plan);
+    let steps = restore_order(plan);
     let not_installed: Vec<String> = steps
         .iter()
         .filter_map(|step| match step {
@@ -289,7 +347,13 @@ pub fn restore(
         })
         .collect();
     let mut items = Vec::new();
-    let mut report = |job: &mut MigrationJob, item: ItemId, result: ItemResult, risky| {
+    fn report(
+        job: &mut MigrationJob,
+        items: &mut Vec<ItemReport>,
+        item: ItemId,
+        result: ItemResult,
+        risky: bool,
+    ) -> Result<(), RestoreError> {
         let outcome = result.outcome(risky);
         if let Some(outcome) = outcome {
             job.record(&item, outcome).map_err(RestoreError::Job)?;
@@ -300,14 +364,30 @@ pub fn restore(
             outcome,
         });
         Ok(())
-    };
+    }
 
     for item in plan
         .items
         .iter()
         .filter(|i| i.choice() == Some(MethodChoice::Skip))
     {
-        report(job, item.id().clone(), ItemResult::SkippedByUser, false)?;
+        // A skip outcome recorded before the interruption stands; report it as it is.
+        if already.contains(item.id()) {
+            let outcome = job.outcome(item.id());
+            items.push(ItemReport {
+                item: item.id().clone(),
+                result: ItemResult::AlreadyRestored,
+                outcome,
+            });
+        } else {
+            report(
+                job,
+                &mut items,
+                item.id().clone(),
+                ItemResult::SkippedByUser,
+                false,
+            )?;
+        }
     }
     for step in steps {
         let RestoreStep::RestoreItem { id, at_risk } = step else {
@@ -321,10 +401,20 @@ pub fn restore(
         else {
             continue;
         };
+        // Already-recorded progress is never written or recorded again.
+        if already.contains(&id) {
+            let outcome = job.outcome(&id);
+            items.push(ItemReport {
+                item: id,
+                result: ItemResult::AlreadyRestored,
+                outcome,
+            });
+            continue;
+        }
         let payload = variables.iter().find(|p| p.item == id);
         let result = match (method, payload) {
             (MigrationMethod::ConfigurationExportImport, Some(payload)) => {
-                restore_variable(&plan, payload, store)
+                restore_variable(plan, payload, store)
             }
             _ => ItemResult::Waiting(method),
         };
@@ -332,7 +422,7 @@ pub fn restore(
             || plan.dependencies.iter().any(|d| {
                 d.required_by().contains(&id) && not_installed.iter().any(|n| n == d.id())
             });
-        report(job, id, result, risky)?;
+        report(job, &mut items, id, result, risky)?;
     }
     let changed = items
         .iter()
@@ -1466,5 +1556,122 @@ pub(crate) mod tests {
         let refused = || StoreError("refused".to_owned());
         assert!(!report(RollbackResult::ReadFailed(refused())).is_complete());
         assert!(!report(RollbackResult::WriteFailed(refused())).is_complete());
+    }
+
+    #[test]
+    fn resume_skips_recorded_items_and_writes_only_the_rest() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        // Progress recorded before the interruption: two variables are done.
+        job.record(&id("var:path"), CompletionState::Completed)
+            .expect("recorded");
+        job.record(&id("var:editor"), CompletionState::Completed)
+            .expect("recorded");
+        let report = resume_restore(&mut job, &package(), &approval(), &payloads(), &mut store)
+            .expect("resumed");
+        // The recorded items are reported with the outcomes they already hold.
+        assert_eq!(
+            result(&report, "var:path"),
+            (
+                ItemResult::AlreadyRestored,
+                Some(CompletionState::Completed)
+            )
+        );
+        assert_eq!(
+            result(&report, "var:editor"),
+            (
+                ItemResult::AlreadyRestored,
+                Some(CompletionState::Completed)
+            )
+        );
+        // The rest was restored now: only LANG reaches the store.
+        assert_eq!(store.get("LANG"), Some(&Text("th_TH".to_owned())));
+        assert_eq!(store.get("PATH"), None);
+        assert_eq!(store.get("EDITOR"), None);
+        assert_eq!(
+            job.outcome(&id("var:lang")),
+            Some(CompletionState::Completed)
+        );
+        // A recorded outcome is never recorded again; the job keeps its first start.
+        assert_eq!(
+            job.outcome(&id("var:path")),
+            Some(CompletionState::Completed)
+        );
+        assert_eq!(store.announced, 1, "the one write was announced");
+    }
+
+    #[test]
+    fn resume_keeps_recorded_skip_outcomes_standing() {
+        let mut store = FakeStore::default();
+        let mut plan = plan();
+        plan.items[0].choose(MethodChoice::Skip).expect("always");
+        let mut job = running(plan);
+        job.record(&id("var:path"), CompletionState::Skipped)
+            .expect("recorded");
+        let report = resume_restore(&mut job, &package(), &approval(), &payloads(), &mut store)
+            .expect("resumed");
+        assert_eq!(
+            result(&report, "var:path"),
+            (ItemResult::AlreadyRestored, Some(CompletionState::Skipped))
+        );
+        assert_eq!(
+            store.values.len(),
+            2,
+            "only the two other variables written"
+        );
+    }
+
+    #[test]
+    fn resume_refuses_the_same_gates_as_a_first_restore() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        job.record(&id("var:path"), CompletionState::Completed)
+            .expect("recorded");
+        let unvalidated = Package::new(
+            "p1",
+            "fixture",
+            PackageManifest {
+                format_version: SUPPORTED_FORMAT_VERSION,
+                items: vec![],
+                entries: vec![],
+            },
+        );
+        assert_eq!(
+            resume_restore(&mut job, &unvalidated, &approval(), &payloads(), &mut store),
+            Err(RestoreError::Package(RestoreBlocker::NotValidated))
+        );
+        let other = RestoreApproval::new("p2", DeviceId::new("new-pc").expect("id"));
+        assert_eq!(
+            resume_restore(&mut job, &package(), &other, &payloads(), &mut store),
+            Err(RestoreError::NotApproved)
+        );
+        let mut pending = MigrationJob::new(JobId::new("j2").expect("id"), plan(), &snapshot())
+            .expect("ready plan");
+        assert_eq!(
+            resume_restore(
+                &mut pending,
+                &package(),
+                &approval(),
+                &payloads(),
+                &mut store
+            ),
+            Err(RestoreError::JobNotRunning(JobState::Pending))
+        );
+        assert!(store.values.is_empty());
+    }
+
+    #[test]
+    fn resume_of_an_uninterrupted_job_restores_everything() {
+        let mut store = FakeStore::default();
+        let mut job = running(plan());
+        let report = resume_restore(&mut job, &package(), &approval(), &payloads(), &mut store)
+            .expect("resumed");
+        assert!(
+            report
+                .items
+                .iter()
+                .all(|r| r.result != ItemResult::AlreadyRestored)
+        );
+        assert_eq!(store.values.len(), 3);
     }
 }

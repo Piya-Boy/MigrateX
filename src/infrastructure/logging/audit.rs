@@ -41,6 +41,10 @@ pub enum SecurityEvent {
     IntegrityFailed { path: EntryPath },
     /// A restore was rolled back (`SECURITY.md` §14). `job` is MigrateX's own job id.
     RestoreRolledBack { job: String, complete: bool },
+    /// A job's restore was resumed from its recorded progress, after the checkpoint
+    /// was validated (`SECURITY.md` §14). `job` is MigrateX's own job id; `items` is
+    /// how many items restore skipped as already done.
+    RestoreResumed { job: String, items: usize },
     /// A plugin was installed, updated, rolled back or removed (`SECURITY.md` §9.4).
     Plugin {
         action: PluginAction,
@@ -88,6 +92,9 @@ impl SecurityEvent {
                 job.clone(),
                 if *complete { "complete" } else { "partial" },
             ),
+            Self::RestoreResumed { job, items } => {
+                ("restore-resumed", format!("{job}:{items}"), "-")
+            }
             Self::Plugin {
                 action,
                 id,
