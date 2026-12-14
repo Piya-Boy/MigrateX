@@ -233,3 +233,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-14 | 12 Persistent queue state row | Docs fix: marked Completed; the recovery wiring it listed as remaining is `resume_restore` plus `SecurityEvent::RestoreResumed`, recorded under item 13's recovery row | docs/item12-row (merged)
 2026-12-14 | 12 Persistence: the installation state folder | Completed slice | merge of feature/state-folder
 2026-12-15 | 12 Queue: record the time each job was queued | Completed slice | merge of feature/queued-time
+2026-12-15 | 12 Queue: rebuild the queue a restart shows | Completed slice | merge of feature/stored-queue-rebuild
