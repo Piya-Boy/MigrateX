@@ -16,5 +16,18 @@ pub mod device_registry;
     )
 )]
 pub mod device_store;
+
+// mDNS advertising and scanning (`SPEC.md` §5, Q-003 2026-12-13). The real
+// shell wires it by item 16; the Devices page's discovery is a simulation
+// until then.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into the real shell by item 16; the discovery flow is a simulation until then"
+    )
+)]
+pub mod discovery_service;
+
 pub mod simulated_workspace;
 pub mod workspace;
