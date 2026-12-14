@@ -11,3 +11,14 @@
     )
 )]
 pub mod secure_channel;
+
+// mDNS service discovery (`SPEC.md` §5, Q-003 2026-12-13). The slice that
+// wires found devices into the workspace consumes it.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the discovery wiring slice (item 4) once it lands"
+    )
+)]
+pub mod discovery;
