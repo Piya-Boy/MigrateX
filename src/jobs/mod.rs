@@ -9,6 +9,18 @@
 )]
 pub mod queue;
 
+// Sealed queue state and checkpoints (ARCHITECTURE.md 14, SECURITY.md 14). The
+// recovery wiring (item 12) and the shell (item 16) consume it; the gate lifts
+// when they land.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the recovery wiring (item 12) once it lands"
+    )
+)]
+pub mod persistence;
+
 #[cfg_attr(
     not(test),
     expect(
