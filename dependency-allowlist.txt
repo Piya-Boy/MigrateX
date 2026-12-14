@@ -27,6 +27,8 @@ getrandom          | normal  | https://github.com/rust-random/getrandom
 # Device pairing (roadmap item 4, owner decision Q-003 2026-12-13).
 rustls             | normal  | https://github.com/rustls/rustls
 rcgen              | normal  | https://github.com/rustls/rcgen
+# Device discovery (roadmap item 4, owner decision Q-003 2026-12-13).
+mdns-sd            | normal  | https://github.com/keepsimple1/mdns-sd
 tempfile           | dev     | https://github.com/Stebalien/tempfile
 windows            | windows | https://github.com/microsoft/windows-rs
 windows-sys        | windows | https://github.com/microsoft/windows-rs

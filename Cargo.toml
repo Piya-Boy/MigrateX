@@ -27,6 +27,11 @@ serde_json = "=1.0.157"
 # (default features off plus ring, std, tls12), so one crypto provider is linked.
 rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = "=0.14.12"
+# Device discovery (roadmap item 4, owner decision Q-003 2026-12-13): mDNS service
+# discovery. Default features off: the sync flume API suffices in this threaded
+# app, and dropping `logging` keeps the `log` crate out (the project logs via
+# tracing).
+mdns-sd = { version = "=0.22.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Win32 registry and system-information reads in src/platform/windows only. Same version eframe already pulls in.
