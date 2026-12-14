@@ -6,7 +6,8 @@ mod environment;
 mod registry;
 mod system;
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
@@ -28,7 +29,8 @@ impl PlatformAdapter for WindowsAdapter {
             PlatformCapability::DiscoverApplications
             | PlatformCapability::InspectEnvironment
             | PlatformCapability::CollectDiagnostics
-            | PlatformCapability::MeasureFreeSpace => true,
+            | PlatformCapability::MeasureFreeSpace
+            | PlatformCapability::LocateDataFolder => true,
         }
     }
 
@@ -66,6 +68,24 @@ impl PlatformAdapter for WindowsAdapter {
             .map(|(_, free)| free)
             .ok_or_else(|| failed("Windows could not report the folder's free space"))
     }
+
+    /// `%LOCALAPPDATA%\MigrateX`. Local, not roaming: the paired-device list and job
+    /// state belong to this computer, and a roaming profile would copy them to others.
+    fn data_folder(&self) -> Result<PathBuf, PlatformError> {
+        data_folder_in(std::env::var_os("LOCALAPPDATA"))
+    }
+}
+
+/// The data folder under `base`, the value of `LOCALAPPDATA`. Split out so a test can
+/// supply the value instead of reading the host's.
+fn data_folder_in(base: Option<OsString>) -> Result<PathBuf, PlatformError> {
+    let base = base
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| PlatformError::Failed {
+            capability: PlatformCapability::LocateDataFolder,
+            message: "LOCALAPPDATA is not set".to_owned(),
+        })?;
+    Ok(PathBuf::from(base).join("MigrateX"))
 }
 
 /// Registry state encoded for a fingerprint. Each part starts with a tag and is either
@@ -208,8 +228,29 @@ mod tests {
             PlatformCapability::InspectEnvironment,
             PlatformCapability::CollectDiagnostics,
             PlatformCapability::MeasureFreeSpace,
+            PlatformCapability::LocateDataFolder,
         ] {
             assert!(adapter.supports(capability), "{capability:?}");
+        }
+    }
+
+    #[test]
+    fn data_folder_sits_under_local_app_data() {
+        let base = OsString::from(r"C:\Users\someone\AppData\Local");
+        assert_eq!(
+            data_folder_in(Some(base)).expect("a folder"),
+            PathBuf::from(r"C:\Users\someone\AppData\Local\MigrateX")
+        );
+    }
+
+    #[test]
+    fn data_folder_refuses_an_unset_or_empty_variable() {
+        // `var_os` yields `Some("")` for an empty variable; neither names a folder.
+        for base in [None, Some(OsString::new())] {
+            assert_eq!(
+                data_folder_in(base).map_err(|e| e.to_string()),
+                Err("LocateDataFolder failed: LOCALAPPDATA is not set".to_owned())
+            );
         }
     }
 

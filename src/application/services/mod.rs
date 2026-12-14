@@ -39,5 +39,16 @@ pub mod device_store;
 )]
 pub mod discovery_service;
 
+// The folder the stores above write into (`ARCHITECTURE.md` §14). The real shell
+// opens it by item 16; nothing else needs a state folder yet.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into the real shell by item 16; nothing else opens a state folder yet"
+    )
+)]
+pub mod state_folder;
+
 pub mod simulated_workspace;
 pub mod workspace;
