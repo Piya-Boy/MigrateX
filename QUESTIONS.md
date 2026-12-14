@@ -157,6 +157,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: ship Phase 1 without file-based and application-specific migration. Naming an application inside the loop would pick a product and its file locations without the owner, and the strategy's locations must be checked against that application's current documentation (RESEARCH.md). The rest of Phase 1 keeps its promise: such items show Unsupported with the reason, per `SPEC.md` §18.
 - Answer:
 
+### Q-018 — Three product decisions that gate item 16's real-data wiring
+
+- Raised: 2026-12-15
+- Trigger: §4.1 (a crate not on the allowlist) and §4.4 (product behavior the mockups show but no document defines)
+- Blocks: roadmap item 16. The code it needs now exists (queue with queued times, saved-queue rebuild, report writers), but three choices decide how the UI uses it. Q-007 to Q-014 already gate other parts of the same wiring.
+- Context: (a) The Reports mockup's Generate button writes a file; `reporting::export` can write it, but nothing chooses where. A native save dialog needs a crate (for example `rfd`, checked only by name here, not vetted). A fixed or settings-chosen folder needs no crate, and `Settings` already holds a validated package-store path (`Intent::SetStorePath`). (b) The Job Center rows the mockup shows are "Browser profiles to WORKSTATION-NEW", "Documents archive to NAS". The real `MigrationPlan` has no title, so a real row needs a naming rule, e.g. "<n> items to <destination name>". (c) Rows show "Queued 14:20", which is the local wall clock. `std` has no local time; Windows `GetLocalTime` (windows-sys, already allowlisted) can supply it, or a crate such as `time` (already pulled in by rcgen, not allowlisted on its own).
+- Question: (a) Where does a generated report go — a save dialog (which crate), a folder set in Settings, or a fixed folder under the user's documents? (b) What is a real job row's title? (c) How does the app read local time — Windows APIs, a crate, or keep showing UTC?
+- Recommendation: (a) a fixed `MigrateX\reports` folder under the user's documents for Phase 1, shown in the toast, with a Settings field later; no crate. (b) "`<n>` items to `<destination name>`", the only facts a plan has. (c) Windows `GetLocalTime` behind the platform adapter; UTC stays in the exported reports so files stay unambiguous.
+- Answer:
+
 
 
 ## Resolved
