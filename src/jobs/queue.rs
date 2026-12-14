@@ -146,6 +146,27 @@ impl JobQueue {
         }
     }
 
+    /// A queue rebuilt from state a store read back (`jobs::persistence`), so a
+    /// restart shows the same jobs, start order with their queued times, and retry
+    /// links. The store's decode already checked every rule this constructor relies
+    /// on (no job twice, every queued job pending, retry links naming stored jobs),
+    /// so it is `pub(crate)` and only that read-back calls it. Held slots are absent:
+    /// no worker survives a restart.
+    pub(crate) fn from_stored(
+        limit: ParallelLimit,
+        jobs: Vec<MigrationJob>,
+        queued: Vec<(JobId, SystemTime)>,
+        retries: Vec<(JobId, JobId)>,
+    ) -> Self {
+        Self {
+            jobs,
+            queued,
+            limit,
+            retries,
+            held: Vec::new(),
+        }
+    }
+
     /// Add a new job at the end of the queue, queued at `at`.
     pub fn enqueue(&mut self, job: MigrationJob, at: SystemTime) -> Result<(), QueueError> {
         if self.find(job.id()).is_some() {
