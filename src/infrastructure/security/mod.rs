@@ -29,6 +29,17 @@ pub mod device_identity;
 )]
 pub mod pairing;
 
+// This installation's pairing identity at rest (`SECURITY.md` §5.3, §6.1). The
+// pairing session (item 4) is its consumer; its gate lifts with that slice.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the pairing session (item 4) once it lands"
+    )
+)]
+pub mod identity_store;
+
 // Sealed application state (`SECURITY.md` 6.1, 14); the queue's persistence
 // module (jobs/persistence) is its consumer.
 pub mod state_crypto;
