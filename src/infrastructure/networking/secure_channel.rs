@@ -68,7 +68,7 @@ impl std::error::Error for SecureChannelError {
     deprecated,
     reason = "rustls deprecates ring only in favor of aws-lc-rs (ML-KEM), which MigrateX does not need"
 )]
-fn default_provider() -> rustls::crypto::CryptoProvider {
+pub(crate) fn default_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 

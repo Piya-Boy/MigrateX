@@ -15,3 +15,12 @@ pub mod secure_channel;
 // mDNS service discovery (`SPEC.md` §5, Q-003 2026-12-13), used by the
 // application layer's discovery service.
 pub mod discovery;
+
+// The pairing session over the pinned channel (`SPEC.md` §5.3,
+// `SECURITY.md` §5.2). Wire it into the workspace once discovery can start a
+// manual pairing from the UI.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into the workspace by the pairing UI slice")
+)]
+pub mod pairing_session;
