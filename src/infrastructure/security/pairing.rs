@@ -1,23 +1,43 @@
-//! Pairing codes (`SECURITY.md` §5.2, Q-003, 2026-12-13).
+//! Pairing codes (`SECURITY.md` §5.2, Q-003 2026-12-13, Q-016 2026-12-15).
 //!
 //! During pairing both devices show a short code the user compares. The code
-//! authenticates the very first session between two unpaired devices: both
-//! sides derive it from fresh CSPRNG bytes and display it; the user checks
-//! the two screens match. The session carrying the certificates runs over
-//! TLS, so the code only has to defeat a casual "wrong device" mix-up during
-//! the pairing window, not an active network attacker guessing offline — the
-//! attempt limit for that threat model lands with the transport slice.
+//! is derived from the pairing session's TLS 1.3 exporter
+//! (`export_keying_material`) and never transmitted: both sides see the same
+//! bytes only when the session is the same one, so an active
+//! man-in-the-middle — which necessarily runs two different sessions with
+//! different transcripts — shows two different codes, and the human
+//! comparison catches it (Q-016 answer (b)). The pairing TLS session records
+//! the peer's certificate without trusting it; trust is stored only after
+//! the human confirms.
 //!
 //! Characters are unambiguous (Crockford-style base 32: no `I`, `L`, `O`,
 //! `U`) so the comparison is safe to do by eye across the mockup's
 //! `XXX-XXX` display.
 
 use getrandom::fill as fill_random;
+use std::collections::HashMap;
 use std::fmt;
+use std::time::{Duration, SystemTime};
+
+/// The RFC 5705 exporter label both sides pass to `export_keying_material`
+/// (`SECURITY.md` §5.2). It namespaces the derived bytes to pairing, so no
+/// other exporter user of the same session can obtain the code.
+pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-MigrateX-pairing-code";
+
+/// Exporter output length before the code is drawn from its bytes; 32 bytes
+/// over six base-32 characters leaves ample entropy for a by-eye comparison.
+pub const EXPORTER_SECRET_LEN: usize = 32;
 
 /// Number of characters in a pairing code (the `XXX-XXX` group form holds
 /// six characters plus the dash).
 pub const PAIRING_CODE_CHARS: usize = 6;
+
+/// Compile-time invariants of the exporter constants: RFC 5705 labels are at
+/// most 255 bytes, and the exported bytes must cover the whole code.
+const _: () = {
+    assert!(EXPORTER_LABEL.len() <= 255 && !EXPORTER_LABEL.is_empty());
+    assert!(EXPORTER_SECRET_LEN >= PAIRING_CODE_CHARS);
+};
 
 /// The dash position in the display form.
 const DASH_AT: usize = 3;
@@ -60,15 +80,36 @@ pub struct PairingCode([u8; PAIRING_CODE_CHARS]);
 
 impl PairingCode {
     /// Draws a fresh code from the OS CSPRNG (`SECURITY.md` §6.4: no custom
-    /// randomness; `getrandom` is the approved source).
+    /// randomness; `getrandom` is the approved source). Standalone codes only:
+    /// a pairing session derives its code with
+    /// [`PairingCode::from_session_secret`] instead, so two independently
+    /// drawn codes never have to match.
     pub fn generate() -> Result<Self, PairingCodeError> {
         let mut bytes = [0u8; PAIRING_CODE_CHARS];
         fill_random(&mut bytes).map_err(PairingCodeError::Random)?;
+        Ok(Self::encode(&bytes))
+    }
+
+    /// Derives the code from the pairing session's exporter bytes (Q-016
+    /// answer (b)). Both sides of one TLS session export the same bytes and
+    /// both sides of a relayed session pair export different ones, so the
+    /// human comparison authenticates the session itself.
+    pub fn from_session_secret(secret: &[u8]) -> Self {
+        assert!(
+            secret.len() >= PAIRING_CODE_CHARS,
+            "the exporter output must cover the code"
+        );
+        Self::encode(&secret[..PAIRING_CODE_CHARS])
+    }
+
+    /// One byte per character, modulo 32: no bias, since 256 is a multiple
+    /// of the alphabet length.
+    fn encode(bytes: &[u8]) -> Self {
         let mut code = [0u8; PAIRING_CODE_CHARS];
         for (slot, byte) in code.iter_mut().zip(bytes) {
-            *slot = ALPHABET[(byte as usize) % ALPHABET.len()];
+            *slot = ALPHABET[(*byte as usize) % ALPHABET.len()];
         }
-        Ok(Self(code))
+        Self(code)
     }
 
     /// Parses a code the user compared or typed back: case-insensitive, the
@@ -126,6 +167,79 @@ impl std::fmt::Debug for PairingCode {
 impl std::fmt::Display for PairingCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.display_form())
+    }
+}
+
+/// Why an attempt was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptLimitError {
+    /// `max` or `window` was zero: such a limit would refuse every attempt.
+    InvalidConfiguration,
+    /// The peer used every attempt of the window (`SECURITY.md` §5.2).
+    TooManyAttempts,
+}
+
+impl fmt::Display for AttemptLimitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfiguration => {
+                write!(f, "an attempt limit needs a positive count and window")
+            }
+            Self::TooManyAttempts => {
+                write!(f, "the peer used every pairing attempt of its window")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AttemptLimitError {}
+
+/// Throttles repeated pairing attempts per peer address during the pairing
+/// window (Q-016 answer (b)). The code is derived from the session, never
+/// typed in, so nothing can be guessed: the limit guards the listener against
+/// a peer that floods it with sessions, and every address spends its own
+/// allowance. Times are passed in, so the caller's clock — and the tests —
+/// own the window.
+#[derive(Debug)]
+pub struct AttemptLimit {
+    max: u32,
+    window: Duration,
+    attempts: HashMap<String, Vec<SystemTime>>,
+}
+
+impl AttemptLimit {
+    pub fn new(max: u32, window: Duration) -> Result<Self, AttemptLimitError> {
+        if max == 0 || window.is_zero() {
+            return Err(AttemptLimitError::InvalidConfiguration);
+        }
+        Ok(Self {
+            max,
+            window,
+            attempts: HashMap::new(),
+        })
+    }
+
+    /// Counts one attempt by `peer`, or refuses it when its allowance for the
+    /// window ending at `now` is spent.
+    pub fn record(&mut self, peer: &str, now: SystemTime) -> Result<(), AttemptLimitError> {
+        let window_start = now.checked_sub(self.window);
+        let inside = |at: &SystemTime| match window_start {
+            // `now - window`, so an attempt exactly a window old has expired.
+            Some(start) => *at > start,
+            None => true,
+        };
+        // Forget peers that stopped attempting, so the map stays bounded by
+        // the addresses active within the window.
+        self.attempts.retain(|_, times| {
+            times.retain(inside);
+            !times.is_empty()
+        });
+        let times = self.attempts.entry(peer.to_owned()).or_default();
+        if times.len() >= self.max as usize {
+            return Err(AttemptLimitError::TooManyAttempts);
+        }
+        times.push(now);
+        Ok(())
     }
 }
 
@@ -225,5 +339,60 @@ mod tests {
             format!("PairingCode({})", code.display_form())
         );
         assert_eq!(format!("{code}"), code.display_form());
+    }
+
+    #[test]
+    fn a_session_secret_yields_one_stable_code() {
+        let secret = [0u8; EXPORTER_SECRET_LEN];
+        let a = PairingCode::from_session_secret(&secret);
+        let b = PairingCode::from_session_secret(&secret);
+        assert_eq!(a, b, "the same session secret derives the same code");
+        // One flipped bit in the code bytes must change the code.
+        let mut other = secret;
+        other[0] ^= 0x01;
+        assert_ne!(a, PairingCode::from_session_secret(&other));
+        assert!(a.as_str().bytes().all(|b| ALPHABET.contains(&b)));
+    }
+
+    #[test]
+    fn attempt_limit_allows_its_allowance_then_refuses() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let mut limit = AttemptLimit::new(3, Duration::from_secs(60)).expect("limit");
+        for _ in 0..3 {
+            limit
+                .record("192.0.2.10:5000", start)
+                .expect("inside allowance");
+        }
+        assert_eq!(
+            limit.record("192.0.2.10:5000", start),
+            Err(AttemptLimitError::TooManyAttempts)
+        );
+        // Another address has its own allowance.
+        limit
+            .record("192.0.2.11:5000", start)
+            .expect("other peer spends its own");
+        // A full window later the old attempts have expired.
+        let later = start + Duration::from_secs(60);
+        for _ in 0..3 {
+            limit
+                .record("192.0.2.10:5000", later)
+                .expect("window has passed");
+        }
+        assert_eq!(
+            limit.record("192.0.2.10:5000", later),
+            Err(AttemptLimitError::TooManyAttempts)
+        );
+    }
+
+    #[test]
+    fn attempt_limit_rejects_a_degenerate_configuration() {
+        assert_eq!(
+            AttemptLimit::new(0, Duration::from_secs(1)).err(),
+            Some(AttemptLimitError::InvalidConfiguration)
+        );
+        assert_eq!(
+            AttemptLimit::new(1, Duration::ZERO).err(),
+            Some(AttemptLimitError::InvalidConfiguration)
+        );
     }
 }
