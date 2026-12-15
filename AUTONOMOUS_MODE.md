@@ -235,3 +235,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-15 | 12 Queue: record the time each job was queued | Completed slice | merge of feature/queued-time
 2026-12-15 | 12 Queue: rebuild the queue a restart shows | Completed slice | merge of feature/stored-queue-rebuild
 2026-12-15 | 16 Report export: write the file | Completed slice | merge of feature/report-export-writer
+2026-12-15 | 4 Pairing: exporter-derived code and attempt limit (Q-016) | Completed slice | merge of feature/pairing-exporter
+2026-12-15 | — Questions: recorded the owner's answers to Q-004 to Q-018 and applied them to ROADMAP (PDF Deferred, plugin runtime Pending, licenses Pending, pairing and item 16 unblocked) | Completed | merge of docs/questions-sync

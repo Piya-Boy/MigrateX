@@ -6,6 +6,10 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+None open. The owner answered Q-004 to Q-018 on 2026-12-15; they are under Resolved.
+
+## Resolved
+
 ### Q-004 — Plugin runtime and protocol
 
 - Raised: 2026-12-08
@@ -167,10 +171,6 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Question: (a) Where does a generated report go — a save dialog (which crate), a folder set in Settings, or a fixed folder under the user's documents? (b) What is a real job row's title? (c) How does the app read local time — Windows APIs, a crate, or keep showing UTC?
 - Recommendation: (a) a fixed `MigrateX\reports` folder under the user's documents for Phase 1, shown in the toast, with a Settings field later; no crate. (b) "`<n>` items to `<destination name>`", the only facts a plan has. (c) Windows `GetLocalTime` behind the platform adapter; UTC stays in the exported reports so files stay unambiguous.
 - Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: (a) a fixed `MigrateX\reports` folder under the user's documents, shown in the toast, Settings field later, no crate; (b) "`<n>` items to `<destination name>`"; (c) Windows `GetLocalTime` behind the platform adapter, UTC in exported reports.
-
-
-
-## Resolved
 
 ### Q-015 — What does a file-based item package, and where does restore write it?
 
