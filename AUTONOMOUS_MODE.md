@@ -237,3 +237,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-15 | 16 Report export: write the file | Completed slice | merge of feature/report-export-writer
 2026-12-15 | 4 Pairing: exporter-derived code and attempt limit (Q-016) | Completed slice | merge of feature/pairing-exporter
 2026-12-15 | — Questions: recorded the owner's answers to Q-004 to Q-018 and applied them to ROADMAP (PDF Deferred, plugin runtime Pending, licenses Pending, pairing and item 16 unblocked) | Completed | merge of docs/questions-sync
+2026-12-15 | 4 Pairing: the pairing session over TLS 1.3 sockets | Completed slice | merge of feature/pairing-session; both sides record the peer certificate, derive the code from the exporter, swap names; the server charges attempts per peer address before the handshake; 893 tests, all five checks pass
