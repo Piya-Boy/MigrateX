@@ -17,7 +17,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
   - Native Rust plugins: loading a dynamic library needs `unsafe` and a crate such as `libloading`, and cannot be sandboxed. Compiled-in plugins need no runtime, but third parties cannot ship them.
 - Question: Which runtime types does Phase 1 support? (a) External processes only (JSON-RPC over stdio, OS-level limits), (b) also WebAssembly, and with which crate, or (c) also native dynamic libraries?
 - Recommendation: (a) for Phase 1. It needs no new crate beyond the pre-approved `serde_json`, and the process boundary isolates a plugin from MigrateX's memory. Native Rust plugins would be compiled-in only. Add WebAssembly later with `wasmi`, if sandboxed in-process plugins are needed. Leave native dynamic libraries out, since they cannot be isolated.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — proceed per the recommendation: (a) external processes only for Phase 1, JSON-RPC over stdio. No WebAssembly and no native dynamic libraries.
 
 ### Q-005 — PDF report export
 
@@ -33,7 +33,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
   - Without a crate: print the HTML export to PDF with the system's browser or print dialog.
 - Question: Should MigrateX write PDF itself, and with which crate? Or does PDF leave Phase 1, with users printing the HTML report to PDF?
 - Recommendation: Leave PDF out of Phase 1 and make HTML the default format. The HTML report prints to PDF through any browser, and no new dependency is added. If native PDF is required, the owner picks a crate; vetting then checks that it embeds fonts and shapes Thai text, which the report needs.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: PDF leaves Phase 1. HTML is the default export format and prints to PDF from any browser.
 
 ### Q-006 — Where to show third-party license notices
 
@@ -46,7 +46,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
   - (b) A `THIRD-PARTY-NOTICES.txt` shipped beside the exe (and in the installer, later), with no UI.
   - (c) Both.
 - Recommendation: (c). The dialog keeps the notices with the single exe even when it is copied alone. The file serves the installer and anyone reading without running the app. Crate notices would be gathered from each crate's license files at build time, without a new dependency, or with a tool you approve.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: (c) both. A "Third-party licenses" dialog in Settings > About MigrateX, and a `THIRD-PARTY-NOTICES.txt` beside the exe (and in the installer, later).
 
 ### Q-007 — Button label color on primary and danger fills: follow the render or the declared white?
 
@@ -66,7 +66,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
   WCAG 2.2 AA asks 4.5:1 for text this size.
 - Question: Keep the rendered labels (exact match), or use the declared white on primary and danger fills (readable contrast, differs from the mockup render)?
 - Recommendation: the declared white. It is what the stylesheet intends, it passes 4.5:1 everywhere except the Dark primary hover (3.41:1, a stylesheet value), and the rendered Light hover (2.36:1) is hard to read.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: the declared white on primary and danger fills.
 
 ### Q-008 — The mockup's prototype-only shell content
 
@@ -78,7 +78,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Provisional: the badge, the caption (with the real version, `0.1.0`), and the `AC` initials stay as drawn, since the UI is not wired to the migration engine yet. About keeps the "simulated" sentence; Quit asks, then closes the app.
 - Question: when the UI drives real operations, should the `Simulated` badge, the `UI prototype` caption, and the About sentence go, and what should the application menu show instead of `AC`?
 - Recommendation: drop the three prototype texts when the first real operation ships, and show a user icon (there are no accounts) on the application menu.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: drop the three prototype texts when the first real operation ships, and show a user icon.
 
 ### Q-009 — Agent approval when the destination changes
 
@@ -89,7 +89,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Provisional: the approval is stored with the destination it was given for; picking another destination shows "Not approved" and asks again. Picking the first one back restores it.
 - Question: keep the approval tied to its destination, or follow the mockup?
 - Recommendation: keep it tied to its destination; the dialog names one PC.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: the approval stays tied to its destination.
 
 ### Q-014 — Should Migration Progress report skipped items as restored?
 
@@ -98,7 +98,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Blocks: nothing. The app keeps a skipped item in the job, for Results to list as Skipped, but leaves it out of Migration Progress's items, progress and log. The capture path skips nothing, so the screens match the mockup.
 - Question: Keep skipped items out of the progress, or follow the mockup?
 - Recommendation: Keep them out. Nothing is restored for them, and Results still lists them as Skipped.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: skipped items stay out of Migration Progress; Results lists them as Skipped.
 
 ### Q-013 — May "Choose the safest option" ever pick Overwrite?
 
@@ -108,7 +108,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Question: Keep the safe behavior, or follow the mockup's fallback?
 - Recommendation: Keep it. The button promises the safest option, and Overwrite is marked "Replaces data".
 - Also (2026-12-09, Final Confirmation): the mockup keeps conflict resolutions when the destination changes (`w.conf`). The app forgets them, because they describe another destination's files, and the conflicts show as unresolved again. Recommendation: keep this too.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per both recommendations: "Choose the safest option" never picks Overwrite, and conflict resolutions are forgotten when the destination changes.
 
 ### Q-012 — What should Migration Preview say when backups are off?
 
@@ -117,7 +117,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Blocks: nothing. With backups off, the app shows "Overwritten destination files are not backed up: backups are off (see Backup Configuration)." with an Alert `warn` tile. With backups on (the default), it shows the mockup's line.
 - Question: Keep this wording, or say it another way (for example, a link back to Backup Configuration)?
 - Recommendation: Keep it. The preview is the user's last check before Conflicts and Confirm, and the mockup's line would promise a backup that will not be made.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: keep the backups-off wording and its Alert tile.
 
 ### Q-011 — Should a failed package validation hold the Validate step?
 
@@ -126,7 +126,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Blocks: nothing. The app follows the mockup's gate; a run is reset when the selection, a method or a dependency decision changes, and counts only for the destination it validated, so Continue never rests on checks of something else.
 - Question: Hold the Validate step on a failed check (footer: "Validation failed. Fix the failed check before continuing."), or keep the mockup's gate and refuse only at Final Confirmation?
 - Recommendation: Hold it on the Validate step. The callout already tells the user to fix it first, and Preview, Conflicts and Confirm built on a package that cannot fit or failed its hashes are wasted steps. Final Confirmation should refuse it as well.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: hold the Validate step on a failed check, and refuse it at Final Confirmation.
 
 ### Q-010 — String literals in the architecture guard
 
@@ -136,7 +136,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: the Item Selection fixture holds the mockup's note "Copying the data directory is unsafe. Uses pg_dump / pg_restore…", and the guard flagged the word inside the string. The guard now blanks the contents of string literals on each line before matching (`without_strings`); char literals `'"'` and `'\"'` do not open a string. A unit test (`string_contents_are_not_code`) pins that `unsafe` in code after a string, or after those char literals, is still found. Known gaps of a line-based scan: a multi-line string's closing line is read as code (stricter, not weaker), and a raw string ending in a backslash, such as `r"C:\"`, hides the rest of its line. No such string exists in `src` today.
 - Question: Keep the string-aware guard, or revert it and reword the fixture note (it would then differ from the mockup's text)?
 - Recommendation: Keep it. A word in UI text is not unsafe code; the gaps need a raw string ending in a backslash followed by `unsafe` on the same line, which review would catch.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: keep the string-aware guard.
 
 ### Q-016 — How does the first pairing session establish mutual trust?
 
@@ -146,6 +146,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: `SECURITY.md` §5.1 lists the mechanisms ("Secure Device Pairing", "QR Code Pairing", certificate-based authentication) but no flow. The approved Discovery mockup shows the UI: MigrateX generates an `XXX-XXX` code, both screens show one, the user compares, and "Codes match → pair" sets trust; the landed Discovery slice recorded "the pairing code is display-only (a real code exchange belongs to the agent, Q-003)". Q-003's answer (2026-12-13) picked the technology — `rustls` + `rcgen` with the `ring` provider — but not the exchange. Two facts make the flow a real decision. First, `pairing.rs`'s doc says "both sides derive it from fresh CSPRNG bytes and display it; the user checks the two screens match" — two independent CSPRNG draws never match, so as written the primitive cannot be the whole flow; something must carry the code. Second, `secure_channel` pins certificates, so at pairing time — when nothing is pinned yet — the first TLS session needs its own trust rule; its module doc defers exactly this to "the pairing session slice".
 - Question: How does the first pairing session establish mutual trust? (a) The code travels over the pairing TLS session: one side generates and sends it, both display it, the human confirms on both, and only then are both certificates stored as paired. TLS protects the exchange from passive attack, but an active man-in-the-middle can relay the same code over its two sessions undetected — this matches `pairing.rs`'s stated threat model ("the code only has to defeat a casual 'wrong device' mix-up during the pairing window, not an active network attacker"). (b) The code is derived on both sides from the TLS 1.3 exporter of the pairing session (`export_keying_material`) and never transmitted: an active man-in-the-middle runs two sessions with different transcripts, so the derived codes differ and the human comparison catches it. The pairing TLS session uses a pairing-mode verifier that records the peer's certificate without trusting it; trust is stored only after the human confirms. (c) The QR carries the certificate fingerprint out-of-band (Q-003's context: "The QR code or a short code carries the certificate fingerprint"); it needs a QR render crate and, for scanning, camera access on desktop, and departs from the mockup's compare-codes flow.
 - Recommendation: (b). It keeps the mockup's UI exactly — both screens show a code, the human compares, confirming pairs the devices — needs no new crate (rustls already exposes `export_keying_material`), and the code binds to the actual session, so an active man-in-the-middle fails the human comparison instead of relaying past it. `pairing.rs`'s doc comment is updated to the derivation design; its alphabet, display form, and constant-time `matches` stay. `AttemptLimit`'s shape follows the answer: under (a) it throttles guessed or replayed codes at the verifier; under (b) there is no typed code to guess, so it throttles repeated pairing attempts per peer address during the window.
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: (b). The code is derived from the pairing session's TLS exporter and never transmitted; the human comparison catches an active man-in-the-middle. `pairing.rs`'s doc comment and `AttemptLimit`'s shape follow this answer.
 
 ### Q-017 — Which application names Phase 1's first file-based or application-specific strategy?
 
@@ -155,7 +156,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: Q-015 (answered 2026-12-13) fixed the mechanism: strategies declare the file locations per application, collection becomes a new read-only scan area, and restore writes the destination's original paths under the restore approval with backup-before-overwrite. It left the concrete strategy unnamed, and no Phase 1 document names one: `SPEC.md` §7 lists "File-based migration" and `ARCHITECTURE.md` §6 lists a "File-based" strategy, but neither picks an application. The wizard's fixture items already offer file-based methods, so the UI promises a method that no executor serves today.
 - Question: Which application should Phase 1's first strategy target — for example an editor, a browser, or a developer tool whose settings live in a known folder? Or does Phase 1 ship without file-based and application-specific migration, leaving those methods unsupported (reported `Unsupported`/`Waiting`, never silently skipped) until a later release names an application?
 - Recommendation: ship Phase 1 without file-based and application-specific migration. Naming an application inside the loop would pick a product and its file locations without the owner, and the strategy's locations must be checked against that application's current documentation (RESEARCH.md). The rest of Phase 1 keeps its promise: such items show Unsupported with the reason, per `SPEC.md` §18.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: Phase 1 ships without file-based and application-specific migration; such items report `Unsupported`/`Waiting`, never silently skipped.
 
 ### Q-018 — Three product decisions that gate item 16's real-data wiring
 
@@ -165,7 +166,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: (a) The Reports mockup's Generate button writes a file; `reporting::export` can write it, but nothing chooses where. A native save dialog needs a crate (for example `rfd`, checked only by name here, not vetted). A fixed or settings-chosen folder needs no crate, and `Settings` already holds a validated package-store path (`Intent::SetStorePath`). (b) The Job Center rows the mockup shows are "Browser profiles to WORKSTATION-NEW", "Documents archive to NAS". The real `MigrationPlan` has no title, so a real row needs a naming rule, e.g. "<n> items to <destination name>". (c) Rows show "Queued 14:20", which is the local wall clock. `std` has no local time; Windows `GetLocalTime` (windows-sys, already allowlisted) can supply it, or a crate such as `time` (already pulled in by rcgen, not allowlisted on its own).
 - Question: (a) Where does a generated report go — a save dialog (which crate), a folder set in Settings, or a fixed folder under the user's documents? (b) What is a real job row's title? (c) How does the app read local time — Windows APIs, a crate, or keep showing UTC?
 - Recommendation: (a) a fixed `MigrateX\reports` folder under the user's documents for Phase 1, shown in the toast, with a Settings field later; no crate. (b) "`<n>` items to `<destination name>`", the only facts a plan has. (c) Windows `GetLocalTime` behind the platform adapter; UTC stays in the exported reports so files stay unambiguous.
-- Answer:
+- Answer (owner, 2026-12-15): "ทำทั้งหมด" — per the recommendation: (a) a fixed `MigrateX\reports` folder under the user's documents, shown in the toast, Settings field later, no crate; (b) "`<n>` items to `<destination name>`"; (c) Windows `GetLocalTime` behind the platform adapter, UTC in exported reports.
 
 
 
