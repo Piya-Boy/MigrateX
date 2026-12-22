@@ -38,6 +38,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Recommendation: (a). Nothing is exposed without the user asking, and presence answers only paired devices while it is on. It needs one switch on the Discovery page, which the mockup does not have, so approving (a) also approves adding it.
 - Answer (owner, 2026-12-22): "ทำตามที่แนะนำทุกข้อ" — per the recommendation: (a), with the switch on the Discovery page.
 
+### Q-025 — Where does the user choose to receive a package?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (a control on an approved screen)
+- Blocks: opening the transfer listener (port 47823) from the app. The listener itself can be built without a control.
+- Context: Q-019 opens the port "only while the user has chosen to receive". No mockup has that choice. Settings → Connections → Destination agent has "On demand", "Installed service" and "Manual only", which say how the agent is started for a migration; none says that this PC takes a package now.
+- Question: (a) a second switch, "Receive a package", beside "Allow this PC to be found", off at every start; (b) let "Allow this PC to be found" also open the port; or (c) something on another screen that you name?
+- Recommendation: (a). Being found, and pairing, then stay separate from taking files. It is one switch the mockup does not have.
+
 ### Q-024 — When may this computer ask paired devices whether they are there?
 
 - Raised: 2026-12-23
