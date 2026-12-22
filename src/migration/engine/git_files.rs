@@ -1,8 +1,9 @@
 //! Writes Git's settings on the destination (`docs/adr/0008-git-user-configuration.md`,
 //! `SPEC.md` §9: back up before overwriting).
 //!
-//! A package is untrusted: every path is checked against the names Git reads before
-//! anything is written, and no link is followed. The state of each file it is about
+//! A package is untrusted: every path is checked before anything is written, only the
+//! files Git reads by name and those they include are written, and no link is
+//! followed. The state of each file it is about
 //! to change, or its absence, is handed to the caller to keep first; if one cannot be
 //! kept, nothing is written. A file is
 //! written beside its place and renamed over it, so it is never half written. A file
@@ -49,7 +50,8 @@ pub enum Refused {
     Backup(String),
 }
 
-/// What happened to each file. The restore is complete only when `failed` is empty.
+/// What happened to each file. The restore is complete only when `failed` and
+/// `not_read` are empty.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Written {
     pub created: Vec<String>,
@@ -57,6 +59,8 @@ pub struct Written {
     /// Already held the new bytes.
     pub unchanged: Vec<String>,
     pub failed: Vec<String>,
+    /// Not written: Git would not read it where it would sit.
+    pub not_read: Vec<String>,
 }
 
 /// Writes `files` under `profile`. `keep` records each file's state before any of
@@ -78,8 +82,15 @@ pub fn write(
             return Err(Refused::Path(file.path.to_owned()));
         }
     }
+    let incoming: Vec<(&str, &[u8])> = files.iter().map(|f| (f.path, f.bytes)).collect();
+    let read = git::read_by_git(&incoming, profile);
+    let mut written = Written::default();
     let mut found = Vec::with_capacity(files.len());
-    for file in files {
+    for (file, read) in files.iter().zip(read) {
+        if !read {
+            written.not_read.push(file.path.to_owned());
+            continue;
+        }
         let current =
             current(profile, file.path).map_err(|()| Refused::Target(file.path.to_owned()))?;
         found.push((file, current));
@@ -96,7 +107,6 @@ pub fn write(
             .map_err(|()| Refused::Backup(file.path.to_owned()))?;
         }
     }
-    let mut written = Written::default();
     for (file, current) in found {
         let path = file.path.to_owned();
         if current.as_deref() == Some(file.bytes) {

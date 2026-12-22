@@ -151,6 +151,40 @@ pub fn restorable(path: &str) -> bool {
     path == MAIN_FILE || folder_file(&path.split('/').collect::<Vec<_>>()).is_ok()
 }
 
+/// Which of `files` (path, content) Git would read once they are under `profile`: the
+/// files it reads by name, and those that their includes, followed from one another,
+/// name. The rest may sit in the folder and do anything a setting elsewhere points
+/// them at, so restore leaves them.
+pub fn read_by_git(files: &[(&str, &[u8])], profile: &Path) -> Vec<bool> {
+    let named = |path: &str| {
+        path == MAIN_FILE
+            || FOLDER_FILES
+                .iter()
+                .any(|name| path.eq_ignore_ascii_case(&format!("{FOLDER}/{name}")))
+    };
+    let mut read: Vec<bool> = files.iter().map(|&(path, _)| named(path)).collect();
+    let mut next: Vec<(usize, bool)> = (0..files.len())
+        .filter(|&i| read[i])
+        .map(|i| (i, false))
+        .collect();
+    while let Some((index, included)) = next.pop() {
+        let (path, bytes) = files[index];
+        for target in classify(path, included, bytes).1 {
+            let Ok(target) = resolve(&target, path, profile) else {
+                continue;
+            };
+            let found = files
+                .iter()
+                .position(|(other, _)| other.eq_ignore_ascii_case(&target));
+            if let Some(found) = found.filter(|&i| !read[i]) {
+                read[found] = true;
+                next.push((found, true));
+            }
+        }
+    }
+    read
+}
+
 /// Whether `parts`, a path from the profile folder, name a file of the folder that may
 /// be read or written.
 fn folder_file(parts: &[&str]) -> Result<(), Left> {
