@@ -554,6 +554,14 @@ impl LocalWorkspace {
         }
     }
 
+    /// The network service, started on first use.
+    fn network(&mut self) -> Result<&mut Box<dyn DeviceScan>, DiscoveryServiceError> {
+        Ok(match &mut self.discovery {
+            Some(scan) => scan,
+            none => none.insert(Box::new(DiscoveryService::new()?)),
+        })
+    }
+
     /// Stores `registry`, then shows it. Nothing changes if it cannot be stored.
     fn commit(&mut self, registry: DeviceRegistry) -> Result<(), String> {
         if self.unreadable.is_some() {
@@ -1192,6 +1200,7 @@ fn empty_state() -> WorkspaceState {
         discovery: JobRun::default(),
         found: Vec::new(),
         found_nothing: false,
+        discoverable: false,
         checkpoint_validation: JobRun::default(),
         verification: JobRun::default(),
         retried: Vec::new(),
@@ -1395,11 +1404,7 @@ impl Workspace for LocalWorkspace {
         if self.state.discovery.status == RunStatus::Running {
             return;
         }
-        let started = match &mut self.discovery {
-            Some(scan) => Ok(scan),
-            none => DiscoveryService::new().map(|service| none.insert(Box::new(service))),
-        }
-        .and_then(|scan| {
+        let started = self.network().and_then(|scan| {
             let timeout = Duration::from_secs(DISCOVERY_STEPS as u64);
             scan.start(timeout)
         });
@@ -1411,6 +1416,35 @@ impl Workspace for LocalWorkspace {
                 self.state.discovery.completed = 0;
             }
             Err(e) => self.pending.push(scan_failed(&e)),
+        }
+    }
+
+    fn set_discoverable(&mut self, on: bool) -> Option<Notice> {
+        if self.state.discoverable == on {
+            return None;
+        }
+        let name = self.registry.devices()[0].device.name.clone();
+        let done = self
+            .network()
+            .and_then(|scan| scan.announce(on.then_some(name.as_str())));
+        match done {
+            Ok(()) => {
+                self.state.discoverable = on;
+                Some(Notice {
+                    text: match on {
+                        true => format!(
+                            "{name} is announced on the local network. Pairing requests are \
+                             not accepted yet."
+                        ),
+                        false => format!("{name} is no longer announced."),
+                    },
+                    kind: EventKind::Info,
+                })
+            }
+            Err(e) => Some(Notice {
+                text: format!("This PC could not be announced: {e}."),
+                kind: EventKind::Err,
+            }),
         }
     }
 
@@ -2366,6 +2400,8 @@ mod tests {
         answer: Arc<Mutex<Option<Answer>>>,
         ignored: Arc<Mutex<Vec<String>>>,
         refuses: Arc<AtomicBool>,
+        /// The name announced now.
+        announced: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeScan {
@@ -2407,6 +2443,41 @@ mod tests {
                 .expect("ignored")
                 .push(instance.to_owned());
         }
+
+        fn announce(&mut self, name: Option<&str>) -> Result<(), DiscoveryServiceError> {
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err(DiscoveryServiceError::ScanRunning);
+            }
+            *self.announced.lock().expect("announced") = name.map(str::to_owned);
+            Ok(())
+        }
+    }
+
+    /// Q-021: announced only while the user has the switch on, and off at every start.
+    #[test]
+    fn this_computer_is_announced_only_while_allowed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let announced = || scan.announced.lock().expect("announced").clone();
+        assert!(!ws.state().discoverable);
+        ws.start_discovery();
+        assert_eq!(announced(), None, "a scan announces nothing");
+
+        let notice = ws.set_discoverable(true).expect("notice");
+        assert_eq!(announced().as_deref(), Some("THIS-PC"));
+        assert!(ws.state().discoverable);
+        assert!(notice.text.contains("not accepted yet"), "{}", notice.text);
+        assert_eq!(ws.set_discoverable(true), None);
+
+        ws.set_discoverable(false);
+        assert_eq!(announced(), None);
+        assert!(!ws.state().discoverable);
+
+        scan.refuses.store(true, Ordering::SeqCst);
+        let notice = ws.set_discoverable(true).expect("notice");
+        assert_eq!(notice.kind, EventKind::Err);
+        assert!(!ws.state().discoverable);
     }
 
     fn host(name: &str) -> Announcement {

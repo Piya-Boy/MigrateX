@@ -1603,6 +1603,7 @@ impl SimulatedWorkspace {
                 .collect(),
             discovery: JobRun::default(),
             found_nothing: false,
+            discoverable: false,
             found: FOUND
                 .iter()
                 .map(|f| FoundDevice {
@@ -2286,6 +2287,11 @@ impl Workspace for SimulatedWorkspace {
     fn start_discovery(&mut self) {
         self.state.discovery.status = RunStatus::Running;
         self.state.discovery.completed = 0;
+    }
+
+    fn set_discoverable(&mut self, on: bool) -> Option<Notice> {
+        self.state.discoverable = on;
+        None
     }
 
     fn ignore_found(&mut self, id: &str) {

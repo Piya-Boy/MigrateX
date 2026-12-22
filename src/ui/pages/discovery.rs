@@ -9,7 +9,7 @@ use crate::application::services::workspace::{
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
-use crate::ui::components::{overlay, surface, table, text};
+use crate::ui::components::{form, overlay, surface, table, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::{Intent, page_header};
 use crate::ui::theme;
@@ -66,6 +66,8 @@ const BLOCKED: &str = "This host did not answer the MigrateX handshake, so it ca
 /// What a found card says while its host was never tried.
 const UNCHECKED: &str = "Only its announcement was received. Pairing is not available \
      yet.";
+/// The header switch's label.
+const FOUND_SWITCH: &str = "Allow this PC to be found";
 /// The callout when the scan found no host.
 const NONE_FOUND: &str = "No device announced itself on this network. A PC that is not \
      announcing itself does not appear here.";
@@ -138,7 +140,9 @@ pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Optio
             intent = Some(Intent::StartDiscovery);
         }
     });
-    status_card(ui, ws);
+    if let Some(next) = status_card(ui, ws) {
+        intent = Some(next);
+    }
     if status == RunStatus::Idle {
         surface::card(ui, |ui| {
             surface::empty(
@@ -183,7 +187,8 @@ pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Optio
 }
 
 /// The scan's status card: an ico with title and caption, then the progress bar.
-fn status_card(ui: &mut Ui, ws: &WorkspaceState) {
+fn status_card(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
+    let mut intent = None;
     let p = theme::palette(ui);
     let (tone, icon, title, caption, bar) = match ws.discovery.status {
         RunStatus::Idle => (
@@ -218,10 +223,19 @@ fn status_card(ui: &mut Ui, ws: &WorkspaceState) {
                     text::text(ui, STATUS_TITLE, p.text, title);
                     text::text(ui, typography::T_CAP, p.text3, &caption);
                 });
+                // Not in the mockup: the switch Q-021 approved, where it moves nothing.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut found = ws.discoverable;
+                    if form::switch(ui, &mut found, FOUND_SWITCH).changed() {
+                        intent = Some(Intent::SetDiscoverable(found));
+                    }
+                    text::text(ui, typography::T_SUB, p.text2, FOUND_SWITCH);
+                });
             });
             surface::bar(ui, pct(ws), bar, false);
         });
     });
+    intent
 }
 
 /// The hosts the scan shows so far, in a `.g2` grid.
@@ -769,6 +783,23 @@ mod tests {
         assert_eq!(buttons.len(), 1, "done has one scan button");
         let intent = click(view, state, buttons[0].center());
         assert_eq!(intent, Some(Intent::StartDiscovery));
+    }
+
+    /// Q-021: the switch is off at first, and asks for what it is not.
+    #[test]
+    fn the_found_switch_asks_the_shell() {
+        let mut ws = ws();
+        let view = &mut DiscoveryView::default();
+        for on in [true, false] {
+            let switch = rects(&shapes(view, ws.state(), PAGE))
+                .into_iter()
+                .map(|r| r.rect)
+                .find(|r| (r.width() - 36.0).abs() < 0.5 && (r.height() - 20.0).abs() < 0.5)
+                .expect("switch");
+            let intent = click(view, ws.state(), switch.center());
+            assert_eq!(intent, Some(Intent::SetDiscoverable(on)));
+            ws.set_discoverable(on);
+        }
     }
 
     /// A found card's Ignore drops the host; its Pair device opens the dialog, whose

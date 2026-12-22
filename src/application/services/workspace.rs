@@ -2036,6 +2036,9 @@ pub struct WorkspaceState {
     pub found: Vec<FoundDevice>,
     /// The last scan itself found no host, as opposed to every one being handled.
     pub found_nothing: bool,
+    /// "Allow this PC to be found" is on: this computer announces its name on the local
+    /// network (Q-021). Off at every start and never saved.
+    pub discoverable: bool,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -2252,6 +2255,10 @@ pub trait Workspace {
     /// Scans the local network for MigrateX devices (`run('disc')`). It only lists
     /// hosts; it never connects or installs anything.
     fn start_discovery(&mut self);
+
+    /// Turns announcing this computer's name on the local network on or off (Q-021).
+    /// Stays off, with a notice saying why, when it cannot announce.
+    fn set_discoverable(&mut self, on: bool) -> Option<Notice>;
 
     /// Drops discovered host `id` without pairing it (`unfound`, Ignore). Another scan
     /// finds it again.
@@ -2631,6 +2638,7 @@ mod tests {
             discovery: JobRun::default(),
             found: vec![],
             found_nothing: false,
+            discoverable: false,
             backups: vec![],
             exports: vec![],
             importable: vec![],

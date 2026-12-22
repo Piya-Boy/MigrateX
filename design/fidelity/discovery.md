@@ -8,6 +8,7 @@ Measured 2026-12-22 with `board_probe.py Discovery.dc.html 1176`, one `sims.disc
 | Pair dialog, measured from its own corner | Matches |
 | Narrow page (672), Dark theme | Not measured |
 | Screenshots, Light and Dark | Pending |
+| "Allow this PC to be found" switch | Not in the mockup (Q-021, approved 2026-12-22): at the right of the status card's title row, so no measured box moves |
 
 Fixed by this measurement:
 

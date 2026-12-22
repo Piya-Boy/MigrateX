@@ -344,6 +344,14 @@ impl Shell {
                 self.go(Route::new(Page::Devices, "details"));
             }
             Intent::StartDiscovery => ws.start_discovery(),
+            Intent::SetDiscoverable(on) => {
+                if let Some(notice) = ws.set_discoverable(on) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
             Intent::IgnoreFound(id) => ws.ignore_found(&id),
             Intent::PairDevice(id) => {
                 if let Some(notice) = ws.pair_device(&id) {
