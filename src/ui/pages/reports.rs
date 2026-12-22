@@ -4,7 +4,7 @@
 //! follows the focused job, `focus`), and Export writes nothing: it says what it would
 //! generate (item 14 owns the formats).
 
-use eframe::egui::{Align, Frame, Layout, Margin, Role, Ui, WidgetInfo, vec2};
+use eframe::egui::{Align, Frame, Layout, Margin, Ui, vec2};
 
 use crate::application::services::workspace::{
     CatalogItem, EventKind, ItemOutcome, JobResult, JobStatus, PackageSummary, ResultCounts,
@@ -537,13 +537,11 @@ fn audit(ui: &mut Ui, view: &mut ReportsView, ws: &WorkspaceState) {
     let p = theme::palette(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let search = Input::new(&mut view.query)
+        Input::new(&mut view.query, "Filter the audit log")
             .placeholder("Filter the audit log")
             .search()
             .width(SEARCH_WIDTH)
             .show(ui);
-        // The box paints its own placeholder, so egui has no name for it.
-        search.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Filter the audit log"));
         text::text(
             ui,
             typography::T_CAP,
@@ -1083,6 +1081,7 @@ mod tests {
     /// control's node, not only on the words beside it.
     #[test]
     fn the_controls_have_accessible_names() {
+        use eframe::egui::Role;
         let w = ws();
         for (tab, names) in [
             (0, &[(Role::ComboBox, "Job")][..]),

@@ -247,8 +247,11 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
                                 Run::bold(&f.destination),
                                 Run::plain(" to confirm"),
                             ];
+                            // The box is named with what to type: the placeholder is silent.
+                            let name =
+                                format!("Type the destination name {} to confirm", f.destination);
                             form::field(ui, &label, |ui| {
-                                Input::new(&mut form.typed)
+                                Input::new(&mut form.typed, &name)
                                     .placeholder(&f.destination)
                                     .show(ui);
                                 let (help, error) = if matches {

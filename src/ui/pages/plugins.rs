@@ -153,7 +153,7 @@ fn toolbar(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) {
     let parts = 1 + usize::from(updates > 0);
     surface::wrap_row(ui, TOOLBAR_GAP, parts, |part, ui| {
         if part == 0 {
-            Input::new(&mut view.query)
+            Input::new(&mut view.query, "Search plugins")
                 .placeholder("Search plugins")
                 .width(SEARCH_WIDTH)
                 .search()
@@ -389,7 +389,14 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
                 let label = [Run::plain("CPU limit: "), Run::bold(&cpu_value)];
                 form::field(ui, &label, |ui| {
                     ui.add_enabled_ui(plugin.installed, |ui| {
-                        form::range(ui, &mut cpu, 5.0, 100.0, 5.0);
+                        form::range(
+                            ui,
+                            &format!("CPU limit: {cpu_value}"),
+                            &mut cpu,
+                            5.0,
+                            100.0,
+                            5.0,
+                        );
                     });
                 });
                 if cpu as u32 != plugin.cpu_limit {
@@ -403,7 +410,14 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
                 let label = [Run::plain("Memory limit: "), Run::bold(&ram_value)];
                 form::field(ui, &label, |ui| {
                     ui.add_enabled_ui(plugin.installed, |ui| {
-                        form::range(ui, &mut ram, 64.0, 2048.0, 64.0);
+                        form::range(
+                            ui,
+                            &format!("Memory limit: {ram_value}"),
+                            &mut ram,
+                            64.0,
+                            2048.0,
+                            64.0,
+                        );
                     });
                 });
                 if ram as u32 != plugin.memory_limit_mb {

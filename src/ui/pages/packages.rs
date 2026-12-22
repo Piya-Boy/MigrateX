@@ -230,7 +230,7 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
     let p = theme::palette(ui);
     surface::wrap_row(ui, TOOLBAR_GAP, 2, |part, ui| {
         if part == 0 {
-            Input::new(&mut view.query)
+            Input::new(&mut view.query, "Search packages")
                 .placeholder("Search packages")
                 .width(SEARCH_WIDTH)
                 .search()

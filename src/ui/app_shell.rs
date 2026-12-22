@@ -910,7 +910,7 @@ impl Shell {
     /// the box, at most 420 high) open on focus and while typing. Escape closes it;
     /// Enter opens the first result.
     fn search(&mut self, ui: &mut Ui, width: f32) {
-        let response = Input::new(&mut self.query)
+        let response = Input::new(&mut self.query, "Global search")
             .placeholder("Search screens, devices, packages, jobs")
             .width(width)
             .search()

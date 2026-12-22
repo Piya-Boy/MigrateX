@@ -251,7 +251,7 @@ fn toolbar(ui: &mut Ui, view: &mut PreviewView, items: &[CatalogItem]) {
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing = vec2(TOOLBAR_GAP, 0.0);
-            Input::new(&mut view.query)
+            Input::new(&mut view.query, "Filter planned actions")
                 .placeholder("Filter planned actions")
                 .width(SEARCH_WIDTH)
                 .search()

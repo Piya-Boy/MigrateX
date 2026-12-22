@@ -629,7 +629,10 @@ fn storage(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         let ok = ws.settings.store_path_ok();
         form::field(ui, &[Run::plain("Package store")], |ui| {
             let mut path = ws.settings.store_path.clone();
-            let response = Input::new(&mut path).mono().error(!ok).show(ui);
+            let response = Input::new(&mut path, "Package store")
+                .mono()
+                .error(!ok)
+                .show(ui);
             if response.changed() {
                 *intent = Some(Intent::SetStorePath(path));
             }
