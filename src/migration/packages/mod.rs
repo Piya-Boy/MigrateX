@@ -14,7 +14,7 @@ use std::fmt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::domain::entities::configuration::{ConfigFile, Configuration, Left};
+use crate::domain::entities::configuration::{ConfigFile, Configuration};
 use crate::domain::entities::inventory::{ComponentKind, ComponentValue};
 use crate::domain::entities::migration_item::{
     ItemId, MethodChoice, MigrationMethod, SupportLevel,
@@ -159,7 +159,7 @@ pub fn build_package(
 
 /// Where Git's files sit in a package, each under its own path from the profile
 /// folder.
-const GIT_ENTRIES: &str = "git/";
+const GIT_ENTRIES: &str = "configurations/git/";
 
 /// Git's files as the scan read them. Refused when a file is there and could not be
 /// read, or when there is none: the item would arrive as less than the user chose.
@@ -170,17 +170,14 @@ fn git_files<'a>(
     let (found, _) = snapshot
         .configuration()
         .ok_or_else(|| PackageBuildError::UnsupportedMethod(id.clone()))?;
-    let unread = found
-        .skipped
-        .iter()
-        .any(|s| matches!(s.why, Left::Unreadable | Left::Link | Left::TooLarge));
-    match unread || found.files.is_empty() {
+    match found.unread().next().is_some() || found.files.is_empty() {
         true => Err(PackageBuildError::IncompleteRead(id.clone())),
         false => Ok(&found.files),
     }
 }
 
-/// Entry paths are numbered, never named after a variable: names are untrusted text.
+/// Variables' entry paths are numbered, never named after them: names are untrusted
+/// text. Git's files keep their paths, which restore has to know and must check.
 fn entry_path(index: usize) -> EntryPath {
     // `environments/<digits>.json` always passes `EntryPath::new`.
     EntryPath::new(format!("environments/{index}.json")).unwrap_or_else(|_| unreachable!())
@@ -220,7 +217,7 @@ fn variable_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::configuration::Skipped;
+    use crate::domain::entities::configuration::{Left, Skipped};
     use crate::domain::entities::device::{
         ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
     };
@@ -375,8 +372,8 @@ mod tests {
         assert_eq!(
             entries,
             [
-                ("git/.gitconfig", "config:git", true),
-                ("git/.config/git/ignore", "config:git", false),
+                ("configurations/git/.gitconfig", "config:git", true),
+                ("configurations/git/.config/git/ignore", "config:git", false),
             ]
         );
         assert_eq!(contents.files[1].bytes, b"*.log\n");
@@ -386,7 +383,8 @@ mod tests {
         let key = Passphrase::new("correct horse battery".to_owned()).expect("passphrase");
         let written =
             write_into_store(store.path(), "work", &contents, Some(&key)).expect("written");
-        let sealed = std::fs::read(written.dir().join("git/.gitconfig")).expect("entry");
+        let sealed =
+            std::fs::read(written.dir().join("configurations/git/.gitconfig")).expect("entry");
         assert!(!sealed.windows(6).any(|w| w == b"s3cret"));
         let limits = PackageLimits {
             max_entries: 10,
@@ -410,7 +408,12 @@ mod tests {
             ]))
         );
         let refused = Err(PackageBuildError::IncompleteRead(id("config:git")));
-        for why in [Left::Unreadable, Left::Link, Left::TooLarge] {
+        for why in [
+            Left::Unreadable,
+            Left::Link,
+            Left::TooLarge,
+            Left::TooManyIncludes,
+        ] {
             let snapshot = git_snapshot(&GIT_FILES, &[why]);
             assert_eq!(build_package(&copy_git(), &snapshot), refused, "{why:?}");
         }

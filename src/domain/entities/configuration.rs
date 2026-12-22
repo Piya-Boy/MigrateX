@@ -86,6 +86,16 @@ impl Configuration {
             .filter(|s| !matches!(s.why, Left::Credentials | Left::NotListed))
     }
 
+    /// Files that belong to the settings and were not read: a copy would lack them.
+    pub fn unread(&self) -> impl Iterator<Item = &Skipped> {
+        self.skipped.iter().filter(|s| {
+            matches!(
+                s.why,
+                Left::Unreadable | Left::Link | Left::TooLarge | Left::TooManyIncludes
+            )
+        })
+    }
+
     pub fn may_hold_secret(&self) -> bool {
         self.files.iter().any(|f| f.sensitive)
     }

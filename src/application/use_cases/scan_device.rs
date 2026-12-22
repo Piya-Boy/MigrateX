@@ -9,7 +9,7 @@
 //! whose fingerprint shows a change is marked stale before it is rescanned, so if the
 //! rescan fails its findings stay stale rather than reading as unverified.
 
-use crate::domain::entities::configuration::{Configuration, Left};
+use crate::domain::entities::configuration::Configuration;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::scan_snapshot::{
     AreaScan, Findings, Fingerprint, ScanArea, ScanResults, ScanSnapshot,
@@ -135,9 +135,7 @@ fn read_configuration(profile: &UserProfile) -> Result<Findings<Configuration>, 
         .map(str::to_owned)
         .collect();
     let unreadable = found
-        .skipped
-        .iter()
-        .filter(|s| matches!(s.why, Left::Unreadable | Left::Link | Left::TooLarge))
+        .unread()
         // Only counted: the path is the source's own text, shown cleaned elsewhere.
         .map(|_| "a Git settings file could not be read".to_owned())
         .collect();
