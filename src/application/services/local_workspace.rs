@@ -223,7 +223,7 @@ impl LocalWorkspace {
         self.scanning = None;
         let categories = categories(&snapshot);
         let read = categories.iter().filter(|c| c.count.is_some()).count();
-        // The areas items are offered from. With neither read it is not a finished
+        // The areas with methods to offer. With neither read it is not a finished
         // scan: it would read as one that found nothing to migrate.
         let offers = |c: &ScanCategory| {
             matches!(
@@ -2489,7 +2489,7 @@ mod tests {
     }
 
     #[test]
-    fn git_settings_are_listed_as_an_item_to_copy_by_hand() {
+    fn git_settings_are_listed_as_not_yet_supported() {
         let home = tempfile::tempdir().expect("profile");
         std::fs::write(
             home.path().join(".gitconfig"),
@@ -2509,10 +2509,8 @@ mod tests {
         scan(&mut ws);
         let git = item(&ws, GIT_ITEM_NAME);
         assert_eq!(git.category, "Development tools");
-        assert_eq!(
-            (&git.methods[..], git.recommended),
-            (&[Method::Guided][..], None)
-        );
+        assert_eq!(git.support, Support::None);
+        assert!(git.methods.is_empty() && git.recommended.is_none());
         assert!(git.note.contains(".gitconfig"), "{}", git.note);
         assert!(!format!("{:?}", ws.state().items).contains("s3cret-value"));
     }

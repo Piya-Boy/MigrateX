@@ -75,12 +75,15 @@ impl Configuration {
     /// or something there that could not be taken. A credential store or an unrelated
     /// file alone is none.
     pub fn has_settings(&self) -> bool {
-        !self.files.is_empty()
-            || !self.redirected.is_empty()
-            || self
-                .skipped
-                .iter()
-                .any(|s| !matches!(s.why, Left::Credentials | Left::NotListed))
+        !self.files.is_empty() || !self.redirected.is_empty() || self.missed().next().is_some()
+    }
+
+    /// What was there to take and could not be: everything left out but credential
+    /// stores and unrelated files.
+    pub fn missed(&self) -> impl Iterator<Item = &Skipped> {
+        self.skipped
+            .iter()
+            .filter(|s| !matches!(s.why, Left::Credentials | Left::NotListed))
     }
 
     pub fn may_hold_secret(&self) -> bool {

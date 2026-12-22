@@ -16,6 +16,7 @@ use crate::domain::entities::inventory::{ApplicationInfo, ComponentKind, Environ
 use crate::domain::entities::migration_item::{MigrationItem, MigrationMethod, SupportLevel};
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
 use crate::domain::errors::MigrationItemError;
+use crate::domain::value_objects::shown_text::readable;
 
 /// Shown for an application no strategy recognizes.
 const UNRECOGNIZED_APPLICATION: &str = "MigrateX has no strategy for this application. \
@@ -53,44 +54,65 @@ pub fn offered_items(snapshot: &ScanSnapshot) -> Result<Vec<MigrationItem>, Migr
         .collect()
 }
 
-/// Files a manual step's note names; the rest are counted.
+/// Paths a note names of each kind; the rest are counted.
 const NAMED_FILES: usize = 6;
 
-/// Guided only: MigrateX reads Git's settings and cannot write them yet, so it does not
-/// offer to copy them.
+/// Characters of a path a note shows.
+const SHOWN_PATH: usize = 60;
+
+/// Reported and not offered: MigrateX reads Git's settings and cannot write them yet,
+/// so no method is true. The note says what to copy by hand.
 fn git_item(found: &Configuration) -> Result<MigrationItem, MigrationItemError> {
     let mut note = "MigrateX does not copy Git's settings yet.".to_owned();
     if !found.files.is_empty() {
-        // A name from the source is shown only when it is plain text.
-        let mut names: Vec<&str> = found
-            .files
-            .iter()
-            .map(|f| f.path.as_str())
-            .filter(|path| path.chars().all(|c| c.is_ascii_graphic() || c == ' '))
-            .take(NAMED_FILES)
-            .collect();
-        let more = found.files.len() - names.len();
-        let more = (more > 0).then(|| format!("{more} more"));
-        names.extend(more.as_deref());
+        let paths = found.files.iter().map(|f| f.path.as_str());
         note.push_str(&format!(
             " Copy these from your profile folder yourself: {}.",
-            names.join(", ")
+            named(paths)
         ));
     }
     if found.may_hold_secret() {
         note.push_str(" Some may hold a secret.");
     }
-    if !found.redirected.is_empty() || !found.skipped.is_empty() {
-        note.push_str(" The scan says what else was left out or may be elsewhere.");
+    if found.missed().next().is_some() {
+        let paths = found.missed().map(|s| s.path.as_str());
+        note.push_str(&format!(" Not read, so check them too: {}.", named(paths)));
+    }
+    if !found.redirected.is_empty() {
+        note.push_str(&format!(
+            " {} is set on the source, so Git may keep settings elsewhere.",
+            found.redirected.join(", ")
+        ));
     }
     MigrationItem::new(
         Configuration::item_id().as_str(),
         GIT_ITEM_NAME,
-        SupportLevel::Partial,
-        vec![MigrationMethod::Manual],
+        SupportLevel::Unsupported,
+        Vec::new(),
         None,
         note,
     )
+}
+
+/// The first paths, cleaned and cut, and how many more there are. The source wrote them.
+fn named<'a>(paths: impl Iterator<Item = &'a str>) -> String {
+    let mut shown: Vec<String> = Vec::new();
+    let mut more = 0;
+    for path in paths {
+        match readable(path) {
+            Some(path) if shown.len() < NAMED_FILES => {
+                shown.push(match path.char_indices().nth(SHOWN_PATH) {
+                    Some((end, _)) => format!("{}…", &path[..end]),
+                    None => path,
+                });
+            }
+            _ => more += 1,
+        }
+    }
+    if more > 0 {
+        shown.push(format!("{more} more"));
+    }
+    shown.join(", ")
 }
 
 fn application_item(app: &ApplicationInfo) -> Result<MigrationItem, MigrationItemError> {
@@ -141,7 +163,7 @@ fn component_item(component: &EnvironmentComponent) -> Result<MigrationItem, Mig
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::configuration::ConfigFile;
+    use crate::domain::entities::configuration::{ConfigFile, Left, Skipped};
     use crate::domain::entities::device::DeviceId;
     use crate::domain::entities::inventory::{ComponentValue, Freshness};
     use crate::domain::entities::migration_candidate::candidates;
@@ -224,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn git_settings_are_offered_as_a_manual_step_after_the_other_findings() {
+    fn git_settings_are_reported_after_the_other_findings_with_no_method() {
         let file = |path: &str, sensitive| ConfigFile {
             path: EntryPath::new(path).expect("path"),
             bytes: b"s3cret".to_vec(),
@@ -240,31 +262,43 @@ mod tests {
         assert_eq!(items.iter().map(|i| i.id()).collect::<Vec<_>>(), ids);
         let git = &items[1];
         assert_eq!(git.name(), GIT_ITEM_NAME);
-        assert_eq!(git.support(), SupportLevel::Partial);
-        assert_eq!(git.methods(), [MigrationMethod::Manual]);
-        assert_eq!(git.recommended(), None);
+        assert_eq!(git.support(), SupportLevel::Unsupported);
+        assert!(git.methods().is_empty());
         assert_eq!(
             git.note(),
             "MigrateX does not copy Git's settings yet. Copy these from your profile \
              folder yourself: .gitconfig, .config/git/ignore."
         );
 
-        // Many files, one with a name that is not plain text, and things left out.
+        // Many files, a Thai name, a direction mark, and things left out.
         let mut files: Vec<ConfigFile> = (0..NAMED_FILES + 1)
             .map(|i| file(&format!(".config/git/{i}"), i == 0))
             .collect();
-        files.insert(0, file(".config/git/a\u{202e}b", false));
+        files.insert(0, file(".config/git/\u{e07}\u{e32}\u{e19}\u{202e}", false));
+        let skipped = |path: String, why| Skipped { path, why };
         let items = offered_items(&with_git(Configuration {
             files,
             redirected: vec!["HOME".to_owned()],
-            skipped: Vec::new(),
+            skipped: vec![
+                skipped("cred".to_owned(), Left::Credentials),
+                skipped("extra".to_owned(), Left::NotListed),
+                skipped("D:/work.inc".to_owned(), Left::OutsideFolder),
+                skipped("x".repeat(SHOWN_PATH + 1), Left::Missing),
+            ],
         }))
         .expect("valid");
         let note = items[1].note();
+        assert!(
+            note.contains(".config/git/\u{e07}\u{e32}\u{e19}, "),
+            "{note}"
+        );
         assert!(!note.contains('\u{202e}'), "{note}");
-        assert!(note.contains(".config/git/5, 2 more."), "{note}");
+        assert!(note.contains(".config/git/4, 2 more."), "{note}");
         assert!(note.contains("Some may hold a secret."), "{note}");
-        assert!(note.ends_with("may be elsewhere."), "{note}");
+        let cut = format!("too: D:/work.inc, {}\u{2026}.", "x".repeat(SHOWN_PATH));
+        assert!(note.contains(&cut), "{note}");
+        assert!(!note.contains("cred") && !note.contains("extra"), "{note}");
+        assert!(note.ends_with("HOME is set on the source, so Git may keep settings elsewhere."));
 
         // Nothing to move, nothing offered.
         let items = offered_items(&with_git(Configuration::default())).expect("valid");
