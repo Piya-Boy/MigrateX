@@ -27,7 +27,10 @@ python -I -X utf8 scripts/fidelity/colors.py <dump file> <probe dir>
 
 The app is dumped as it starts, at the 1152px page. A screen whose mockup shows other data or another state (a finished scan, a selection) is mostly not found and says `LOW COVERAGE`: its `0 differ` proves little. Icons and shadows are not compared.
 
-Result on 2026-12-22 (Edge 159.0.4402.72): two bugs fixed (Settings section nav and Devices Role cells were `text2`). The 16 differences left, the same in both themes, are states: four buttons the fresh app disables and the mockup's data enables, and two status tiles that are green once a scan or check has finished.
+Result on 2026-12-22 (Edge 159.0.4402.72): two bugs fixed (Settings section nav and Devices Role cells were `text2`). The first run that day sized the app's page 24px too wide, so it found less; at the right width 32 differences are left, the same kinds in both themes: controls the fresh app disables and the mockup's data enables, status tiles, callout tones and the picked transfer method, which follow each screen's state.
 
-Screens under half compared, so their colors are **not** verified: Dashboard, New Migration, Diagnostics, Scanner, Methods, Dependencies, Package, Transfer, Validation, Preview, Conflicts, Progress, Verification, Results, Discovery, Device Diagnostics, Job Center, Reports, Plugins.
+Screens under half compared, so their colors are **not** verified: `Migration/diagnostics`, `Migration/scan`, `Migration/methods`, `Migration/deps`, `Migration/validate`, `Migration/preview`, `Migration/conflicts`, `Migration/verify`, `Migration/results`, `Devices/discovery`, `Devices/diagnostics`.
 
+### Narrow page
+
+`MIGRATEX_PAGE_WIDTH=672` for the dump and `672` as the script's third argument also list the texts the app puts elsewhere. On 2026-12-22 the eight pages without a 672px test were read this way: one bug, a Plugin Manager caption that did not wrap (`plugins.md`). Device Manager, Packages, Notifications and Settings show no moved text; Device Details' one is a label at the top of a two-line row, as in Edge; Reports and Discovery differ by state. Text that other states would show is not covered.

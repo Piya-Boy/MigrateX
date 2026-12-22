@@ -251,3 +251,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 1 UI shell: Device Discovery Edge box-match | Completed slice; screenshots pending | merge of feature/discovery-edge-fidelity
 2026-12-22 | 1 UI shell: text box, slider and note checkbox accessible names | Completed | merge of fix/input-accessible-name
 2026-12-22 | 1 UI shell: color comparison of every screen, Light and Dark | Completed slice; 19 screens partly compared | merge of feature/fidelity-colors
+2026-12-22 | 1 UI shell: 672px pages read by script; Plugin caption wrap; dump width corrected | Completed slice | merge of feature/fidelity-narrow

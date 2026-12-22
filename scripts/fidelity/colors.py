@@ -2,7 +2,10 @@
 every screen, in Light and Dark (design/fidelity/README.md).
 
     MIGRATEX_COLOR_DUMP=<dump> cargo test dump_colors -- --ignored
-    python -I -X utf8 scripts/fidelity/colors.py <dump> <probe-dir>
+    python -I -X utf8 scripts/fidelity/colors.py <dump> <probe-dir> [<page width>]
+
+With a page width (the one the dump was made at, `MIGRATEX_PAGE_WIDTH`), it also lists
+the texts the app puts elsewhere: words painted once on each side, over 2px apart.
 
 `serve_mockups.py` must be serving `<probe-dir>` on port 8765. Texts are matched by their
 words and boxes by their geometry, so what a screen shows with other data or in another
@@ -83,9 +86,9 @@ def app_screens(path):
     return screens
 
 
-def probe(board, theme, directory):
+def probe(board, theme, directory, width):
     command = [sys.executable, "-I", "scripts/fidelity/board_probe.py", board + ".dc.html",
-               str(directory), "1176", "--sel", "h1,.page *"]
+               str(directory), str(width + 24), "--sel", "h1,.page *"]
     if theme == "dark":
         command.append("--dark")
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
@@ -100,6 +103,23 @@ def probe(board, theme, directory):
             border = faded(css(m[11]), op) if float(m[10]) else (0, 0, 0, 0)
             out.append(
                 (m[1], box, faded(css(m[7]), op), faded(css(m[8]), op), border, m[12]))
+    return out
+
+
+def moved(texts, elements, dx, dy):
+    """Words painted once on each side whose left edge or middle line differ."""
+    out = []
+    mockup = [(e[1], e[5]) for e in elements if e[5] and e[1][2] and e[1][3]]
+    for (x, y, w, h), words in mockup:
+        said = [t for t in texts if t[2] == words and t[0][0] >= PAGE_X - 24]
+        if len(words) < 3 or len(said) != 1 or [m[1] for m in mockup].count(words) != 1:
+            continue
+        box = said[0][0]
+        # A centered or padded element holds its text away from its left edge.
+        across = box[0] - (x + dx)
+        down = box[1] + box[3] / 2 - (y + dy + h / 2)
+        if across < -2 or across + box[2] > w + 2 or abs(down) > 2:
+            out.append(f"moved {words!r}: by x={across:+.0f} y={down:+.0f} in {w:.0f}x{h:.0f}")
     return out
 
 
@@ -145,23 +165,26 @@ def compare(texts, rects, elements):
             check(f"fill {name}", fill, [r[1] for r in here if r[1][3]])
         if border[3]:
             check(f"border {name}", border, [r[3] for r in here if r[2] and r[3][3]])
-    return list(dict.fromkeys(wrong)), compared, missed
+    return list(dict.fromkeys(wrong)), compared, missed, moved(texts, elements, dx, dy)
 
 
 def main():
     dump, directory = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+    width = int(sys.argv[3]) if len(sys.argv) > 3 else 1152
     wrong_total = 0
     for (route, theme), (texts, rects) in app_screens(dump).items():
-        result = compare(texts, rects, probe(BOARDS[route], theme, directory))
+        result = compare(texts, rects, probe(BOARDS[route], theme, directory, width))
         if result is None:
             print(f"== {route} {theme}: no page title to align by, LOW COVERAGE")
             continue
-        wrong, compared, missed = result
+        wrong, compared, missed, elsewhere = result
+        if len(sys.argv) > 3:
+            wrong = wrong + elsewhere
         wrong_total += len(wrong)
         low = ", LOW COVERAGE" if compared < ENOUGH * (compared + missed) else ""
         print(f"== {route} {theme}: {compared} compared, {missed} not found, "
               f"{len(wrong)} differ{low}")
-        for line in wrong[:20]:
+        for line in wrong[:30]:
             print("  " + line)
     print(f"total differences: {wrong_total}")
 
