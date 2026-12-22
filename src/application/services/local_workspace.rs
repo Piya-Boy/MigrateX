@@ -202,7 +202,9 @@ impl LocalWorkspace {
                     text: format!("The scanned items could not be listed: {e}."),
                     kind: EventKind::Err,
                 });
-                Vec::new()
+                // Not a list of what is gone: the error says all there is to say.
+                self.state.items.clear();
+                return;
             }
         };
         for item in &mut items {
@@ -217,6 +219,24 @@ impl LocalWorkspace {
                     .method
                     .filter(|m| item.selected && item.methods.contains(m));
             }
+        }
+        // What was chosen and no longer is: confirming the rest would migrate less
+        // than the user chose.
+        let dropped = self
+            .state
+            .items
+            .iter()
+            .filter(|old| old.selected)
+            .filter(|old| !items.iter().any(|i| i.id == old.id && i.selected))
+            .count();
+        if dropped > 0 {
+            self.pending.push(Notice {
+                text: format!(
+                    "No longer selected after the scan: {dropped}. Not found again, or no \
+                     longer recommended. Review the selection."
+                ),
+                kind: EventKind::Warn,
+            });
         }
         self.state.items = items;
     }
@@ -1460,6 +1480,8 @@ mod tests {
         environment: Arc<AtomicBool>,
         /// The variable is read as one that holds no secret.
         plain: Arc<AtomicBool>,
+        /// The first application is no longer installed.
+        gone: Arc<AtomicBool>,
     }
 
     impl Failing {
@@ -1469,6 +1491,7 @@ mod tests {
                 applications: Arc::default(),
                 environment: Arc::default(),
                 plain: Arc::default(),
+                gone: Arc::default(),
             }
         }
 
@@ -1496,7 +1519,13 @@ mod tests {
             if self.applications.load(Ordering::SeqCst) {
                 return Err(denied(PlatformCapability::DiscoverApplications));
             }
-            self.inner.discover_applications()
+            let mut found = self.inner.discover_applications()?;
+            if self.gone.load(Ordering::SeqCst) {
+                found.found.remove(0);
+                // With an entry unread, the missing one would be kept as unverified.
+                found.unreadable.clear();
+            }
+            Ok(found)
         }
 
         fn inspect_environment(
@@ -1726,9 +1755,38 @@ mod tests {
         ws.apply_recommended_methods();
         assert_eq!(item(&ws, "EDITOR").method, Some(Method::Export));
         adapter.plain.store(false, Ordering::SeqCst);
-        scan(&mut ws);
+        let raised = scan(&mut ws);
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].kind, EventKind::Warn);
+        assert!(
+            raised[0].text.contains("after the scan: 1."),
+            "{}",
+            raised[0].text
+        );
         let secret = item(&ws, "EDITOR");
         assert_eq!((secret.selected, secret.method), (false, None));
+    }
+
+    #[test]
+    fn a_rescan_reports_a_selected_item_it_no_longer_finds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        let id = item(&ws, "a").id.clone();
+        ws.toggle_item(&id);
+        // Found again and still selected: nothing to say.
+        assert!(scan(&mut ws).is_empty());
+        adapter.gone.store(true, Ordering::SeqCst);
+        let raised = scan(&mut ws);
+        assert_eq!(raised.len(), 1);
+        assert!(
+            raised[0].text.contains("after the scan: 1."),
+            "{}",
+            raised[0].text
+        );
+        // Said once.
+        assert!(scan(&mut ws).is_empty());
     }
 
     #[test]

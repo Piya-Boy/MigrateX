@@ -264,3 +264,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 16 UI integration: local workspace diagnostics and this computer's details | Completed slice | merge of feature/local-diagnostics
 2026-12-22 | 16 UI integration: local workspace source scan | Completed slice | merge of feature/local-scan
 2026-12-22 | 16 UI integration: local workspace items and selection | Completed slice | merge of feature/local-items
+2026-12-22 | 16 UI integration: rescan reports dropped selections; discovery split, announcing and pairing blocked on Q-021 | Completed slice | merge of feature/rescan-notice

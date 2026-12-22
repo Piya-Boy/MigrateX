@@ -6,6 +6,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-021 — When may this computer announce itself and accept connections?
+
+- Raised: 2026-12-22
+- Trigger: §4.3 (`SECURITY.md` §5 requires pairing but no document says when this computer listens)
+- Blocks: item 16, local workspace announcing, pairing and connection status.
+- Context: discovery (mDNS), pairing on port 47821 and presence probes on port 47822 are built, and nothing starts them yet. Announcing puts this computer's name on the local network; accepting opens a port and may raise a Windows Firewall prompt.
+- Question: should MigrateX announce and accept (a) only while the user has turned on "Allow this PC to be found", off at every start; (b) whenever the Device Discovery page is open; or (c) whenever the app runs?
+- Recommendation: (a). Nothing is exposed without the user asking, and presence answers only paired devices while it is on. It needs one switch on the Discovery page, which the mockup does not have, so approving (a) also approves adding it.
+- Answer:
+
 ### Q-020 — Which application gets the first file-based strategy?
 
 - Raised: 2026-12-22
