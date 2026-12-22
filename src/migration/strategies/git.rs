@@ -272,10 +272,10 @@ fn has_token(text: &str) -> bool {
 const PLAIN_KEYS: [&str; 6] = [
     "askPass",
     "signingKey",
-    "showAuthor",
-    "author",
-    "sshKeyCommand",
-    "keepSession",
+    "singleKey",
+    "defaultKeyCommand",
+    "showSignature",
+    "verifySignatures",
 ];
 
 /// Whether the setting `key` = `value` may hold a secret.

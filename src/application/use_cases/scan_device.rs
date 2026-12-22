@@ -95,7 +95,7 @@ fn scan_where(
                 results.configuration = scan_area(adapter, capability, || {
                     adapter
                         .user_profile()
-                        .map(|profile| read_configuration(&profile))
+                        .and_then(|profile| read_configuration(&profile))
                 });
             }
         }
@@ -114,7 +114,14 @@ pub(crate) const fn capability(area: ScanArea) -> PlatformCapability {
 
 /// Git's user configuration, the only configuration read so far. A file that is there
 /// and could not be read makes the area incomplete.
-fn read_configuration(profile: &UserProfile) -> Findings<Configuration> {
+fn read_configuration(profile: &UserProfile) -> Result<Findings<Configuration>, PlatformError> {
+    // Not there is not the same as nothing to read.
+    if !profile.folder.is_dir() {
+        return Err(PlatformError::Failed {
+            capability: PlatformCapability::LocateProfileFolder,
+            message: "the profile folder is not there".to_owned(),
+        });
+    }
     let mut found = git::collect(&profile.folder);
     let variable = |name: &str| {
         profile
@@ -131,9 +138,10 @@ fn read_configuration(profile: &UserProfile) -> Findings<Configuration> {
         .skipped
         .iter()
         .filter(|s| matches!(s.why, Left::Unreadable | Left::Link | Left::TooLarge))
-        .map(|s| s.path.clone())
+        // Only counted: the path is the source's own text, shown cleaned elsewhere.
+        .map(|_| "a Git settings file could not be read".to_owned())
         .collect();
-    Findings { found, unreadable }
+    Ok(Findings { found, unreadable })
 }
 
 fn scan_area<T>(
@@ -277,6 +285,19 @@ mod tests {
                 .areas_needing_attention()
                 .contains(&ScanArea::Configuration)
         );
+    }
+
+    #[test]
+    fn a_profile_folder_that_is_not_there_is_a_failed_read() {
+        let home = tempfile::tempdir().expect("profile");
+        let adapter = FixtureAdapter {
+            profile: Some(UserProfile {
+                folder: home.path().join("gone"),
+                variables: Vec::new(),
+            }),
+            ..FixtureAdapter::default()
+        };
+        assert!(matches!(scan(&adapter).configuration, AreaScan::Failed(_)));
     }
 
     #[test]

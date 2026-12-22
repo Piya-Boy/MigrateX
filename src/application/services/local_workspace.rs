@@ -25,7 +25,7 @@ use super::workspace::{
 };
 use crate::application::use_cases::plan_migration::{Selection, plan_migration};
 use crate::application::use_cases::scan_device::scan_snapshot;
-use crate::domain::entities::configuration::{Configuration, Left};
+use crate::domain::entities::configuration::{Configuration, Left, Skipped};
 use crate::domain::entities::device::DestinationBlocker;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
@@ -223,11 +223,18 @@ impl LocalWorkspace {
         self.scanning = None;
         let categories = categories(&snapshot);
         let read = categories.iter().filter(|c| c.count.is_some()).count();
-        // Not a finished scan: it would read as one that found nothing to migrate.
-        if read == 0 {
+        // The areas items are offered from. With neither read it is not a finished
+        // scan: it would read as one that found nothing to migrate.
+        let offers = |c: &ScanCategory| {
+            matches!(
+                c.kind,
+                CategoryKind::Applications | CategoryKind::Environment
+            )
+        };
+        if !categories.iter().any(|c| offers(c) && c.count.is_some()) {
             let why: Vec<_> = categories
                 .iter()
-                .filter(|c| c.kind != CategoryKind::UserFolders)
+                .filter(|c| offers(c))
                 .map(|c| format!("{}: {}", c.title, c.detail))
                 .collect();
             self.reset_scan();
@@ -1185,6 +1192,9 @@ fn categories(snapshot: &ScanSnapshot) -> Vec<ScanCategory> {
 /// Entries left out that a row names; the rest are counted.
 const NAMED_LEFT_OUT: usize = 3;
 
+/// Characters of a left-out path that a row shows.
+const SHOWN_PATH: usize = 60;
+
 /// What the tools row says: which tool was read, what may hold a secret, what was left
 /// out and why, and what would make Git read other files. The names are the source's
 /// own text, so they are cleaned before they are shown.
@@ -1197,13 +1207,27 @@ fn git_settings(found: Option<&Configuration>) -> String {
     if secret > 0 {
         parts.push(format!("Files that may hold a secret: {secret}"));
     }
+    if !found.redirected.is_empty() {
+        parts.push(format!(
+            "Set on this computer, so Git may use other files: {}",
+            found.redirected.join(", ")
+        ));
+    }
     if !found.skipped.is_empty() {
-        let mut named: Vec<String> = found
-            .skipped
-            .iter()
+        // What the user may have expected to move is named first.
+        let mut left: Vec<&Skipped> = found.skipped.iter().collect();
+        left.sort_by_key(|s| matches!(s.why, Left::Credentials | Left::NotListed));
+        let mut named: Vec<String> = left
+            .into_iter()
             .take(NAMED_LEFT_OUT)
             .map(|skipped| {
-                let path = readable(&skipped.path).unwrap_or_else(|| UNKNOWN.to_owned());
+                let path = readable(&skipped.path).map_or_else(
+                    || UNKNOWN.to_owned(),
+                    |path| match path.char_indices().nth(SHOWN_PATH) {
+                        Some((end, _)) => format!("{}…", &path[..end]),
+                        None => path,
+                    },
+                );
                 format!("{path} ({})", left_out(skipped.why))
             })
             .collect();
@@ -1212,12 +1236,6 @@ fn git_settings(found: Option<&Configuration>) -> String {
             named.push(format!("{more} more"));
         }
         parts.push(format!("Not collected: {}", named.join(", ")));
-    }
-    if !found.redirected.is_empty() {
-        parts.push(format!(
-            "Set on this computer, so Git may use other files: {}",
-            found.redirected.join(", ")
-        ));
     }
     parts.join(". ")
 }
@@ -1999,7 +2017,7 @@ impl Workspace for LocalWorkspace {
 mod tests {
     use super::*;
     use crate::application::services::workspace::start_blocker;
-    use crate::domain::entities::configuration::{ConfigFile, Skipped};
+    use crate::domain::entities::configuration::ConfigFile;
     use crate::domain::entities::inventory::{
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
@@ -2413,12 +2431,17 @@ mod tests {
         assert_eq!(
             git_settings(Some(&found)),
             format!(
-                "Git user settings only. Files that may hold a secret: 1. Not collected: \
-                 one (credential store, never opened), two (not a settings file), \
-                 {UNKNOWN} (included from elsewhere), 2 more. Set on this computer, so \
-                 Git may use other files: HOME, XDG_CONFIG_HOME"
+                "Git user settings only. Files that may hold a secret: 1. Set on this \
+                 computer, so Git may use other files: HOME, XDG_CONFIG_HOME. Not \
+                 collected: {UNKNOWN} (included from elsewhere), four (a link), five \
+                 (included but not there), 2 more"
             )
         );
+        let long = Configuration {
+            skipped: vec![skipped(&"é".repeat(SHOWN_PATH + 1), Left::Missing)],
+            ..Configuration::default()
+        };
+        assert!(git_settings(Some(&long)).contains(&format!("{}… (", "é".repeat(SHOWN_PATH))));
         let three = Configuration {
             skipped: found.skipped[..3].to_vec(),
             ..Configuration::default()
@@ -2646,6 +2669,21 @@ mod tests {
         adapter.environment.store(false, Ordering::SeqCst);
         scan(&mut ws);
         assert_eq!(ws.state().scan.snapshot, "SNAP-1");
+
+        // Nor is one that read only the settings files.
+        let home = tempfile::tempdir().expect("profile");
+        let only_settings = FixtureAdapter {
+            profile: Some(UserProfile {
+                folder: home.path().to_owned(),
+                variables: Vec::new(),
+            }),
+            ..fixture()
+        };
+        let mut other = open_with(dir.path(), only_settings);
+        settle(&mut other);
+        other.start_scan("local");
+        assert_eq!(settle(&mut other).len(), 1);
+        assert_eq!(other.state().scan.status, RunStatus::Idle);
 
         // Nor is a platform that supports neither.
         let mut ws = open_with(dir.path(), fixture());

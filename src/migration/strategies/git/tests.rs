@@ -104,7 +104,7 @@ fn a_setting_that_may_hold_a_secret_marks_the_file() {
         "# a comment\n; another\n[core]\n askPass = /bin/ask # not a secret\n bare\n",
         "[alias]\n lg = log --format=\"%h #%s\" \\\n  --graph\n",
         "[credential]\n helper = manager\n",
-        "[user]\n signingKey = ABCD1234\n[blame]\n showAuthor = true\n",
+        "[user]\n signingKey = ABCD1234\n[log]\n showSignature = true\n",
         "\u{feff}[core] eol = lf\n[include]\n",
     ] {
         let home = profile();
