@@ -1772,7 +1772,12 @@ mod tests {
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::RunStatus;
     use crate::application::services::workspace::{DeviceRole, NewDevice};
+    use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
+    use crate::domain::entities::scan_snapshot::Findings;
+    use crate::platform::abstraction::fixture::FixtureAdapter;
     use crate::ui::theme::colors::LIGHT;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     fn ctx() -> Context {
         let ctx = Context::default();
@@ -3432,7 +3437,11 @@ mod tests {
     #[test]
     fn every_screen_draws_the_local_workspace() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()));
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            Arc::new(FixtureAdapter::default()),
+        );
         for (_, _, route) in crate::ui::navigation::SCREENS {
             let ctx = ctx();
             let mut shell = Shell::default();
@@ -3467,7 +3476,11 @@ mod tests {
     #[test]
     fn the_local_workspace_claims_nothing_it_has_not_read() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()));
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            Arc::new(FixtureAdapter::default()),
+        );
         ws.add_device(NewDevice {
             name: "REMOTE-PC".to_owned(),
             address: "192.168.1.30".to_owned(),
@@ -3530,6 +3543,94 @@ mod tests {
             );
         }
         assert!(of("packages 3").iter().any(|t| t == "Capacity \u{2014}"));
+    }
+
+    /// A computer as an adapter reports it, with a volume too small to count in GB.
+    fn read_computer() -> FixtureAdapter {
+        let disk = |name: &str, capacity_bytes: u64, system| Disk {
+            name: name.to_owned(),
+            kind: DiskKind::Unknown,
+            capacity_bytes,
+            used_bytes: capacity_bytes / 2,
+            system,
+        };
+        FixtureAdapter {
+            diagnostics: Some(Findings::complete(DeviceCapabilities {
+                os: "Windows".to_owned(),
+                os_build: None,
+                cpu: Some("Test CPU".to_owned()),
+                memory_bytes: Some(16 << 30),
+                gpu: None,
+                disks: vec![disk("C:", 500 << 30, true), disk("E:", 512 << 20, false)],
+                agent_version: None,
+            })),
+            ..FixtureAdapter::default()
+        }
+    }
+
+    /// What this computer is made of draws on every tab, and a run that read it does not
+    /// show under another device.
+    #[test]
+    fn a_diagnostics_run_counts_only_for_the_device_it_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            Arc::new(read_computer()),
+        );
+        ws.add_device(NewDevice {
+            name: "REMOTE-PC".to_owned(),
+            address: "192.168.1.30".to_owned(),
+            connection: "LAN".to_owned(),
+            role: DeviceRole::Destination,
+        })
+        .expect("added");
+        ws.start_diagnostics("local");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.state().diagnostics.status != RunStatus::Done || ws.state().details.is_empty() {
+            assert!(Instant::now() < deadline, "the read never ended");
+            std::thread::yield_now();
+            ws.advance(1);
+        }
+        let draw = |ws: &mut LocalWorkspace, sub, tab| {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.go(Route::new(Page::Devices, sub));
+            let mut shapes = vec![];
+            for i in 0..3 {
+                if i == 1 {
+                    shell.pages.device_details.tab = tab;
+                }
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            texts(&shapes)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+        let has = |drawn: &[String], text: &str| drawn.iter().any(|t| t == text);
+        for tab in 0..7 {
+            draw(&mut ws, "details", tab);
+        }
+        assert!(
+            has(&draw(&mut ws, "details", 3), "0 GB"),
+            "the small volume"
+        );
+        assert_eq!(ws.state().details[0].volumes[1].used_pct(), 0.0);
+        let own = draw(&mut ws, "diagnostics", 0);
+        assert!(has(&own, "Test CPU"), "{own:?}");
+
+        let remote = ws.state().devices[1].id.clone();
+        ws.select_device(&remote);
+        let other = draw(&mut ws, "diagnostics", 0);
+        assert!(!has(&other, "Test CPU"), "{other:?}");
+        assert!(has(&other, "Diagnostics have not run yet"), "{other:?}");
     }
 
     /// A new installation has nothing in it: every screen must still draw, and one that

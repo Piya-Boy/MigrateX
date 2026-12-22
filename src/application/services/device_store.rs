@@ -168,6 +168,7 @@ fn encode_device(stored: &RegisteredDevice) -> Value {
                 },
                 "capacity_bytes": d.capacity_bytes,
                 "used_bytes": d.used_bytes,
+                "system": d.system,
             })).collect::<Vec<_>>(),
         })),
     })
@@ -404,6 +405,9 @@ fn decode_capabilities(
                 kind,
                 capacity_bytes: require_u64(disk, "capacity_bytes")?,
                 used_bytes: require_u64(disk, "used_bytes")?,
+                system: disk.get("system").and_then(Value::as_bool).ok_or_else(|| {
+                    DeviceStoreError::Corrupt("system is not true or false".to_owned())
+                })?,
             })
         })
         .collect::<Result<Vec<_>, DeviceStoreError>>()?;
@@ -523,12 +527,14 @@ mod tests {
                     kind: DiskKind::Ssd,
                     capacity_bytes: 1_000_204_886_016,
                     used_bytes: 619_813_163_008,
+                    system: true,
                 },
                 Disk {
                     name: "D:".to_owned(),
                     kind: DiskKind::Hdd,
                     capacity_bytes: 4_000_786_153_472,
                     used_bytes: 2_912_045_457_408,
+                    system: false,
                 },
             ],
         }

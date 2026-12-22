@@ -24,13 +24,15 @@ pub fn drive_letters(mask: u32) -> Vec<char> {
 }
 
 /// A drive as a domain disk. A free size above the capacity, which a consistent
-/// volume never reports, counts as nothing used.
-pub fn to_disk(letter: char, capacity_bytes: u64, free_bytes: u64) -> Disk {
+/// volume never reports, counts as nothing used. `system` is the drive letter Windows
+/// is installed on, `None` when it is not known.
+pub fn to_disk(letter: char, capacity_bytes: u64, free_bytes: u64, system: Option<char>) -> Disk {
     Disk {
         name: format!("{letter}:"),
         kind: DiskKind::Unknown,
         capacity_bytes,
         used_bytes: capacity_bytes.saturating_sub(free_bytes),
+        system: system.is_some_and(|s| s.eq_ignore_ascii_case(&letter)),
     }
 }
 
@@ -100,13 +102,17 @@ pub fn system_diagnostics() -> Result<Findings<DeviceCapabilities>, PlatformErro
         message: "Windows reported no logical drives".to_owned(),
     })?;
     let mut disks = Vec::new();
+    // `C:`, as Windows sets it for every process.
+    let system_drive = std::env::var("SystemDrive")
+        .ok()
+        .and_then(|d| d.chars().next());
     let mut unreadable = Vec::new();
     for letter in drive_letters(mask) {
         if !system::is_fixed(letter) {
             continue;
         }
         match system::space(letter) {
-            Some((capacity, free)) => disks.push(to_disk(letter, capacity, free)),
+            Some((capacity, free)) => disks.push(to_disk(letter, capacity, free, system_drive)),
             None => unreadable.push(format!("the size of drive {letter}: could not be read")),
         }
     }
@@ -191,15 +197,18 @@ mod tests {
     #[test]
     fn disk_used_is_capacity_minus_free() {
         assert_eq!(
-            to_disk('C', 1000, 250),
+            to_disk('C', 1000, 250, Some('c')),
             Disk {
                 name: "C:".to_owned(),
                 kind: DiskKind::Unknown,
                 capacity_bytes: 1000,
                 used_bytes: 750,
+                system: true,
             }
         );
-        assert_eq!(to_disk('D', 100, 500).used_bytes, 0);
+        let other = to_disk('D', 100, 500, Some('C'));
+        assert_eq!((other.used_bytes, other.system), (0, false));
+        assert!(!to_disk('C', 100, 50, None).system);
     }
 
     /// Queries the real system, so it never runs by default. Run by hand:
@@ -215,6 +224,7 @@ mod tests {
         let caps = findings.found;
         assert!(caps.memory_bytes.is_some_and(|m| m > 0));
         assert!(!caps.disks.is_empty());
+        assert_eq!(caps.disks.iter().filter(|d| d.system).count(), 1);
         assert!(caps.disks.iter().all(|d| d.used_bytes <= d.capacity_bytes));
         eprintln!(
             "memory {:?} bytes; disks {:?}",

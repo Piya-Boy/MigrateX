@@ -1572,7 +1572,7 @@ impl SimulatedWorkspace {
                             used_gb: *used,
                         })
                         .collect(),
-                    apps: d.apps,
+                    apps: Some(d.apps),
                     pending_restart: d.pending_restart.to_owned(),
                 })
                 .collect(),
@@ -1676,6 +1676,7 @@ impl SimulatedWorkspace {
             background_tasks: vec![],
             destination: DESTINATION.to_owned(),
             diagnostics: Diagnostics {
+                device: String::new(),
                 status: RunStatus::Idle,
                 completed: 0,
                 checks: vec![],
@@ -2491,7 +2492,9 @@ impl Workspace for SimulatedWorkspace {
     fn start_diagnostics(&mut self, device: &str) {
         let device = self.state.devices.iter().find(|d| d.id == device);
         let checks = checks_for(device);
+        let id = device.map_or_else(String::new, |d| d.id.clone());
         self.state.diagnostics = Diagnostics {
+            device: id,
             status: RunStatus::Running,
             completed: 0,
             checks,

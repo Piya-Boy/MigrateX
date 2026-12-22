@@ -471,7 +471,7 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
                 "Approve starting the agent on the destination to continue."
             }
         }),
-        "diagnostics" => match ws.diagnostics.status {
+        "diagnostics" => match ws.diagnostics.of(page.choice.source.as_deref()).status {
             RunStatus::Idle => Some("Run the read-only diagnostics to continue."),
             RunStatus::Blocked => {
                 Some("Permission required: grant elevation to finish diagnostics.")
@@ -1601,6 +1601,23 @@ mod tests {
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Diagnostics, `sims.diag` idle,
     /// blocked at 4 and done.
+    /// A run that read one device does not let the wizard go on with another source.
+    #[test]
+    fn a_run_for_another_source_does_not_count() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let mut page = MigrationPage::default();
+        page.use_as_source(ws.state(), "d1");
+        ws.start_diagnostics("d1");
+        let mut state = ws.state().clone();
+        state.diagnostics.status = RunStatus::Done;
+        assert_eq!(fixed_blocker("diagnostics", &page, &state), None);
+        state.diagnostics.device = "d2".to_owned();
+        assert_eq!(
+            fixed_blocker("diagnostics", &page, &state),
+            Some("Run the read-only diagnostics to continue.")
+        );
+    }
+
     #[test]
     fn diagnostics_match_edge_at_1152() {
         let s = diag_shapes(RunStatus::Idle, PAGE);
