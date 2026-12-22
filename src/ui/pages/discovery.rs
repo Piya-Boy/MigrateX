@@ -63,6 +63,12 @@ const CODE_RADIUS: u8 = 10;
 /// What a found card's Pair button does while the host never answered the handshake.
 const BLOCKED: &str = "This host did not answer the MigrateX handshake, so it cannot be \
      paired. It may be a printer, router or another vendor\u{2019}s device.";
+/// What a found card says while its host was never tried.
+const UNCHECKED: &str = "Only its announcement was received. Pairing is not available \
+     yet.";
+/// The callout when the scan found no host.
+const NONE_FOUND: &str = "No device announced itself on this network. A PC that is not \
+     announcing itself does not appear here.";
 /// The callout once every host is paired or ignored.
 const ALL_PAIRED: &str = "All discovered devices are handled. Paired devices appear in \
      Device Manager.";
@@ -161,8 +167,13 @@ pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Optio
     if status == RunStatus::Done && ws.found.is_empty() {
         // The mockup's empty `.g2` is still a child of `.page`, with its own gap.
         ui.add_space(PAGE_GAP);
-        surface::callout(ui, Tone::Ok, Icon::Checkc, |ui| {
-            surface::callout_text(ui, &[Run::plain(ALL_PAIRED)]);
+        let (tone, icon, text) = if ws.found_nothing {
+            (Tone::Info, Icon::Radio, NONE_FOUND)
+        } else {
+            (Tone::Ok, Icon::Checkc, ALL_PAIRED)
+        };
+        surface::callout(ui, tone, icon, |ui| {
+            surface::callout_text(ui, &[Run::plain(text)]);
         });
     }
     if let Some(next) = pair_modal(ui, view, ws) {
@@ -237,10 +248,10 @@ fn found_cards(
                 surface::card_body(ui, false, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, CARD_BODY_GAP);
                     surface::row(ui, TITLE_ROW, FOUND_ROW_GAP, |ui| {
-                        let (tone, icon) = if d.compatible {
-                            (Tone::Neutral, Icon::Devices)
-                        } else {
+                        let (tone, icon) = if d.compatible == Some(false) {
                             (Tone::Err, Icon::Ban)
+                        } else {
+                            (Tone::Neutral, Icon::Devices)
                         };
                         surface::ico(ui, tone, icon, CARD_ICO, CARD_ICON);
                         ui.vertical(|ui| {
@@ -249,10 +260,10 @@ fn found_cards(
                             text::text(ui, typography::T_CAP, p.text3, &d.os);
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (tone, label) = if d.compatible {
-                                (Tone::Ok, "MigrateX ready")
-                            } else {
-                                (Tone::Err, "Not compatible")
+                            let (tone, label) = match d.compatible {
+                                Some(true) => (Tone::Ok, "MigrateX ready"),
+                                Some(false) => (Tone::Err, "Not compatible"),
+                                None => (Tone::Neutral, "Not checked"),
                             };
                             badge::badge(ui, tone, None, label);
                         });
@@ -265,15 +276,20 @@ fn found_cards(
                         kv.text("Connection", &d.connection);
                         kv.text("Agent", &d.agent);
                     });
-                    if !d.compatible {
-                        text::text(ui, typography::T_CAP, p.warn, BLOCKED);
+                    let why_not = match d.compatible {
+                        Some(true) => None,
+                        Some(false) => Some(BLOCKED),
+                        None => Some(UNCHECKED),
+                    };
+                    if let Some(why) = why_not {
+                        text::text(ui, typography::T_CAP, p.warn, why);
                     }
                     surface::row(ui, button::HEIGHT_SMALL, ACTION_GAP, |ui| {
                         if Button::new("Pair device")
                             .icon(Icon::Link, PAIR_ICON)
                             .small()
                             .primary()
-                            .enabled(d.compatible)
+                            .enabled(d.compatible == Some(true))
                             .show(ui)
                             .clicked()
                         {
@@ -658,6 +674,46 @@ mod tests {
         assert!(t.iter().any(|s| s
             == "All discovered devices are handled. Paired devices appear \
                      in Device Manager."));
+    }
+
+    /// A host only known from its announcement is neither ready nor incompatible, and
+    /// cannot be paired: its dialog would show a code nothing else shows.
+    #[test]
+    fn an_unchecked_host_cannot_be_paired() {
+        let done = scanned(ws());
+        let mut state = done.state().clone();
+        state.found.truncate(1);
+        state.found[0].compatible = None;
+        let view = &mut DiscoveryView::default();
+        let t = texts_of(view, &state, PAGE);
+        assert!(t.iter().any(|s| s == "Not checked"), "{t:?}");
+        assert!(
+            t.iter()
+                .any(|s| s.starts_with("Only its announcement was received."))
+        );
+        assert!(
+            !t.iter()
+                .any(|s| s == "MigrateX ready" || s == "Not compatible")
+        );
+        let row = body_buttons(view, &state);
+        let intent = click(view, &state, row[0].center());
+        assert_eq!(intent, None);
+        assert!(view.pair.is_none(), "the dialog did not open");
+    }
+
+    #[test]
+    fn a_scan_that_found_nothing_does_not_say_all_are_handled() {
+        let done = scanned(ws());
+        let mut state = done.state().clone();
+        state.found.clear();
+        state.found_nothing = true;
+        let t = texts_of(&mut DiscoveryView::default(), &state, PAGE);
+        assert!(
+            t.iter()
+                .any(|s| s.starts_with("No device announced itself")),
+            "{t:?}"
+        );
+        assert!(!t.iter().any(|s| s.starts_with("All discovered devices")));
     }
 
     /// The page paints the mockup's boxes: 32px icon tiles on the status and found

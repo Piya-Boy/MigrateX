@@ -79,6 +79,38 @@ struct Scan {
     worker: JoinHandle<Result<Vec<FoundDevice>, DiscoveryServiceError>>,
 }
 
+/// The scan a workspace runs: [`DiscoveryService`], or a test's stand-in.
+pub trait DeviceScan {
+    /// Starts a scan of up to `timeout`. No instance name is left out: this computer
+    /// does not announce itself yet, so one under its name is another device.
+    fn start(&mut self, timeout: Duration) -> Result<(), DiscoveryServiceError>;
+
+    /// The result of a started scan, once, when it has finished.
+    fn finished(&mut self) -> Option<Result<Vec<FoundDevice>, DiscoveryServiceError>>;
+
+    /// Leaves the instance `name` out of this session's scans.
+    fn ignore(&mut self, instance: &str);
+}
+
+impl DeviceScan for DiscoveryService {
+    fn start(&mut self, timeout: Duration) -> Result<(), DiscoveryServiceError> {
+        self.start_scan(None, timeout)
+    }
+
+    fn finished(&mut self) -> Option<Result<Vec<FoundDevice>, DiscoveryServiceError>> {
+        self.scan.as_ref()?;
+        if self.is_scanning() {
+            return None;
+        }
+        let poll = self.poll();
+        Some(poll.error.map_or(Ok(poll.found), Err))
+    }
+
+    fn ignore(&mut self, instance: &str) {
+        DiscoveryService::ignore(self, instance);
+    }
+}
+
 /// Advertising and scanning for MigrateX devices on the LAN.
 pub struct DiscoveryService {
     /// This computer's daemon: the advertisement lives here, and the
@@ -243,6 +275,17 @@ mod tests {
             "the advertisement was not found (does this environment allow multicast?): {found:?}",
             found = poll.found
         );
+    }
+
+    #[test]
+    fn a_workspaces_scan_finishes_once() {
+        let mut service = DiscoveryService::new().expect("service");
+        assert!(service.finished().is_none(), "nothing was started");
+        service.start(SCAN_TIMEOUT).expect("start scan");
+        assert!(service.finished().is_none(), "still running");
+        wait_for_scan(&mut service);
+        assert!(matches!(service.finished(), Some(Ok(_))));
+        assert!(service.finished().is_none(), "delivered once");
     }
 
     #[test]

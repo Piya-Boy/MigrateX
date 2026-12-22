@@ -446,7 +446,8 @@ pub struct FoundDevice {
     /// The MigrateX Agent it runs (`Not installed`, or `—` when unknown).
     pub agent: String,
     /// Whether it answered the MigrateX handshake: only such a host can be paired.
-    pub compatible: bool,
+    /// `None` when that has not been tried, so all there is, is its announcement.
+    pub compatible: Option<bool>,
 }
 
 /// The hosts the cards show while a discovery runs: all of them once it is done, half
@@ -2009,6 +2010,8 @@ pub struct WorkspaceState {
     /// Hosts the last discovery found and not yet paired (`found`). Pairing moves one
     /// to the devices; Ignore drops it until the next scan.
     pub found: Vec<FoundDevice>,
+    /// The last scan itself found no host, as opposed to every one being handled.
+    pub found_nothing: bool,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -2602,6 +2605,7 @@ mod tests {
             details: Vec::new(),
             discovery: JobRun::default(),
             found: vec![],
+            found_nothing: false,
             backups: vec![],
             exports: vec![],
             importable: vec![],
