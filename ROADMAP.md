@@ -299,6 +299,7 @@ Each blocks only the part named; the rest of its row continues.
 
 - Q-024 (2026-12-23): when this computer may ask paired devices whether they are there (item 16, showing them Online).
 - Q-025 (2026-12-23): where the user chooses to receive a package (item 11, starting the transfer listener from the app).
+- Q-026 (2026-12-23): where the receiving computer approves and runs a restore (item 13, restoring a package from the app).
 
 Before Q-019, the owner answered Q-004 to Q-018 on 2026-12-15 (all under `QUESTIONS.md` > Resolved). The answers changed these rows: PDF report export is Deferred, the plugin runtime host is Pending, license notices are Pending, the pairing session is unblocked, and item 16's real-data wiring is unblocked.
 

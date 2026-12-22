@@ -6,6 +6,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-026 — Where does the receiving computer approve and run a restore?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (no approved screen has this path)
+- Blocks: restoring a received or imported package from the app, so also offering to copy Git's settings (`FileBased`). The restore engine, the backups and their rules continue without it.
+- Context: Q-019 says a received package "never restores without the usual approval". The usual approval is the wizard's Preview and Final Confirmation, and the wizard starts from a scan of this computer's source. The Packages page offers Import, Validate and Export; no mockup has a way from a package to a restore.
+- Question: (a) a "Restore" action on a package in the Packages page, opening Migration Preview, Conflict Resolution and Final Confirmation filled from the verified package, with this computer as the destination; (b) no restore on the destination: the controlling computer's wizard does everything through an agent on the destination (not designed or built yet); or (c) a screen or flow that you name?
+- Recommendation: (a). It reuses three approved screens and adds one button, works with a USB drive as well as the LAN, and keeps the approval on the computer that is changed.
+
 ## Resolved
 
 ### Q-023 — When is the package file written, and what happens to packages nobody uses?
