@@ -42,6 +42,8 @@ const PEER_NAME: &str = "migratex.presence";
 pub(super) struct Deadline {
     stream: TcpStream,
     until: Instant,
+    /// Once set, each operation has this long instead.
+    idle: Option<Duration>,
 }
 
 impl Deadline {
@@ -51,11 +53,21 @@ impl Deadline {
         Ok(Self {
             stream,
             until: Instant::now() + timeout,
+            idle: None,
         })
+    }
+
+    /// Ends the deadline: from here every read and write has `idle` of its own, for a
+    /// session whose length the data decides.
+    pub(super) fn relax(&mut self, idle: Duration) {
+        self.idle = Some(idle);
     }
 
     /// The time left, or `TimedOut`.
     fn left(&self) -> io::Result<Duration> {
+        if let Some(idle) = self.idle {
+            return Ok(idle);
+        }
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             Err(io::ErrorKind::TimedOut.into())

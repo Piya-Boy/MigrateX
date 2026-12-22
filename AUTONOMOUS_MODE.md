@@ -283,3 +283,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Local workspace presence: answer paired devices while discoverable (Q-021 slice) | Completed | merge of feature/presence-responder
 2026-12-23 | Discovery: hint when a found host is at a stored device's address (Q-021 slice) | Completed | merge of feature/announced-hint
 2026-12-23 | Local workspace: tell the user when the network renames this PC (Q-021 slice) | Completed | merge of feature/renamed-notice
+2026-12-23 | LAN transfer: ADR 0007 and one-stream transfer over the pinned channel (item 11 slice) | Completed | merge of feature/lan-transfer-protocol
