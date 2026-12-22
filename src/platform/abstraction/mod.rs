@@ -3,13 +3,17 @@
 //! Adapters only read: scanning and diagnostics never modify the source device
 //! (`SPEC.md` §6). [`PlatformAdapter`] therefore has no method that changes the system.
 //! Restore writes go through separate traits, such as [`VariableStore`], used only on
-//! the destination (ADR 0005).
+//! the destination (ADR 0005), and plugin processes are started through
+//! [`ProcessContainer`].
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, ComponentValue, EnvironmentComponent};
+use crate::domain::entities::plugin::ResourceLimits;
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
 
 /// Something an adapter may or may not be able to do on its OS.
@@ -130,6 +134,27 @@ pub trait VariableStore {
     /// Tell running programs that variables changed, once after a batch of writes.
     /// May wait for other programs: never call it on the UI thread.
     fn announce_changes(&mut self) -> Result<(), StoreError>;
+}
+
+/// A process running under limits.
+pub struct Contained {
+    pub child: Child,
+    /// Dropping it ends every process in the job: this one and those it started. A
+    /// process it asks a system service to start is not among them.
+    pub guard: Box<dyn Send>,
+}
+
+/// Starts a process that stays within CPU and memory limits (`SECURITY.md` §9.3). It
+/// limits resources only: the process keeps the user's rights.
+pub trait ProcessContainer {
+    /// Starts `command` with `limits`, which also cover the processes it starts. The
+    /// process never runs without them: if they cannot be applied, this is an error
+    /// and nothing is left running.
+    fn spawn_contained(
+        &self,
+        command: &mut Command,
+        limits: ResourceLimits,
+    ) -> io::Result<Contained>;
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.
