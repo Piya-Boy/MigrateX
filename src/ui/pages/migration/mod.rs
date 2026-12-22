@@ -479,12 +479,12 @@ fn fixed_blocker(key: &str, page: &MigrationPage, ws: &WorkspaceState) -> Option
             RunStatus::Running => Some("Diagnostics are running…"),
             RunStatus::Done => None,
         },
-        "scan" => match ws.scan.status {
+        "scan" => match ws.scan.of(page.choice.source.as_deref()).status {
             RunStatus::Idle => Some("Run the source scan to continue."),
             RunStatus::Running | RunStatus::Blocked => {
                 Some("Scan in progress. The source is only read, never changed.")
             }
-            RunStatus::Done if ws.scan.stale => {
+            RunStatus::Done if ws.scan.of(page.choice.source.as_deref()).stale => {
                 Some("The source changed after the snapshot. Re-validate the snapshot.")
             }
             RunStatus::Done => None,
@@ -1601,6 +1601,23 @@ mod tests {
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Diagnostics, `sims.diag` idle,
     /// blocked at 4 and done.
+    /// Nor a scan of one device with another source.
+    #[test]
+    fn a_scan_of_another_source_does_not_count() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let mut page = MigrationPage::default();
+        page.use_as_source(ws.state(), "d1");
+        ws.start_scan("d1");
+        let mut state = ws.state().clone();
+        state.scan.status = RunStatus::Done;
+        assert_eq!(fixed_blocker("scan", &page, &state), None);
+        state.scan.device = "d2".to_owned();
+        assert_eq!(
+            fixed_blocker("scan", &page, &state),
+            Some("Run the source scan to continue.")
+        );
+    }
+
     /// A run that read one device does not let the wizard go on with another source.
     #[test]
     fn a_run_for_another_source_does_not_count() {

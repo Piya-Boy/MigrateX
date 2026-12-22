@@ -1689,6 +1689,7 @@ impl SimulatedWorkspace {
                 destination: None,
             },
             scan: Scan {
+                device: String::new(),
                 status: RunStatus::Idle,
                 completed: 0,
                 stale: false,
@@ -1697,7 +1698,7 @@ impl SimulatedWorkspace {
                     .map(|&(kind, title, count, detail, changed)| ScanCategory {
                         kind,
                         title: title.to_owned(),
-                        count,
+                        count: Some(count),
                         detail: detail.to_owned(),
                         changed_by_source: changed,
                     })
@@ -2518,7 +2519,8 @@ impl Workspace for SimulatedWorkspace {
         }
     }
 
-    fn start_scan(&mut self, _device: &str) {
+    fn start_scan(&mut self, device: &str) {
+        self.state.scan.device = device.to_owned();
         self.state.scan.status = RunStatus::Running;
         self.state.scan.completed = 0;
     }
@@ -4433,7 +4435,7 @@ mod tests {
         let mut ws = SimulatedWorkspace::new(1);
         let scan = &ws.state().scan;
         assert_eq!((scan.status, scan.categories.len()), (RunStatus::Idle, 10));
-        assert_eq!(scan.categories[6].count, 12480);
+        assert_eq!(scan.categories[6].count, Some(12480));
         assert_eq!(
             scan.categories[6].detail,
             r"File names and sizes under Documents and D:\Dev"

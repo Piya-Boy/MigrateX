@@ -54,7 +54,7 @@ const MONO_TEXT: TextSpec = TextSpec {
 };
 
 pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
-    let scan = &ws.scan;
+    let scan = &ws.scan.of(page.choice.source.as_deref());
     let source = page
         .choice
         .source
@@ -181,19 +181,15 @@ fn categories(ui: &mut Ui, scan: &Scan) {
                     let (tone, icon, detail, count) = match state {
                         CategoryState::Waiting => (Tone::Neutral, Icon::Circle, "Waiting", None),
                         CategoryState::Scanning => (Tone::Neutral, Icon::Loader, "Scanning…", None),
-                        CategoryState::Found => (
-                            Tone::Ok,
-                            kind_icon(c.kind),
-                            c.detail.as_str(),
-                            Some(c.count),
-                        ),
-                        CategoryState::Changed => (
-                            Tone::Warn,
-                            kind_icon(c.kind),
-                            c.detail.as_str(),
-                            Some(c.count),
-                        ),
+                        CategoryState::Found => {
+                            (Tone::Ok, kind_icon(c.kind), c.detail.as_str(), c.count)
+                        }
+                        CategoryState::Changed => {
+                            (Tone::Warn, kind_icon(c.kind), c.detail.as_str(), c.count)
+                        }
                     };
+                    // A category that was not read is not shown as a good result.
+                    let tone = if count.is_none() { Tone::Neutral } else { tone };
                     let count = count.map_or_else(|| "—".to_owned(), thousands);
                     row(ui, tone, icon, &c.title, detail, &count);
                 }
