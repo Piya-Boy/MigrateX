@@ -338,7 +338,7 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm) {
         ui.spacing_mut().item_spacing = vec2(0.0, BODY_GAP);
         let problem = form.name_problem();
         form::field(ui, &[Run::plain("Package name")], |ui| {
-            Input::new(&mut form.name)
+            Input::new(&mut form.name, "Package name")
                 .placeholder("e.g. dev-workstation-2026-12")
                 .error(problem.is_some())
                 .show(ui);
@@ -429,11 +429,14 @@ fn encryption_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
                     let input = ui.available_width() - buttons - 2.0 * ROW_GAP;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = ROW_GAP;
-                        Input::new(form.passphrase.text_mut())
-                            .placeholder("Choose a passphrase you can recover")
-                            .password(!form.show)
-                            .width(input)
-                            .show(ui);
+                        Input::new(
+                            form.passphrase.text_mut(),
+                            "Passphrase (at least 12 characters)",
+                        )
+                        .placeholder("Choose a passphrase you can recover")
+                        .password(!form.show)
+                        .width(input)
+                        .show(ui);
                         if toggle.show(ui).clicked() {
                             form.show = !form.show;
                         }

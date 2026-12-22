@@ -225,7 +225,7 @@ fn toolbar(ui: &mut Ui, view: &mut ItemsView, items: &[CatalogItem]) {
     let cats = categories(items);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, TOOLBAR_GAP);
-        Input::new(&mut view.query)
+        Input::new(&mut view.query, "Filter items")
             .placeholder("Filter by name or publisher")
             .width(SEARCH_WIDTH)
             .search()

@@ -249,3 +249,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 1 UI shell: Reports Edge box-match | Completed slice; screenshots pending | merge of feature/reports-edge-fidelity
 2026-12-22 | 1 UI shell: select accessible name and value | Completed | merge of fix/select-accessible-value
 2026-12-22 | 1 UI shell: Device Discovery Edge box-match | Completed slice; screenshots pending | merge of feature/discovery-edge-fidelity
+2026-12-22 | 1 UI shell: text box, slider and note checkbox accessible names | Completed | merge of fix/input-accessible-name

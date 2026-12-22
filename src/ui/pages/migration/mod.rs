@@ -2191,6 +2191,35 @@ mod tests {
             .unwrap_or_else(|| panic!("no text {label:?}"))
     }
 
+    /// The final approval's box says what to type.
+    #[test]
+    fn the_confirm_box_names_the_destination() {
+        let ws = confirm_ws();
+        let mut page = confirm_page();
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        run_on(
+            &ctx,
+            route("confirm"),
+            &mut page,
+            1152.0,
+            vec![],
+            ws.state(),
+        );
+        let (out, _) = run_on(
+            &ctx,
+            route("confirm"),
+            &mut page,
+            1152.0,
+            vec![],
+            ws.state(),
+        );
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let want = "Type the destination name WORKSTATION-NEW to confirm";
+        assert!(update.nodes.iter().any(|(_, n)| n.label() == Some(want)
+            && n.role() == eframe::egui::accesskit::Role::TextInput));
+    }
+
     #[test]
     fn confirm_matches_edge_at_1152() {
         let ws = confirm_ws();

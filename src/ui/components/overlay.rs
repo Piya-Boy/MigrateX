@@ -730,7 +730,7 @@ mod tests {
                         r[2] = ui
                             .scope(|ui| {
                                 form::field_on(ui, 19.0, &[Run::plain("Device name")], |ui| {
-                                    form::Input::new(&mut name)
+                                    form::Input::new(&mut name, "Name")
                                         .placeholder("e.g. OFFICE-PC-07")
                                         .show(ui)
                                 })

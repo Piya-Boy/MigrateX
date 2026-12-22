@@ -238,7 +238,7 @@ pub fn show(ui: &mut Ui, view: &mut DevicesView, ws: &WorkspaceState) -> Option<
 fn toolbar(ui: &mut Ui, view: &mut DevicesView, ws: &WorkspaceState) {
     surface::wrap_row_with(ui, TOOLBAR_GAP, 4, Some(2), |i, ui| match i {
         0 => {
-            Input::new(&mut view.query)
+            Input::new(&mut view.query, "Search devices")
                 .placeholder("Search name or address")
                 .width(SEARCH_WIDTH)
                 .search()
@@ -567,7 +567,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
         overlay::modal_header(ui, Tone::Neutral, Icon::Plus, "Add device manually");
         overlay::modal_body(ui, |ui| {
             form::field_on(ui, 19.0, &[Run::plain("Device name")], |ui| {
-                Input::new(&mut view.add_name)
+                Input::new(&mut view.add_name, "Device name")
                     .placeholder("e.g. OFFICE-PC-07")
                     .width(ui.available_width())
                     .show(ui);
@@ -575,7 +575,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
             surface::columns(ui, 2, 12.0, |i, ui| match i {
                 0 => {
                     form::field_on(ui, 19.0, &[Run::plain("Address")], |ui| {
-                        Input::new(&mut view.add_address)
+                        Input::new(&mut view.add_address, "Address")
                             .placeholder("192.168.1.50")
                             .width(ui.available_width())
                             .error(ip_bad)

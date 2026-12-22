@@ -73,6 +73,7 @@ fn control_box(ui: &Ui, rect: Rect, error: bool) {
 /// `.input`: a one-line text box, `CONTROL_HEIGHT` high. `.w-full` is the default width.
 pub struct Input<'a> {
     text: &'a mut String,
+    name: &'a str,
     placeholder: &'a str,
     width: Option<f32>,
     error: bool,
@@ -83,9 +84,12 @@ pub struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    pub fn new(text: &'a mut String) -> Self {
+    /// `name` is what a screen reader says for the box: its visible label, or the
+    /// mockup's `aria-label`.
+    pub fn new(text: &'a mut String, name: &'a str) -> Self {
         Self {
             text,
+            name,
             placeholder: "",
             width: None,
             error: false,
@@ -142,7 +146,13 @@ impl<'a> Input<'a> {
         let width = self.width.unwrap_or_else(|| ui.available_width());
         let enabled = self.enabled;
         faded(ui, enabled, FIELD_DISABLED, |ui| {
-            let (rect, frame) = ui.allocate_exact_size(vec2(width, CONTROL_HEIGHT), Sense::click());
+            // `CLICK` alone: the text edit is the box's only Tab stop.
+            let sense = if enabled {
+                Sense::CLICK
+            } else {
+                Sense::hover()
+            };
+            let (rect, frame) = ui.allocate_exact_size(vec2(width, CONTROL_HEIGHT), sense);
             let p = theme::palette(ui);
             control_box(ui, rect, self.error);
             let left = if self.search { SEARCH_PAD } else { CONTROL_PAD };
@@ -187,6 +197,9 @@ impl<'a> Input<'a> {
             let mut child = ui.new_child(UiBuilder::new().max_rect(text_rect));
             child.visuals_mut().text_cursor.stroke = Stroke::new(1.0, p.text);
             let response = child.add_enabled(enabled, edit);
+            // Beside egui's own role and value: a password stays a password field.
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label(self.name));
             if enabled && frame.clicked() {
                 response.request_focus();
             }
@@ -477,6 +490,8 @@ pub fn check_note(ui: &mut Ui, checked: &mut bool, title: &str, note: &str) -> R
         *checked = !*checked;
         response.mark_changed();
     }
+    let on = *checked;
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, title));
     let boxed = Rect::from_min_size(rect.min + vec2(0.0, 1.0), Vec2::splat(CHECKBOX));
     paint_checkbox(ui, boxed, *checked, true);
     let x = rect.left() + CHECKBOX + CHECK_GAP;
@@ -527,7 +542,8 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// Edge's range input (`accent-color:var(--primary)`), the same in both themes: a 2px
 /// margin, an 8px track with radius 4 (filled with `primary` up to the thumb, the rest
 /// `#EFEFEF` with a `#B2B2B2` border), and a 16px `primary` thumb.
-pub fn range(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32) -> Response {
+/// `name` is the field's visible label.
+pub fn range(ui: &mut Ui, name: &str, value: &mut f32, min: f32, max: f32, step: f32) -> Response {
     const TRACK_FILL: Color32 = Color32::from_rgb(0xEF, 0xEF, 0xEF);
     const TRACK_BORDER: Color32 = Color32::from_rgb(0xB2, 0xB2, 0xB2);
     let (outer, mut response) =
@@ -564,6 +580,8 @@ pub fn range(ui: &mut Ui, value: &mut f32, min: f32, max: f32, step: f32) -> Res
             }
         }
     }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::slider(enabled, f64::from(*value), name));
     let p = theme::palette(ui);
     let t = ((*value - min) / span).clamp(0.0, 1.0);
     let thumb = pos2(rect.left() + 8.0 + t * travel, rect.center().y);
@@ -1195,17 +1213,19 @@ mod tests {
             frame(&ctx, vec![], &mut |ui| {
                 let top = ui.cursor().top();
                 field(ui, &[Run::plain("Keep backups for")], |ui| {
-                    Input::new(&mut text).show(ui)
+                    Input::new(&mut text, "Box").show(ui)
                 });
                 h = ui.cursor().top() - top;
             });
             h
         };
         assert_eq!(field_h, 58.0, "label 20 + gap 6 + input 32");
-        let text_rect = rect_of(&ctx, &mut |ui| Input::new(&mut text).show(ui));
+        let text_rect = rect_of(&ctx, &mut |ui| Input::new(&mut text, "Box").show(ui));
         assert_eq!(text_rect.left(), 11.0, "1px border + 10px padding");
         assert_eq!(text_rect.right(), WIDTH - 11.0);
-        let search = rect_of(&ctx, &mut |ui| Input::new(&mut text).search().show(ui));
+        let search = rect_of(&ctx, &mut |ui| {
+            Input::new(&mut text, "Box").search().show(ui)
+        });
         assert_eq!(search.left(), 31.0, ".search .input padding-left 30px");
         let mut i = 0;
         let sel = rect_of(&ctx, &mut |ui| {
@@ -1231,7 +1251,7 @@ mod tests {
         });
         assert_eq!(short.height(), 18.0);
         let mut v = 200.0;
-        let r = rect_of(&ctx, &mut |ui| range(ui, &mut v, 0.0, 500.0, 50.0));
+        let r = rect_of(&ctx, &mut |ui| range(ui, "Box", &mut v, 0.0, 500.0, 50.0));
         assert_eq!(r.height(), 20.0, "16px plus Edge's 2px margins");
         let mut s = 0;
         let items = [
@@ -1350,16 +1370,16 @@ mod tests {
         let mut v = 200.0;
         // Track from x 2 to 418; the thumb center travels 10..410 (400px for 0..500).
         click(&ctx, pos2(10.0 + 400.0 * 0.62, 10.0), &mut |ui| {
-            range(ui, &mut v, 0.0, 500.0, 50.0);
+            range(ui, "Box", &mut v, 0.0, 500.0, 50.0);
         });
         assert_eq!(v, 300.0, "310 snaps to the 50 step");
         let mut id = None;
         frame(&ctx, vec![], &mut |ui| {
-            id = Some(range(ui, &mut v, 0.0, 500.0, 50.0).id);
+            id = Some(range(ui, "Box", &mut v, 0.0, 500.0, 50.0).id);
         });
         ctx.memory_mut(|m| m.request_focus(id.expect("id")));
         frame(&ctx, vec![key(Key::ArrowRight)], &mut |ui| {
-            range(ui, &mut v, 0.0, 500.0, 50.0);
+            range(ui, "Box", &mut v, 0.0, 500.0, 50.0);
         });
         assert_eq!(v, 350.0);
     }
@@ -1403,10 +1423,12 @@ mod tests {
     fn input_options() {
         let ctx = ctx(ThemePreference::Light);
         let mut text = String::new();
-        let narrow = rect_of(&ctx, &mut |ui| Input::new(&mut text).width(260.0).show(ui));
+        let narrow = rect_of(&ctx, &mut |ui| {
+            Input::new(&mut text, "Box").width(260.0).show(ui)
+        });
         assert_eq!(narrow.right(), 260.0 - 11.0);
         let shapes = frame(&ctx, vec![], &mut |ui| {
-            Input::new(&mut text).placeholder("Filter").show(ui);
+            Input::new(&mut text, "Box").placeholder("Filter").show(ui);
         });
         assert!(
             texts(shapes).iter().any(|(c, _)| *c == LIGHT.text3),
@@ -1415,7 +1437,7 @@ mod tests {
         let strokes = |error| {
             let mut t = String::from("x");
             frame(&ctx, vec![], &mut |ui| {
-                Input::new(&mut t).error(error).show(ui);
+                Input::new(&mut t, "Box").error(error).show(ui);
             })
             .into_iter()
             .filter_map(|s| match s {
@@ -1429,7 +1451,7 @@ mod tests {
         let mut mono = String::from("iiii");
         let width = |mono_face: bool, t: &mut String| {
             let shapes = frame(&ctx, vec![], &mut |ui| {
-                let input = Input::new(t);
+                let input = Input::new(t, "Box");
                 if mono_face { input.mono() } else { input }.show(ui);
             });
             texts(shapes).iter().map(|(_, w)| *w).fold(0.0, f32::max)
@@ -1446,11 +1468,14 @@ mod tests {
         let mut text = String::from("Disabled");
         let mut focused = true;
         click(&ctx, pos2(100.0, 16.0), &mut |ui| {
-            focused = Input::new(&mut text).enabled(false).show(ui).has_focus();
+            focused = Input::new(&mut text, "Box")
+                .enabled(false)
+                .show(ui)
+                .has_focus();
         });
         assert!(!focused);
         click(&ctx, pos2(100.0, 16.0), &mut |ui| {
-            focused = Input::new(&mut text).show(ui).has_focus();
+            focused = Input::new(&mut text, "Box").show(ui).has_focus();
         });
         assert!(
             focused,
@@ -1773,5 +1798,115 @@ mod tests {
             .map(|(_, n)| (n.label(), n.value()))
             .collect();
         assert_eq!(said, [(Some("Keep"), Some("30 days"))]);
+    }
+
+    /// A text box is named beside its typed value, and a password stays one.
+    #[test]
+    fn an_input_says_its_name_and_value() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        ctx.enable_accesskit();
+        let mut plain = "typed".to_owned();
+        let mut secret = "hidden".to_owned();
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            Input::new(&mut plain, "Name").show(ui);
+            Input::new(&mut secret, "Passphrase")
+                .password(true)
+                .show(ui);
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let node = |name| {
+            update
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.label() == Some(name))
+                .unwrap_or_else(|| panic!("no node named {name}"))
+        };
+        assert_eq!(node("Name").role(), Role::TextInput);
+        assert_eq!(node("Name").value(), Some("typed"));
+        assert_eq!(node("Passphrase").role(), Role::PasswordInput);
+        assert_ne!(node("Passphrase").value(), Some("hidden"));
+    }
+
+    /// The note checkbox and the slider are named, and say their state.
+    #[test]
+    fn a_note_checkbox_and_a_slider_say_their_names() {
+        use eframe::egui::accesskit::Toggled;
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        ctx.enable_accesskit();
+        let mut on = true;
+        let mut v = 100.0;
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            check_note(ui, &mut on, "Verify", "Checks each file.");
+            range(ui, "Limit: 100", &mut v, 0.0, 500.0, 50.0);
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let node = |role| {
+            update
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.role() == role)
+                .expect("the node")
+        };
+        assert_eq!(node(Role::CheckBox).label(), Some("Verify"));
+        assert_eq!(node(Role::CheckBox).toggled(), Some(Toggled::True));
+        assert_eq!(node(Role::Slider).label(), Some("Limit: 100"));
+        assert_eq!(node(Role::Slider).numeric_value(), Some(100.0));
+    }
+
+    /// Tab goes from one box straight to the next, and a click on a search box's icon
+    /// still focuses its text.
+    #[test]
+    fn a_text_box_is_one_tab_stop() {
+        use eframe::egui::{Event, Key, Modifiers, PointerButton};
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        let mut a = String::new();
+        let mut b = String::new();
+        let mut run = |events: Vec<Event>| {
+            let mut ids = Vec::new();
+            let mut icon = pos2(0.0, 0.0);
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                icon = ui.cursor().min + vec2(14.0, 16.0);
+                ids.push(Input::new(&mut a, "A").search().width(200.0).show(ui).id);
+                ids.push(Input::new(&mut b, "B").width(200.0).show(ui).id);
+            });
+            out.textures_delta.clear();
+            (ids, icon)
+        };
+        let tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        run(vec![]);
+        let (ids, icon) = run(vec![]);
+        for want in [ids[0], ids[1]] {
+            run(vec![tab.clone()]);
+            run(vec![]);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(want));
+        }
+        let button = |pressed| Event::PointerButton {
+            pos: icon,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(vec![Event::PointerMoved(icon)]);
+        run(vec![button(true)]);
+        run(vec![button(false)]);
+        run(vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(ids[0]));
     }
 }

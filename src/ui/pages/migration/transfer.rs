@@ -345,7 +345,14 @@ fn options_card(ui: &mut Ui, form: &mut TransferForm, method: Method) {
             |ui| {
                 let label = format!("Bandwidth limit: {}", bandwidth_label(form.bandwidth));
                 form::field(ui, &[Run::plain(&label)], |ui| {
-                    form::range(ui, &mut form.bandwidth, 0.0, BANDWIDTH_MAX, BANDWIDTH_STEP);
+                    form::range(
+                        ui,
+                        &label,
+                        &mut form.bandwidth,
+                        0.0,
+                        BANDWIDTH_MAX,
+                        BANDWIDTH_STEP,
+                    );
                     help(ui, BANDWIDTH_HELP, false);
                 });
             },
