@@ -4,24 +4,28 @@
 //! destination and a SHA-256 re-check), and Storage (the store's space and the backups
 //! kept for restore). A drawer shows one package's details.
 
-use eframe::egui::{Align, Id, Layout, Sense, Ui, Vec2, vec2};
+use eframe::egui::{
+    Align, CornerRadius, Frame, Id, Layout, Margin, Rect, Sense, Stroke, Ui, Vec2, vec2,
+};
 
 use crate::application::services::workspace::{
     BackupSummary, ImportablePackage, PackageSummary, Storage, Validation, WorkspaceState,
     format_size,
 };
-use crate::ui::components::Lead;
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
 use crate::ui::components::form::{self, Input, Tab};
-use crate::ui::components::table::{Col, Table, td, td_badge, td_num, th, th_sort};
+use crate::ui::components::table::{
+    Col, T_MONO, Table, row_button, td, td_badge, td_num, th, th_sort,
+};
+use crate::ui::components::{Lead, dashed_rect};
 use crate::ui::components::{overlay, surface, text};
 use crate::ui::pages::{Confirmation, Intent, page_header};
 use crate::ui::theme;
 use crate::ui::theme::colors;
-use crate::ui::theme::icons::Icon;
+use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2};
-use crate::ui::theme::typography::{self, Face, Run, TextSpec};
+use crate::ui::theme::typography::{self, Run, TextSpec};
 
 const TITLE: &str = "Package Manager";
 const SUBTITLE: &str = "Encrypted migration packages on this PC, a drive or a network \
@@ -33,9 +37,13 @@ const FILTERS: [&str; 4] = ["All", "Valid", "Unverified", "Failed"];
 /// The search box: 260px wide (`style="width:260px"`).
 const SEARCH_WIDTH: f32 = 260.0;
 /// The chips sit 8 apart (`gap:8px` in the toolbar row).
-const CHIP_GAP: f32 = 8.0;
+const CHIP_GAP: f32 = 6.0;
+const TOOLBAR_GAP: f32 = 8.0;
 /// A found or backup row's icon tile: the mockup's `.ico` at 28px with a 15px glyph.
-const ROW_ICO: f32 = 28.0;
+const ROW_ICO: f32 = 32.0;
+/// A list row's height (name over caption) and its padding.
+const ROW_LINE: f32 = 36.0;
+const ROW_PAD: f32 = 10.0;
 const ROW_ICON: f32 = 15.0;
 /// The import rows' buttons, 12 from the text (`gap:12px`).
 const ROW_GAP: f32 = 12.0;
@@ -46,22 +54,30 @@ const EXPORT_MAX: f32 = 560.0;
 const BUTTON_ICON: f32 = 14.0;
 /// The table's export / delete icon buttons: 15px glyphs.
 const ACTION_ICON: f32 = 15.0;
+/// `.card-b{padding:16px}`.
+const CARD_PADDING: f32 = 16.0;
+/// A `.btn-s` sits 5px under the top of the 32px icon buttons it shares a line with.
+const BTN_DROP: f32 = 5.0;
+const ACTIONS_LINE: f32 = 33.0;
+/// `.dz`: radius 10, 24px padding and its 1px line, a 40px tile with a 20px icon.
+const DROP_RADIUS: u8 = 10;
+const DROP_PAD: i8 = 25;
+const DROP_TILE: f32 = 40.0;
+const DROP_ICON: f32 = 20.0;
 /// The drawer's header row and its 16px tile glyph (`drawer-h` `.ico`).
 const DRAWER_HEAD: f32 = 36.0;
 const DRAWER_ICO: f32 = 32.0;
 const DRAWER_ICON: f32 = 16.0;
+const DRAWER_CLOSE: f32 = 32.0;
 /// The drawer's `.kv` label column (160 by default).
 const KV_LABEL: f32 = 160.0;
 /// The storage legend's `.dot` and its row.
 const DOT: f32 = 8.0;
 const LEGEND_ROW: f32 = 16.0;
+const LEGEND_GAP: f32 = 14.0;
+const STORE_GAP: f32 = 12.0;
 /// A found or backup row's name: 13px, 600 (`b style="font-size:13px"`).
 const ROW_NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
-/// `.t-mono` at the `.kv`'s 13px size.
-const BODY_MONO: TextSpec = TextSpec {
-    face: Face::Mono,
-    ..typography::T_BODY13
-};
 /// The import tab's simulated file-picker card (`dz`).
 const DROP_TITLE: &str = "Import a .mxpkg file";
 const DROP_NOTE: &str = "File picking is simulated here. Packages found on connected \
@@ -212,33 +228,30 @@ pub fn show(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState) -> Option
 /// The Library tab: the search, the filter chips, and the packages table.
 fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     let p = theme::palette(ui);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, CHIP_GAP);
-        Input::new(&mut view.query)
-            .placeholder("Search packages")
-            .width(SEARCH_WIDTH)
-            .show(ui);
-        surface::wrap_row(ui, CHIP_GAP, FILTERS.len(), |i, ui| {
+    surface::wrap_row(ui, TOOLBAR_GAP, 2, |part, ui| {
+        if part == 0 {
+            Input::new(&mut view.query)
+                .placeholder("Search packages")
+                .width(SEARCH_WIDTH)
+                .search()
+                .show(ui);
+            return;
+        }
+        ui.spacing_mut().item_spacing.x = CHIP_GAP;
+        for (i, label) in FILTERS.iter().enumerate() {
             let n = if i == 0 {
                 ws.packages.len()
             } else {
-                ws.packages
-                    .iter()
-                    .filter(|p| {
-                        matches(
-                            &PackagesView {
-                                filter: i,
-                                ..PackagesView::default()
-                            },
-                            p,
-                        )
-                    })
-                    .count()
+                let only = PackagesView {
+                    filter: i,
+                    ..PackagesView::default()
+                };
+                ws.packages.iter().filter(|p| matches(&only, p)).count()
             };
-            if badge::chip_count(ui, FILTERS[i], &n.to_string(), view.filter == i).clicked() {
+            if badge::chip_tally(ui, label, &n.to_string(), view.filter == i).clicked() {
                 view.filter = i;
             }
-        });
+        }
     });
     let list = rows(ws, view);
     let mut opened: Option<String> = None;
@@ -250,17 +263,6 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
     let mut to_export: Option<usize> = None;
     surface::card(ui, |ui| {
         surface::card_body(ui, true, |ui| {
-            if list.is_empty() {
-                surface::empty(
-                    ui,
-                    Icon::Package,
-                    Tone::Neutral,
-                    "No packages",
-                    "Create a package with New Migration or import one from a drive.",
-                    |_| {},
-                );
-                return;
-            }
             // Columns: Package, Source, Size, Created, Encryption, Validation, actions.
             Table::new(
                 &[
@@ -270,7 +272,7 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
                     Col::AUTO,
                     Col::AUTO,
                     Col::AUTO,
-                    Col::AUTO,
+                    Col::AUTO.right(),
                 ],
                 list.len(),
             )
@@ -316,7 +318,7 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
                     let pkg = list[r];
                     match c {
                         0 => {
-                            if button::link(ui, &pkg.name, 13.0, p.text, false).clicked() {
+                            if row_button(ui, &pkg.name).clicked() {
                                 opened = Some(pkg.id.clone());
                             }
                             text::text(ui, typography::T_CAP, p.text3, &items_caption(pkg));
@@ -338,39 +340,57 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
                             td_badge(ui, tone, Some(icon), label);
                         }
                         _ => {
-                            // `right_to_left` draws the last child leftmost: the mockup
-                            // reads Validate, Export, Delete left to right.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = SPACE_2;
-                                if button::icon_button(ui, Icon::Trash, ACTION_ICON).clicked() {
-                                    *intent = Some(Intent::Confirm(Confirmation::DeletePackage(
-                                        pkg.id.clone(),
-                                    )));
-                                }
-                                let export = button::icon_button(ui, Icon::Upload, ACTION_ICON);
-                                export.widget_info(|| {
-                                    eframe::egui::WidgetInfo::labeled(
-                                        eframe::egui::Role::Button,
-                                        true,
-                                        format!("Export {}", pkg.name),
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width(), ACTIONS_LINE),
+                                Layout::left_to_right(Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                        ui.add_space(BTN_DROP);
+                                        if Button::new("Validate").small().show(ui).clicked() {
+                                            *intent = Some(Intent::ValidatePackage(pkg.id.clone()));
+                                        }
+                                    });
+                                    let export = button::named_icon_button(
+                                        ui,
+                                        Icon::Upload,
+                                        ACTION_ICON,
+                                        &format!("Export {}", pkg.name),
+                                        "Export",
+                                    );
+                                    if export.clicked() {
+                                        to_export = ws.packages.iter().position(|q| q.id == pkg.id);
+                                    }
+                                    if button::named_icon_button(
+                                        ui,
+                                        Icon::Trash,
+                                        ACTION_ICON,
+                                        &format!("Delete {}", pkg.name),
+                                        "Delete",
                                     )
-                                });
-                                if export.clicked() {
-                                    view.export_pkg = ws
-                                        .packages
-                                        .iter()
-                                        .position(|q| q.id == pkg.id)
-                                        .unwrap_or(0);
-                                    to_export = Some(r);
-                                }
-                                if Button::new("Validate").small().show(ui).clicked() {
-                                    *intent = Some(Intent::ValidatePackage(pkg.id.clone()));
-                                }
-                            });
+                                    .clicked()
+                                    {
+                                        *intent = Some(Intent::Confirm(
+                                            Confirmation::DeletePackage(pkg.id.clone()),
+                                        ));
+                                    }
+                                },
+                            );
                         }
                     }
                 },
             );
+            if list.is_empty() {
+                surface::empty(
+                    ui,
+                    Icon::Package,
+                    Tone::Neutral,
+                    "No packages",
+                    "Create a package with New Migration or import one from a drive.",
+                    |_| {},
+                );
+            }
         });
     });
     if let Some(key) = sorted {
@@ -399,29 +419,15 @@ fn toggle_sort(view: &mut PackagesView, key: usize) {
 /// The Import tab: the simulated drop zone, the files found on connected storage, and
 /// the Unverified note.
 fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
-    surface::card(ui, |ui| {
-        surface::card_body(ui, false, |ui| {
-            surface::empty(
-                ui,
-                Icon::Download,
-                Tone::Neutral,
-                DROP_TITLE,
-                DROP_NOTE,
-                |_| {},
-            );
-        });
-    });
+    drop_zone(ui);
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Found on connected storage");
         });
-        surface::card_body(ui, true, |ui| {
+        surface::card_body(ui, false, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (n, f) in ws.importable.iter().enumerate() {
-                if n > 0 {
-                    surface::hr(ui);
-                }
-                found_row(ui, f, intent);
+            for f in &ws.importable {
+                list_row(ui, |ui| found_row(ui, f, intent));
             }
         });
     });
@@ -430,27 +436,62 @@ fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     });
 }
 
+/// The drop zone (`.dz`): a dashed `surface2` box around a centered 40px tile, the
+/// title and the note, 8 apart.
+fn drop_zone(ui: &mut Ui) {
+    let p = theme::palette(ui);
+    let response = Frame::new()
+        .fill(p.surface2)
+        .corner_radius(CornerRadius::same(DROP_RADIUS))
+        // 24px of padding inside the 1px the dashed line takes.
+        .inner_margin(Margin::same(DROP_PAD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, SPACE_2);
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(DROP_TILE), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(DROP_RADIUS), p.surface);
+                let icon = Rect::from_center_size(rect.center(), Vec2::splat(DROP_ICON));
+                icons::paint(ui.painter(), icon, Icon::Download, p.text);
+                let bold = typography::T_BODY.with_weight(typography::BOLD);
+                text::text(ui, bold, p.text, DROP_TITLE);
+                text::text(ui, typography::T_SUB, p.text2, DROP_NOTE);
+            });
+        });
+    let rect = response.response.rect.shrink(0.5);
+    let line = Stroke::new(1.0, p.border2);
+    dashed_rect(ui.painter(), rect, f32::from(DROP_RADIUS), line);
+}
+
+/// A list row in a card: 10px above and below, and a line under it.
+fn list_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(ROW_PAD);
+    let inner = surface::row(ui, ROW_LINE, ROW_GAP, add);
+    ui.add_space(ROW_PAD);
+    surface::hr(ui);
+    inner
+}
+
 /// One found file's row: an icon tile, name and `where · size`, then Import.
 fn found_row(ui: &mut Ui, f: &ImportablePackage, intent: &mut Option<Intent>) {
     let p = theme::palette(ui);
-    surface::row(ui, ROW_ICO, ROW_GAP, |ui| {
-        surface::ico(ui, Tone::Neutral, Icon::Package, ROW_ICO, ROW_ICON);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            text::text(ui, ROW_NAME, p.text, &f.name);
-            let caption = format!("{} · {}", f.location, format_size(f.size_mb));
-            text::text(ui, typography::T_CAP, p.text3, &caption);
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if Button::new(if f.imported { "Imported" } else { "Import" })
-                .small()
-                .enabled(!f.imported)
-                .show(ui)
-                .clicked()
-            {
-                *intent = Some(Intent::ImportPackage(f.id.clone()));
-            }
-        });
+    surface::ico(ui, Tone::Neutral, Icon::Package, ROW_ICO, ROW_ICON);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        text::text(ui, ROW_NAME, p.text, &f.name);
+        let caption = format!("{} · {}", f.location, format_size(f.size_mb));
+        text::text(ui, typography::T_CAP, p.text3, &caption);
+    });
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if Button::new(if f.imported { "Imported" } else { "Import" })
+            .small()
+            .enabled(!f.imported)
+            .show(ui)
+            .clicked()
+        {
+            *intent = Some(Intent::ImportPackage(f.id.clone()));
+        }
     });
 }
 
@@ -465,49 +506,53 @@ fn export_tab(
     let p = theme::palette(ui);
     surface::card(ui, |ui| {
         surface::card_body(ui, false, |ui| {
-            ui.set_max_width(EXPORT_MAX);
-            ui.spacing_mut().item_spacing = vec2(0.0, EXPORT_GAP);
-            let labels: Vec<String> = ws
-                .packages
-                .iter()
-                .map(|p| format!("{} ({})", p.name, format_size(p.size_mb)))
-                .collect();
-            let options: Vec<&str> = labels.iter().map(String::as_str).collect();
-            let none = options.is_empty();
-            form::field(ui, &[Run::plain("Package")], |ui| {
-                let mut picked = view.export_pkg.min(options.len().saturating_sub(1));
-                if form::select(ui, "ex-pkg", &mut picked, &options, None, !none).changed() {
-                    view.export_pkg = picked;
-                }
-            });
-            form::field(ui, &[Run::plain("Export to")], |ui| {
-                let mut to = view.export_to;
-                if form::select(ui, "ex-to", &mut to, &EXPORT_TO, None, true).changed() {
-                    view.export_to = to;
-                }
-            });
-            form::check(
-                ui,
-                &mut view.verify,
-                &[Run::plain("Verify the exported copy with SHA-256")],
-                true,
-            );
-            surface::row(ui, 32.0, SPACE_2, |ui| {
-                if Button::new("Export package")
-                    .icon(Icon::Upload, BUTTON_ICON)
-                    .primary()
-                    .enabled(!none)
-                    .show(ui)
-                    .clicked()
-                    && let Some(pkg) = ws.packages.get(view.export_pkg)
-                {
-                    *intent = Some(Intent::ExportPackage {
-                        id: pkg.id.clone(),
-                        to: EXPORT_TO[view.export_to].to_owned(),
-                        verify: view.verify,
-                    });
-                }
-                text::text(ui, typography::T_CAP, p.text3, EXPORT_NOTE);
+            let width = ui.available_width().min(EXPORT_MAX - 2.0 * CARD_PADDING);
+            let column = Layout::top_down(Align::Min);
+            ui.allocate_ui_with_layout(vec2(width, 0.0), column, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing = vec2(0.0, EXPORT_GAP);
+                let labels: Vec<String> = ws
+                    .packages
+                    .iter()
+                    .map(|p| format!("{} ({})", p.name, format_size(p.size_mb)))
+                    .collect();
+                let options: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let none = options.is_empty();
+                form::field(ui, &[Run::plain("Package")], |ui| {
+                    let mut picked = view.export_pkg.min(options.len().saturating_sub(1));
+                    if form::select(ui, "ex-pkg", &mut picked, &options, None, !none).changed() {
+                        view.export_pkg = picked;
+                    }
+                });
+                form::field(ui, &[Run::plain("Export to")], |ui| {
+                    let mut to = view.export_to;
+                    if form::select(ui, "ex-to", &mut to, &EXPORT_TO, None, true).changed() {
+                        view.export_to = to;
+                    }
+                });
+                form::check(
+                    ui,
+                    &mut view.verify,
+                    &[Run::plain("Verify the exported copy with SHA-256")],
+                    true,
+                );
+                surface::row(ui, 32.0, SPACE_2, |ui| {
+                    if Button::new("Export package")
+                        .icon(Icon::Upload, BUTTON_ICON)
+                        .primary()
+                        .enabled(!none)
+                        .show(ui)
+                        .clicked()
+                        && let Some(pkg) = ws.packages.get(view.export_pkg)
+                    {
+                        *intent = Some(Intent::ExportPackage {
+                            id: pkg.id.clone(),
+                            to: EXPORT_TO[view.export_to].to_owned(),
+                            verify: view.verify,
+                        });
+                    }
+                    text::text(ui, typography::T_CAP, p.text3, EXPORT_NOTE);
+                });
             });
         });
     });
@@ -527,7 +572,7 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
             });
         });
         surface::card_body(ui, false, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, LEGEND_ROW);
+            ui.spacing_mut().item_spacing = vec2(0.0, STORE_GAP);
             let segments = [
                 (segment(&storage, storage.packages_mb), colors::INFO),
                 (segment(&storage, storage.backups_mb), colors::SUCCESS),
@@ -538,7 +583,7 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
                 ),
             ];
             surface::stack(ui, &segments);
-            surface::wrap_row(ui, LEGEND_ROW, segments.len(), |i, ui| {
+            surface::wrap_row(ui, LEGEND_GAP, segments.len(), |i, ui| {
                 let (color, label, size) = match i {
                     0 => (colors::INFO, "Packages", storage.packages_mb),
                     1 => (colors::SUCCESS, "Backups", storage.backups_mb),
@@ -548,8 +593,8 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
                 surface::row(ui, LEGEND_ROW, 4.0, |ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(DOT), Sense::hover());
                     ui.painter().circle_filled(rect.center(), DOT / 2.0, color);
-                    let caption = format!("{} {}", label, format_size(size));
-                    text::text(ui, typography::T_CAP, p.text3, &caption);
+                    text::text(ui, typography::T_CAP, p.text3, label);
+                    text::text(ui, typography::T_CAP, p.text3, &format_size(size));
                 });
             });
         });
@@ -558,13 +603,10 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Backups kept for restore");
         });
-        surface::card_body(ui, true, |ui| {
+        surface::card_body(ui, false, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (n, b) in ws.backups.iter().enumerate() {
-                if n > 0 {
-                    surface::hr(ui);
-                }
-                if let Some(next) = backup_row(ui, b) {
+            for b in &ws.backups {
+                if let Some(next) = list_row(ui, |ui| backup_row(ui, b)) {
                     intent = Some(next);
                 }
             }
@@ -582,25 +624,23 @@ fn segment(storage: &Storage, mb: u64) -> f32 {
 fn backup_row(ui: &mut Ui, b: &BackupSummary) -> Option<Intent> {
     let p = theme::palette(ui);
     let mut intent = None;
-    surface::row(ui, ROW_ICO, ROW_GAP, |ui| {
-        surface::ico(ui, Tone::Neutral, Icon::Archive, ROW_ICO, ROW_ICON);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            text::text(ui, ROW_NAME, p.text, &b.name);
-            text::text(ui, typography::T_CAP, p.text3, &b.text);
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Review only lists the files first; nothing is deleted automatically
-            // (the mockup's info toast).
-            if Button::new("Review").small().show(ui).clicked() {
-                intent = Some(Intent::Inform(REVIEW_NOTE));
-            }
-            let tone = match b.label {
-                "Kept" => Tone::Ok,
-                _ => Tone::Warn,
-            };
-            badge::badge(ui, tone, None, b.label);
-        });
+    surface::ico(ui, Tone::Neutral, Icon::Archive, ROW_ICO, ROW_ICON);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        text::text(ui, ROW_NAME, p.text, &b.name);
+        text::text(ui, typography::T_CAP, p.text3, &b.text);
+    });
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // Review only lists the files first; nothing is deleted automatically
+        // (the mockup's info toast).
+        if Button::new("Review").small().show(ui).clicked() {
+            intent = Some(Intent::Inform(REVIEW_NOTE));
+        }
+        let tone = match b.label {
+            "Kept" => Tone::Ok,
+            _ => Tone::Warn,
+        };
+        badge::badge(ui, tone, None, b.label);
     });
     intent
 }
@@ -620,7 +660,7 @@ fn drawer(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState) -> Option<I
     let response = overlay::drawer(ui.ctx(), Id::unique("package-details"), |ui| {
         overlay::drawer_header(ui, DRAWER_HEAD, |ui| {
             surface::ico(ui, Tone::Neutral, Icon::Package, DRAWER_ICO, DRAWER_ICON);
-            let width = ui.available_width() - SPACE_2 - DRAWER_ICON;
+            let width = ui.available_width() - SPACE_2 - DRAWER_CLOSE;
             ui.allocate_ui_with_layout(
                 vec2(width, DRAWER_HEAD),
                 Layout::top_down(Align::Min),
@@ -632,7 +672,11 @@ fn drawer(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState) -> Option<I
                     text::text(ui, typography::T_CAP, p.text3, &caption);
                 },
             );
-            if button::icon_button(ui, Icon::X, DRAWER_ICON).clicked() {
+            let x = button::icon_button(ui, Icon::X, DRAWER_ICON);
+            x.widget_info(|| {
+                eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, "Close")
+            });
+            if x.clicked() {
                 close = true;
             }
         });
@@ -645,12 +689,12 @@ fn drawer(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState) -> Option<I
                 kv.text("Source", &pkg.source);
                 kv.text("Created", &pkg.created);
                 kv.row("Location", |ui| {
-                    text::text(ui, BODY_MONO, p.text, &pkg.location);
+                    text::text(ui, T_MONO, p.text, &pkg.location);
                 });
                 kv.text("Encryption", "AES-256-GCM, Argon2id");
                 kv.text("Compatibility", &pkg.compatibility);
                 kv.row("Package hash", |ui| {
-                    text::text(ui, BODY_MONO, p.text, &pkg.hash);
+                    text::text(ui, T_MONO, p.text, &pkg.hash);
                 });
             });
         });
@@ -916,10 +960,14 @@ mod tests {
         for label in [
             STORE_PATH,
             "Capacity 1.0 TB",
-            "Packages 98.0 GB",
-            "Backups 76.6 GB",
-            "Other files 209.0 GB",
-            "Available 640.4 GB",
+            "Packages",
+            "98.0 GB",
+            "Backups",
+            "76.6 GB",
+            "Other files",
+            "209.0 GB",
+            "Available",
+            "640.4 GB",
             "Backups kept for restore",
             "MX-2039 destination backup",
             "WORKSTATION-NEW \u{b7} 14.2 GB \u{b7} expires in 24 days",
@@ -1187,5 +1235,180 @@ mod tests {
             .iter()
             .find(|r| (r.rect.height() - 10.0).abs() < 0.5 && r.rect.width() > PAGE / 2.0);
         assert!(stack.is_some(), "no storage stack");
+    }
+
+    // ---- edge boxes --------------------------------------------------------
+
+    fn painted(view: &mut PackagesView, ws: &WorkspaceState) -> Vec<Shape> {
+        let ctx = ctx();
+        run(&ctx, view, ws, vec![]);
+        let (out, _) = run(&ctx, view, ws, vec![]);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    fn assert_boxes(what: &str, shapes: &[Shape], boxes: &[[f32; 4]]) {
+        let painted = rects(shapes);
+        for &want in boxes {
+            let found = painted.iter().any(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(want)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            });
+            assert!(found, "{what}: no rect {want:?}");
+        }
+    }
+
+    /// Edge (`board_probe.py Packages.dc.html 1176`, one `ui.pkgTab` per tab): boxes to
+    /// 0.1.
+    #[test]
+    fn package_tabs_match_edge() {
+        let ws = ws();
+        let cases: [(usize, &[[f32; 4]]); 4] = [
+            (
+                0,
+                &[
+                    // The toolbar on one line: the search, then the four chips.
+                    [0.0, 130.0, 260.0, 32.0],
+                    [268.0, 133.0, 49.63, 26.0],
+                    [496.13, 133.0, 68.39, 26.0],
+                    // The table card, a row's badges and its three actions.
+                    [0.0, 182.0, 1152.0, 324.0],
+                    [667.5, 238.5, 117.16, 20.0],
+                    [830.47, 238.5, 60.16, 20.0],
+                    [1003.19, 237.5, 71.81, 28.0],
+                    [1075.0, 232.5, 32.0, 32.0],
+                    [1107.0, 232.5, 32.0, 32.0],
+                ],
+            ),
+            (
+                1,
+                &[
+                    [0.0, 130.0, 1152.0, 144.0],
+                    [556.0, 155.0, 40.0, 40.0],
+                    [0.0, 294.0, 1152.0, 182.0],
+                    [17.0, 357.0, 32.0, 32.0],
+                    [1072.34, 359.0, 62.66, 28.0],
+                    [1072.34, 416.0, 62.66, 28.0],
+                    [0.0, 496.0, 1152.0, 44.0],
+                ],
+            ),
+            (
+                2,
+                &[
+                    [0.0, 130.0, 1152.0, 242.0],
+                    [17.0, 173.0, 528.0, 32.0],
+                    [17.0, 245.0, 528.0, 32.0],
+                    [17.0, 292.0, 16.0, 16.0],
+                    [17.0, 323.0, 143.5, 32.0],
+                ],
+            ),
+            (
+                3,
+                &[
+                    [0.0, 130.0, 1152.0, 106.0],
+                    [17.0, 181.0, 1118.0, 10.0],
+                    [0.0, 256.0, 1152.0, 239.0],
+                    [17.0, 319.0, 32.0, 32.0],
+                    [1014.08, 325.0, 42.33, 20.0],
+                    [1068.41, 321.0, 66.59, 28.0],
+                    [1068.41, 435.0, 66.59, 28.0],
+                ],
+            ),
+        ];
+        for (tab, boxes) in cases {
+            let view = &mut PackagesView {
+                tab,
+                ..PackagesView::default()
+            };
+            let shapes = painted(view, ws.state());
+            assert_boxes(TABS[tab], &shapes, boxes);
+            if tab == 0 {
+                // Rects miss the text: the Source column's left edge and the
+                // right-aligned Size column's right one.
+                let find = |label: &str| crate::ui::pages::test_support::text(&shapes, label);
+                let source = find("WORKSTATION-OLD").min.x;
+                assert!((source - 243.89).abs() <= 0.1, "{source}");
+                let size = find("40.2 GB").max.x;
+                assert!((size - 480.70).abs() <= 0.1, "{size}");
+            }
+        }
+    }
+
+    /// Edge with a drawer open (`--replace "open: ''" "open: 'p1'"`): 460 wide against
+    /// the window's right edge, nothing past it, and the location in 12px mono.
+    #[test]
+    fn package_drawer_matches_edge() {
+        let ws = ws();
+        let view = &mut PackagesView {
+            open: Some(ws.state().packages[0].id.clone()),
+            ..PackagesView::default()
+        };
+        let s = painted(view, ws.state());
+        // The test window is 312 wider than the page.
+        let left = PAGE + 312.0 - 460.0;
+        assert_boxes(
+            "drawer",
+            &s,
+            &[
+                [left + 17.0, 81.0, 60.16, 20.0],
+                [left + 17.0, 117.0, 427.0, 62.0],
+                // The footer, 44px up from the window's foot.
+                [left + 298.88, 2956.0, 75.81, 32.0],
+                [left + 382.69, 2956.0, 61.31, 32.0],
+            ],
+        );
+        let find = |label: &str| crate::ui::pages::test_support::text(&s, label);
+        let location = find("E:\\MigrateX\\packages").width();
+        assert!((location - 144.0).abs() <= 0.1, "{location}");
+    }
+
+    /// Edge with a search nothing matches (`--replace "q: ''" "q: 'zzz'"`): the header
+    /// stays and the empty state sits under it, the card 214 high.
+    #[test]
+    fn empty_library_matches_edge() {
+        let ws = ws();
+        let view = &mut PackagesView {
+            query: "zzz".into(),
+            ..PackagesView::default()
+        };
+        let s = painted(view, ws.state());
+        assert_boxes("empty", &s, &[[0.0, 182.0, 1152.0, 214.0]]);
+        crate::ui::pages::test_support::text(&s, "Encryption");
+    }
+
+    /// A row's Export picks that row's package, however the table is filtered and
+    /// sorted, and opens the Export tab.
+    #[test]
+    fn a_rows_export_picks_that_package() {
+        use eframe::egui::{Event, Modifiers, PointerButton};
+        let ws = ws();
+        let state = ws.state();
+        // Only the failed package is listed, so its row is the first.
+        let view = &mut PackagesView {
+            filter: 3,
+            ..PackagesView::default()
+        };
+        let failed = state
+            .packages
+            .iter()
+            .position(|p| p.validation == Validation::Failed)
+            .expect("fixture has a failed package");
+        assert_ne!(failed, 0, "the row number must differ from the position");
+        let at = pos2(1091.0, 248.5);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let ctx = ctx();
+        run(&ctx, view, state, vec![]);
+        run(&ctx, view, state, vec![]);
+        for event in [Event::PointerMoved(at), button(true), button(false)] {
+            run(&ctx, view, state, vec![event]);
+        }
+        assert_eq!((view.tab, view.export_pkg), (2, failed));
     }
 }
