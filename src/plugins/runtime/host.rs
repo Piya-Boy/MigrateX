@@ -7,10 +7,12 @@
 //! timeout even when the plugin stops reading, and anything but the awaited reply or a
 //! notification (which is ignored) stops the plugin. The host offers plugins no methods.
 //!
-//! **Not contained yet**: the process runs with the user's own rights, without CPU or
-//! memory limits, and processes it starts itself are not stopped with it. Those need
-//! the operating system (`SECURITY.md` §9.3, the next slice), so nothing may launch a
-//! plugin before they exist.
+//! The process is started through a [`ProcessContainer`], which holds it and what it
+//! starts to the plugin's CPU and memory limits, and ends them all when the host stops.
+//!
+//! **Not sandboxed yet**: the process keeps the user's own rights, so it can read and
+//! change what the user can. Restricting them is the next slice (`SECURITY.md` §9.3),
+//! and nothing may launch a plugin before it exists.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -24,6 +26,7 @@ use serde_json::Value;
 
 use super::{MAX_FRAME_BYTES, Message, Method, RequestId, RpcError, decode, encode};
 use crate::domain::entities::plugin::{Plugin, PluginRuntime};
+use crate::platform::abstraction::{Contained, ProcessContainer};
 
 /// Why a plugin could not be started or called.
 #[derive(Debug)]
@@ -77,6 +80,8 @@ fn is_script(program: &Path) -> bool {
 /// A running plugin. Dropping it stops the process.
 pub struct PluginHost {
     child: Child,
+    /// Ends the whole process tree when dropped; `None` once stopped.
+    guard: Option<Box<dyn Send>>,
     /// `None` once stopped.
     pipes: Option<Pipes>,
     timeout: Duration,
@@ -91,13 +96,14 @@ struct Pipes {
 }
 
 impl PluginHost {
-    /// Starts `program`, the installed executable of `plugin`, in its storage `folder`.
-    /// Each call to it may take `timeout`.
+    /// Starts `program`, the installed executable of `plugin`, in its storage `folder`,
+    /// held to the plugin's limits by `container`. Each call to it may take `timeout`.
     pub fn start(
         plugin: &Plugin,
         program: &Path,
         folder: &Path,
         timeout: Duration,
+        container: &dyn ProcessContainer,
     ) -> Result<Self, HostError> {
         if !plugin.is_enabled() {
             return Err(HostError::NotEnabled);
@@ -124,13 +130,16 @@ impl PluginHost {
         if let Some(root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", root);
         }
-        let mut child = command.spawn().map_err(HostError::Start)?;
+        let Contained { mut child, guard } = container
+            .spawn_contained(&mut command, plugin.limits())
+            .map_err(HostError::Start)?;
         let pipes = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => Pipes::open(stdin, stdout).map_err(HostError::Start),
             _ => Err(HostError::Closed),
         };
         let mut host = Self {
             child,
+            guard: Some(guard),
             pipes: None,
             timeout,
             next_id: 0,
@@ -161,9 +170,10 @@ impl PluginHost {
         reply
     }
 
-    /// Ends the process and collects it.
+    /// Ends the process and what it started, and collects it.
     fn stop(&mut self) {
         self.pipes = None;
+        self.guard = None;
         // Both fail only when the process has already ended and been collected.
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -254,7 +264,8 @@ impl Pipes {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
 
     use serde_json::json;
 
@@ -375,9 +386,40 @@ fn main() {
         plugin
     }
 
+    /// Starts without limits, which the platform's own tests cover, and records what
+    /// the host asked for and whether it let go of the guard.
+    #[derive(Default)]
+    struct FakeContainer {
+        limits: std::sync::Mutex<Option<ResourceLimits>>,
+        released: Arc<AtomicBool>,
+    }
+
+    struct Guard(Arc<AtomicBool>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl ProcessContainer for FakeContainer {
+        fn spawn_contained(
+            &self,
+            command: &mut Command,
+            limits: ResourceLimits,
+        ) -> io::Result<Contained> {
+            *self.limits.lock().expect("limits") = Some(limits);
+            Ok(Contained {
+                child: command.spawn()?,
+                guard: Box::new(Guard(self.released.clone())),
+            })
+        }
+    }
+
     fn start(folder: &Path, timeout: Duration) -> PluginHost {
         let plugin = plugin(PluginRuntime::ExternalProcess, true);
-        PluginHost::start(&plugin, fake(), folder, timeout).expect("start")
+        let container = FakeContainer::default();
+        PluginHost::start(&plugin, fake(), folder, timeout, &container).expect("start")
     }
 
     fn call(host: &mut PluginHost, method: &str) -> Result<Value, HostError> {
@@ -491,7 +533,14 @@ fn main() {
     fn only_an_enabled_process_plugin_with_a_real_program_starts() {
         let folder = tempfile::tempdir().expect("tempdir");
         let start = |plugin: &Plugin, program: &Path| {
-            PluginHost::start(plugin, program, folder.path(), TIMEOUT).err()
+            PluginHost::start(
+                plugin,
+                program,
+                folder.path(),
+                TIMEOUT,
+                &FakeContainer::default(),
+            )
+            .err()
         };
         let good = plugin(PluginRuntime::ExternalProcess, true);
         let disabled = plugin(PluginRuntime::ExternalProcess, false);
@@ -537,5 +586,28 @@ fn main() {
         let id = RequestId::Number(1);
         let reply = pipes.exchange(String::new(), &id, Instant::now());
         assert!(matches!(reply, Err(HostError::Timeout)), "{reply:?}");
+    }
+
+    #[test]
+    fn the_plugins_limits_apply_until_the_host_stops_the_plugin() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let plugin = plugin(PluginRuntime::ExternalProcess, true);
+        let container = FakeContainer::default();
+        let released = || container.released.load(Ordering::SeqCst);
+        let mut host = PluginHost::start(
+            &plugin,
+            fake(),
+            folder.path(),
+            Duration::from_secs(2),
+            &container,
+        )
+        .expect("start");
+        let asked = *container.limits.lock().expect("limits");
+        assert_eq!(asked, Some(plugin.limits()));
+        call(&mut host, "echo").expect("echo");
+        assert!(!released());
+        // While the host still exists: what the plugin started must not outlive this.
+        call(&mut host, "hang").expect_err("timeout");
+        assert!(released());
     }
 }

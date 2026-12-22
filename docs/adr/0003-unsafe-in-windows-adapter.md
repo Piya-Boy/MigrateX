@@ -63,3 +63,11 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 - The call waits for each top-level window in turn, up to the timeout, so the worst case is 5 s times the number of top-level windows. It runs on the restore thread, never the UI thread, and cannot be cancelled once started.
 - Unit tests never broadcast: the test store uses a stand-in. An ignored host test sends the real broadcast and is run by hand.
 - Added `windows-sys` feature: `Win32_UI_WindowsAndMessaging`.
+
+## Amendment (2026-12-22): job objects for plugin processes
+
+- `unsafe` code may also live in `src/platform/windows/job.rs`, which holds a plugin process and what it starts to CPU and memory limits (`SECURITY.md` §9.3): `CreateJobObjectW`, `SetInformationJobObject`, `AssignProcessToJobObject`, and, to resume the process after it joined the job, `CreateToolhelp32Snapshot`, `Thread32First`, `Thread32Next`, `OpenThread`, `ResumeThread`. Tests also call `QueryInformationJobObject`.
+- Handles are owned by `std`'s `OwnedHandle`, which closes them.
+- The thread snapshot lists the threads of every process; only those owned by the new process are opened, with `THREAD_SUSPEND_RESUME` alone. It exists because `std` does not return the main thread's handle, and its attribute-list API, which could name the job at creation, is unstable.
+- A job limits resources. It does not restrict what the process may access.
+- Added `windows-sys` features: `Win32_Security` (required by `CreateJobObjectW`), `Win32_System_Diagnostics_ToolHelp`, `Win32_System_JobObjects`, `Win32_System_Threading`.

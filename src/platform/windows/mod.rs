@@ -3,6 +3,7 @@
 mod applications;
 mod diagnostics;
 mod environment;
+mod job;
 mod registry;
 mod system;
 
@@ -17,7 +18,7 @@ use crate::platform::abstraction::{PlatformAdapter, PlatformCapability, Platform
 use registry::RegistryError;
 
 /// The platform adapter for the local Windows device (`ARCHITECTURE.md` §4). Every
-/// operation only reads.
+/// [`PlatformAdapter`] operation only reads.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowsAdapter;
 
