@@ -4,21 +4,24 @@
 //! plugins) and Restore defaults go through a confirmation first, and the theme select
 //! turns the whole app light, dark or system like the top bar's theme menu.
 
+use std::sync::LazyLock;
+
 use eframe::egui::{
-    Align, CornerRadius, Layout, Rect, Sense, ThemePreference, Ui, UiBuilder, pos2, vec2,
+    Align, Context, CornerRadius, Id, Layout, Rect, ScrollArea, Sense, ThemePreference, Ui,
+    UiBuilder, pos2, vec2,
 };
 
 use crate::application::services::workspace::{Setting, SettingFlag, WorkspaceState};
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
 use crate::ui::components::form::{self, Input, Item};
-use crate::ui::components::{surface, text};
+use crate::ui::components::{overlay, surface, text};
 use crate::ui::pages::dashboard::layout::WidgetId;
 use crate::ui::pages::{Confirmation, Intent, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2};
-use crate::ui::theme::typography::{self, Run, TextSpec};
+use crate::ui::theme::typography::{self, Face, Run, TextSpec};
 
 const TITLE: &str = "Settings";
 const SUBTITLE: &str = "Changes apply immediately and are saved on this PC. Nothing here \
@@ -54,6 +57,13 @@ const BRAND_TEXT: TextSpec = TextSpec::new(16.0, 20.0, 600.0);
 const KV_LABEL: f32 = 160.0;
 /// The About card's `gap:12px`, and its name (20) over its line (18).
 const ABOUT_GAP: f32 = 12.0;
+/// The license notices, and the share of the window's height they scroll in.
+const LICENSE_TEXT: TextSpec = TextSpec {
+    face: Face::Mono,
+    ..TextSpec::new(11.0, LICENSE_LINE, 400.0)
+};
+const LICENSE_LINE: f32 = 16.0;
+const LICENSES_HEIGHT: f32 = 0.6;
 const BRAND_LINES: f32 = 38.0;
 /// The row `.opt` radios of the Destination agent card sit 8 apart.
 const OPT_GAP: f32 = 8.0;
@@ -131,6 +141,8 @@ const AGENT_MODES: [(&str, &str); 3] = [
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsView {
     pub section: usize,
+    /// The third-party license notices are open (Q-006).
+    pub licenses: bool,
 }
 
 pub fn show(
@@ -220,7 +232,7 @@ fn sections(ui: &mut Ui, view: &mut SettingsView) {
 /// The right cards column: each section's cards, 16 apart. Connections shows two.
 fn cards(
     ui: &mut Ui,
-    view: &SettingsView,
+    view: &mut SettingsView,
     ws: &WorkspaceState,
     layout: &crate::ui::pages::dashboard::layout::Layout,
     intent: &mut Option<Intent>,
@@ -241,7 +253,7 @@ fn cards(
             7 => backups(ui, ws, intent),
             8 => plugins(ui, ws, intent),
             9 => diagnostics(ui, ws, intent),
-            10 => about(ui),
+            10 => about(ui, &mut view.licenses),
             _ => {}
         }
     });
@@ -944,8 +956,41 @@ fn widget_row(
     });
 }
 
+/// What is compiled into this program and its license texts, written by
+/// `scripts/gen_notices.py`.
+const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.txt");
+static NOTICE_LINES: LazyLock<Vec<&str>> = LazyLock::new(|| NOTICES.lines().collect());
+const LICENSES_TITLE: &str = "Third-party licenses";
+
+/// The notices in a large dialog. Only the lines in view are laid out.
+fn licenses_dialog(ctx: &Context, open: &mut bool) {
+    let mut close = false;
+    let response = overlay::modal(ctx, Id::unique("settings-licenses"), true, |ui| {
+        overlay::modal_header(ui, Tone::Info, Icon::Info, LICENSES_TITLE);
+        overlay::modal_body(ui, |ui| {
+            let p = theme::palette(ui);
+            let height = ui.ctx().content_rect().height() * LICENSES_HEIGHT;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ScrollArea::vertical()
+                .max_height(height)
+                .auto_shrink([false, true])
+                .show_rows(ui, LICENSE_LINE, NOTICE_LINES.len(), |ui, rows| {
+                    for line in &NOTICE_LINES[rows] {
+                        text::text(ui, LICENSE_TEXT, p.text2, line);
+                    }
+                });
+        });
+        overlay::modal_footer(ui, |ui| {
+            close |= Button::new("Close").show(ui).clicked();
+        });
+    });
+    if close || response.should_close() {
+        *open = false;
+    }
+}
+
 /// About (`t.about`).
-fn about(ui: &mut Ui) {
+fn about(ui: &mut Ui, licenses: &mut bool) {
     titled(ui, "About", |ui| {
         let p = theme::palette(ui);
         ui.spacing_mut().item_spacing.y = ABOUT_GAP;
@@ -985,8 +1030,14 @@ fn about(ui: &mut Ui) {
                     env!("CARGO_PKG_VERSION")
                 ));
             }
+            if Button::new(LICENSES_TITLE).show(ui).clicked() {
+                *licenses = true;
+            }
         });
     });
+    if *licenses {
+        licenses_dialog(ui.ctx(), licenses);
+    }
 }
 
 #[cfg(test)]
@@ -1125,6 +1176,41 @@ mod tests {
         }
     }
 
+    /// About opens the license notices (Q-006), which start with their heading and
+    /// close again.
+    #[test]
+    fn about_shows_the_license_notices() {
+        let w = ws();
+        let state = w.state();
+        let view = &mut SettingsView {
+            section: 10,
+            ..SettingsView::default()
+        };
+        let t = texts_of(view, state);
+        assert!(t.iter().any(|s| s == LICENSES_TITLE), "the button");
+        assert!(
+            !t.iter().any(|s| s == "THIRD-PARTY NOTICES"),
+            "closed at first"
+        );
+        let at = |view: &mut SettingsView, label: &str| {
+            let found = texts(&shapes(view, state));
+            let text = found.iter().find(|(s, _)| s == label).expect("label");
+            text.1.center()
+        };
+        let button = at(view, LICENSES_TITLE);
+        click(view, state, button);
+        assert!(view.licenses, "the button opens the notices");
+        let t = texts_of(view, state);
+        for line in ["THIRD-PARTY NOTICES", "COMPONENTS", "Close"] {
+            assert!(t.iter().any(|s| s == line), "missing {line}: {t:?}");
+        }
+        // Only the lines in view are laid out.
+        assert!(t.len() < 200, "{} texts", t.len());
+        let close = at(view, "Close");
+        click(view, state, close);
+        assert!(!view.licenses, "Close closes them");
+    }
+
     /// The General select shows the fixture's stored labels, word for word.
     #[test]
     fn the_selects_show_the_fixture_labels() {
@@ -1203,7 +1289,10 @@ mod tests {
     fn the_danger_switches_confirm_before_they_turn_on() {
         let w = ws();
         let state = w.state();
-        let view = &mut SettingsView { section: 5 };
+        let view = &mut SettingsView {
+            section: 5,
+            ..SettingsView::default()
+        };
         let switches: Vec<Rect> = rects(&shapes(view, state))
             .into_iter()
             .map(|r| r.rect)
@@ -1232,7 +1321,10 @@ mod tests {
     fn the_dnd_switch_uses_its_intent() {
         let w = ws();
         let state = w.state();
-        let view = &mut SettingsView { section: 3 };
+        let view = &mut SettingsView {
+            section: 3,
+            ..SettingsView::default()
+        };
         let switches: Vec<Rect> = rects(&shapes(view, state))
             .into_iter()
             .map(|r| r.rect)
@@ -1274,7 +1366,10 @@ mod tests {
         let mut w = ws();
         w.set_store_path("not a path".to_owned());
         let state = w.state();
-        let view = &mut SettingsView { section: 6 };
+        let view = &mut SettingsView {
+            section: 6,
+            ..SettingsView::default()
+        };
         let t = texts_of(view, state);
         assert!(t.iter().any(|s| s.starts_with("Enter a full Windows path")));
         let w = ws();
@@ -1294,7 +1389,10 @@ mod tests {
     fn the_widget_rows_ask_for_visibility_changes() {
         let w = ws();
         let state = w.state();
-        let view = &mut SettingsView { section: 2 };
+        let view = &mut SettingsView {
+            section: 2,
+            ..SettingsView::default()
+        };
         let t = texts_of(view, state);
         assert!(t.iter().any(|s| s == "Packages and Storage"));
         assert!(t.iter().any(|s| s == "Needs Attention"));
@@ -1360,7 +1458,10 @@ mod tests {
             WidgetId::System,
         ];
         for (row, want) in rows.into_iter().enumerate() {
-            let view = &mut SettingsView { section: 2 };
+            let view = &mut SettingsView {
+                section: 2,
+                ..SettingsView::default()
+            };
             let at = pos2(271.0, 190.0 + 57.0 * row as f32);
             let intent = click(view, ws.state(), at);
             assert!(
@@ -1460,7 +1561,13 @@ mod tests {
             ),
         ];
         for (section, boxes) in cases {
-            let s = shapes(&mut SettingsView { section }, ws.state());
+            let s = shapes(
+                &mut SettingsView {
+                    section,
+                    ..SettingsView::default()
+                },
+                ws.state(),
+            );
             assert_boxes(SECTIONS[section].1, &s, boxes);
             // Rects miss the text beside them.
             let find = |label: &str| crate::ui::pages::test_support::text(&s, label);
@@ -1491,7 +1598,10 @@ mod tests {
     #[test]
     fn a_risky_rows_words_ask_before_setting() {
         let ws = ws();
-        let view = &mut SettingsView { section: 5 };
+        let view = &mut SettingsView {
+            section: 5,
+            ..SettingsView::default()
+        };
         let s = shapes(view, ws.state());
         let words =
             crate::ui::pages::test_support::text(&s, "Allow exporting secrets and private keys");
@@ -1507,7 +1617,10 @@ mod tests {
         use eframe::egui::{Event, Key, Modifiers};
         let ws = ws();
         let ctx = ctx();
-        let view = &mut SettingsView { section: 3 };
+        let view = &mut SettingsView {
+            section: 3,
+            ..SettingsView::default()
+        };
         run(&ctx, view, ws.state(), vec![]);
         let tab = Event::Key {
             key: Key::Tab,
