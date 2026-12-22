@@ -281,3 +281,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Local workspace pairing: incoming requests (Q-021 slice) | Completed | merge of feature/incoming-pairing
 2026-12-23 | Local workspace pairing: Pair device runs a session (Q-021 slice) | Completed | merge of feature/outgoing-pairing
 2026-12-23 | Local workspace presence: answer paired devices while discoverable (Q-021 slice) | Completed | merge of feature/presence-responder
+2026-12-23 | Discovery: hint when a found host is at a stored device's address (Q-021 slice) | Completed | merge of feature/announced-hint
