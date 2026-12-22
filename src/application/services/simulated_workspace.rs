@@ -1446,6 +1446,45 @@ pub struct SimulatedWorkspace {
 }
 
 impl SimulatedWorkspace {
+    /// A workspace with nothing in it but this computer, which a workspace always knows,
+    /// as a new installation has: for the UI's tests of its empty states.
+    #[cfg(test)]
+    pub(crate) fn emptied() -> Self {
+        let mut ws = Self::new(1);
+        let state = &mut ws.state;
+        state.jobs.clear();
+        state.devices.truncate(1);
+        let this = state.devices[0].id.clone();
+        state.details.retain(|d| d.id == this);
+        state.packages.clear();
+        state.importable.clear();
+        state.exports.clear();
+        state.backups.clear();
+        state.activity.clear();
+        state.plugin_updates.clear();
+        state.notifications.clear();
+        state.unread_notifications = 0;
+        state.plugins.clear();
+        state.background_tasks.clear();
+        state.items.clear();
+        state.dependencies.clear();
+        state.conflicts.clear();
+        state.found.clear();
+        state.retried.clear();
+        state.diagnostics.checks.clear();
+        state.scan.categories.clear();
+        state.scan.snapshot.clear();
+        state.scan.taken.clear();
+        state.validation.checks.clear();
+        state.focus_job.clear();
+        state.selected_device = this;
+        state.destination.clear();
+        state.storage_capacity_mb = 0;
+        state.backups_mb = 0;
+        state.other_mb = 0;
+        ws
+    }
+
     /// The dependencies that take a decision: missing or outdated on the destination.
     fn dependencies_mut(&mut self) -> impl Iterator<Item = &mut Dependency> {
         self.state

@@ -3420,6 +3420,42 @@ mod tests {
 
     /// Every screen's painted texts and boxes with their colors, in both themes, for
     /// `scripts/fidelity/colors.py`. Writes to the file `MIGRATEX_COLOR_DUMP` names.
+    /// A new installation has nothing in it: every screen must still draw, and one that
+    /// shows a job must say there is none rather than stay blank.
+    #[test]
+    fn every_screen_draws_an_empty_workspace() {
+        for (_, _, route) in crate::ui::navigation::SCREENS {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.go(route);
+            let mut ws = SimulatedWorkspace::emptied();
+            let mut shapes = vec![];
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
+            let expected = match (route.page, route.sub) {
+                (Page::Reports, _) => Some("No report yet"),
+                (Page::Migration, "results") => Some("No results yet"),
+                _ => None,
+            };
+            if let Some(title) = expected {
+                assert!(
+                    drawn.iter().any(|t| t == title),
+                    "{:?}/{}: {title}",
+                    route.page,
+                    route.sub
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "a fidelity tool: set MIGRATEX_COLOR_DUMP"]
     fn dump_colors() {
