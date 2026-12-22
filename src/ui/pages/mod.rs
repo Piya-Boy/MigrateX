@@ -424,15 +424,21 @@ fn header(
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.set_width(block_width);
+            let wrap = (block_width < natural).then_some(block_width - lead);
+            let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
+            // `.ph-t` puts the subtitle 4 under the title; beside a tile they are a
+            // `.col` with no gap, and the tile centers on the two lines.
+            let mut gap = SPACE_1;
             if let Some(icon) = icon {
+                gap = 0.0;
+                let title = typography::T_PAGE.galley(ui, title, p.text, None);
+                ui.set_min_height(title.size().y + sub.size().y);
                 ui.spacing_mut().item_spacing.x = 12.0;
                 surface::ico(ui, Tone::Neutral, icon, 40.0, 20.0);
             }
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, SPACE_1);
+                ui.spacing_mut().item_spacing = vec2(0.0, gap);
                 text::text(ui, typography::T_PAGE, p.text, title);
-                let wrap = (block_width < natural).then_some(block_width - lead);
-                let sub = typography::T_SUB.rich(ui, subtitle, p.text2, wrap);
                 let (rect, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
                 ui.painter().galley(rect.min, sub, p.text2);
             });

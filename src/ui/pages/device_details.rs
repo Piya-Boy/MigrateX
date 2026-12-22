@@ -31,10 +31,12 @@ const TABS: [&str; 7] = [
 /// The badge row (`.row.wrap`), 8 apart.
 const ROW_GAP: f32 = 8.0;
 const BUTTON_ICON: f32 = 14.0;
-/// The header's tile: 40px with a 20px icon (`page_header_icon`).
 /// The Overview's two cards (`.g2`), 16 apart.
 const OVERVIEW_GAP: f32 = 16.0;
 const KV_LABEL: f32 = 160.0;
+/// `.col{gap:8px}`.
+const COL_GAP: f32 = 8.0;
+const CARD_BORDER: f32 = 1.0;
 /// The glance row's bar sits 4 under its caption row (`gap:4px`).
 const GLANCE_GAP: f32 = 4.0;
 const BAR_HEIGHT: f32 = 6.0;
@@ -48,9 +50,9 @@ const VOLUME_NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 const COLUMNS: [Col; 6] = [
     Col::AUTO,
     Col::AUTO,
-    Col::AUTO,
-    Col::AUTO,
-    Col::AUTO,
+    Col::AUTO.right(),
+    Col::AUTO.right(),
+    Col::AUTO.right(),
     Col::AUTO.width(Width::Percent(30.0)),
 ];
 const APP_COLUMNS: [Col; 4] = [Col::AUTO, Col::AUTO, Col::AUTO, Col::AUTO];
@@ -151,7 +153,8 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
                 .iter()
                 .position(|d| d.id == ws.selected_device)
                 .unwrap_or(0);
-            let width = form::select_width(ui, &names);
+            // Edge sizes the select in whole pixels (174 for these names).
+            let width = form::select_width(ui, &names).ceil();
             let label = typography::T_LABEL.galley(ui, "Device", p.text2, None);
             ui.allocate_ui_with_layout(
                 vec2(label.size().x + 6.0 + width, 32.0),
@@ -265,8 +268,8 @@ fn status_row(ui: &mut Ui, d: &DeviceSummary) {
             badge::badge(ui, tone, Some(Lead::Dot(tone.solid(p))), label);
         }
         1 => {
-            let label = format!("{} \u{b7} {}", d.connection, d.address);
-            badge::badge(ui, Tone::Neutral, None, &label);
+            let parts = [d.connection.as_str(), "\u{b7}", d.address.as_str()];
+            badge::badge_parts(ui, Tone::Neutral, &parts);
         }
         2 => {
             // The mockup pairs every device, so its badge always says Trusted; the app
@@ -295,27 +298,38 @@ fn hardware(det: Option<&DeviceDetails>) -> (&str, &str, &str) {
 
 /// The Overview: Identity and Storage at a glance, side by side or stacked (`.g2`).
 fn overview(ui: &mut Ui, d: &DeviceSummary, det: Option<&DeviceDetails>) {
-    surface::auto_fit(ui, "device-overview", 2, 320.0, OVERVIEW_GAP, |i, ui, _| {
-        if i == 0 {
-            facts_card(ui, "Identity", |kv| {
-                kv.text("Name", &d.name);
-                kv.text("Operating system", &d.os);
-                kv.mono("Build", &d.build);
-                kv.text("Agent", &d.agent);
-                kv.text(
-                    "Applications",
-                    &format!("{} detected", det.map_or(0, |det| det.apps)),
-                );
-            });
-        } else {
-            glance_card(ui, det);
-        }
-    });
+    surface::auto_fit(
+        ui,
+        "device-overview",
+        2,
+        320.0,
+        OVERVIEW_GAP,
+        |i, ui, height| {
+            if i == 0 {
+                facts_card(ui, "Identity", |kv| {
+                    kv.text("Name", &d.name);
+                    kv.text("Operating system", &d.os);
+                    kv.mono("Build", &d.build);
+                    kv.text("Agent", &d.agent);
+                    kv.text(
+                        "Applications",
+                        &format!("{} detected", det.map_or(0, |det| det.apps)),
+                    );
+                });
+            } else {
+                glance_card(ui, det, height);
+            }
+        },
+    );
 }
 
 /// Storage at a glance: a caption row and a usage bar per volume.
-fn glance_card(ui: &mut Ui, det: Option<&DeviceDetails>) {
+fn glance_card(ui: &mut Ui, det: Option<&DeviceDetails>, row_height: Option<f32>) {
     surface::card(ui, |ui| {
+        // `.g2` stretches its cards to the row.
+        if let Some(h) = row_height {
+            ui.set_min_height(h - 2.0 * CARD_BORDER);
+        }
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Storage at a glance")
         });
@@ -331,9 +345,8 @@ fn glance_card(ui: &mut Ui, det: Option<&DeviceDetails>) {
                 );
                 return;
             }
-            ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, COL_GAP);
             for volume in volumes {
-                ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, GLANCE_GAP);
                     surface::row(ui, 20.0, 8.0, |ui| {
@@ -430,17 +443,6 @@ fn software_card(
             surface::card_title(ui, "Software (from last snapshot)")
         });
         surface::card_body(ui, true, |ui| {
-            if apps.is_empty() {
-                surface::empty(
-                    ui,
-                    Icon::Package,
-                    Tone::Neutral,
-                    "No software inventory",
-                    "Storage devices and unscanned PCs have no snapshot.",
-                    |_| {},
-                );
-                return;
-            }
             Table::new(&APP_COLUMNS, apps.len()).show(
                 ui,
                 |ui, c| {
@@ -471,6 +473,16 @@ fn software_card(
                     }
                 },
             );
+            if apps.is_empty() {
+                surface::empty_bare(ui, "No software inventory", |ui| {
+                    text::text(
+                        ui,
+                        typography::T_SUB,
+                        p.text2,
+                        "Storage devices and unscanned PCs have no snapshot.",
+                    );
+                });
+            }
         });
     });
 }
@@ -491,6 +503,7 @@ fn snapshot_card(
             });
         });
         surface::card_body(ui, false, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, COL_GAP);
             surface::kv(ui, KV_LABEL, |kv| {
                 kv.mono("Snapshot", &d.snapshot);
                 kv.text("Applications", &det.map_or(0, |det| det.apps).to_string());
@@ -522,11 +535,7 @@ impl surface::Kv<'_> {
     fn mono(&mut self, label: &str, value: &str) {
         self.row(label, |ui| {
             let p = theme::palette(ui);
-            let spec = TextSpec {
-                face: Face::Mono,
-                ..typography::T_BODY13
-            };
-            text::text(ui, spec, p.text, value);
+            text::text(ui, table::T_MONO, p.text, value);
         });
     }
 }
@@ -542,7 +551,7 @@ mod tests {
     use crate::ui::pages::test_support::texts;
 
     /// The 1152px page at the 1440 window (Edge: `board_probe.py DeviceDetails.dc.html
-    /// 1464`).
+    /// 1176`).
     const PAGE: f32 = 1152.0;
 
     fn ctx() -> Context {
@@ -691,7 +700,8 @@ mod tests {
             "Use as source",
             "Use as destination",
             "Online",
-            "LAN \u{b7} 192.168.1.24",
+            "LAN",
+            "192.168.1.24",
             "Trusted",
             "Last seen Now",
             "Overview",
@@ -800,5 +810,131 @@ mod tests {
         let view = &mut DetailsView { tab: 4 };
         let t = texts_of(view, ws.state(), PAGE);
         assert!(t.iter().any(|s| s == "No software inventory"));
+    }
+
+    // ---- edge boxes --------------------------------------------------------
+
+    /// Edge (`board_probe.py DeviceDetails.dc.html 1176`, `--replace "tab: 'overview'"`
+    /// per tab): boxes to 0.1.
+    #[test]
+    fn device_details_matches_edge() {
+        let ws = ws();
+        let cases: [(usize, &[[f32; 4]]); 7] = [
+            (
+                0,
+                &[
+                    // The tile, the header's controls, the badge row.
+                    [0.0, 5.0, 40.0, 40.0],
+                    [580.31, 0.0, 174.0, 32.0],
+                    [762.31, 0.0, 118.98, 32.0],
+                    [889.30, 0.0, 114.17, 32.0],
+                    [1011.47, 0.0, 140.53, 32.0],
+                    [0.0, 70.0, 64.73, 20.0],
+                    [72.73, 70.0, 120.66, 20.0],
+                    [201.39, 70.0, 75.92, 20.0],
+                    // Identity and the stretched glance card with its two bars.
+                    [0.0, 166.0, 568.0, 226.0],
+                    [584.0, 166.0, 568.0, 226.0],
+                    [601.0, 241.0, 534.0, 6.0],
+                    [601.0, 279.0, 534.0, 6.0],
+                ],
+            ),
+            (1, &[[0.0, 166.0, 1152.0, 226.0]]),
+            (2, &[[0.0, 166.0, 1152.0, 254.0]]),
+            (
+                3,
+                &[
+                    [0.0, 166.0, 1152.0, 154.0],
+                    [818.0, 255.0, 321.0, 6.0],
+                    [818.0, 296.0, 321.0, 6.0],
+                ],
+            ),
+            (
+                4,
+                &[
+                    [0.0, 166.0, 1152.0, 660.0],
+                    [963.47, 249.0, 76.34, 20.0],
+                    [963.47, 795.0, 76.34, 20.0],
+                ],
+            ),
+            (5, &[[0.0, 166.0, 1152.0, 254.0]]),
+            (
+                6,
+                &[
+                    [0.0, 166.0, 1152.0, 206.0],
+                    [1090.84, 181.0, 44.16, 20.0],
+                    [17.0, 327.0, 184.34, 28.0],
+                ],
+            ),
+        ];
+        for (tab, boxes) in cases {
+            let ctx = ctx();
+            let view = &mut DetailsView { tab };
+            run(&ctx, view, ws.state(), PAGE);
+            let (out, _) = run(&ctx, view, ws.state(), PAGE);
+            let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let painted = crate::ui::pages::test_support::rects(&s);
+            for &want in boxes {
+                let found = painted.iter().any(|r| {
+                    let r = r.rect;
+                    [r.min.x, r.min.y, r.width(), r.height()]
+                        .iter()
+                        .zip(want)
+                        .all(|(a, e)| (a - e).abs() <= 0.1)
+                });
+                assert!(found, "tab {tab}: no rect {want:?}");
+            }
+        }
+    }
+
+    fn shapes_of(tab: usize, ws: &WorkspaceState) -> Vec<Shape> {
+        let ctx = ctx();
+        let view = &mut DetailsView { tab };
+        run(&ctx, view, ws, PAGE);
+        let (out, _) = run(&ctx, view, ws, PAGE);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge's text boxes, which the painted rects cannot show: the `.num` columns end
+    /// 12 inside their cells, a `.t-mono` value is 12px, and the empty inventory sits
+    /// under the table's header.
+    #[test]
+    fn device_details_text_matches_edge() {
+        use crate::ui::pages::test_support::text;
+
+        let mut ws = ws();
+        let s = shapes_of(3, ws.state());
+        for (label, right) in [
+            ("Size", 458.69),
+            ("512 GB", 458.69),
+            ("Used", 626.33),
+            ("318 GB", 626.33),
+            ("Free", 794.0),
+            ("194 GB", 794.0),
+        ] {
+            let at = text(&s, label).max.x;
+            assert!(
+                (at - right).abs() <= 0.1,
+                "{label} ends at {at}, not {right}"
+            );
+        }
+        let build = text(&shapes_of(0, ws.state()), "19045.4780").width();
+        assert!((build - 72.0).abs() <= 0.1, "{build}");
+
+        ws.select_device("d5");
+        let s = shapes_of(4, ws.state());
+        // `.empty b` at 278 under the 36.5px header, and the card 199 high.
+        let title = text(&s, "No software inventory");
+        // A centered galley is placed by its middle: 501.02 + 149.97 / 2.
+        assert!((title.min.x - 576.0).abs() <= 0.5, "{title:?}");
+        assert!((title.min.y - 278.0).abs() <= 0.5, "{title:?}");
+        text(&s, "Migration support");
+        assert!(
+            crate::ui::pages::test_support::rects(&s)
+                .iter()
+                .any(|r| (r.rect.min.y - 166.0).abs() <= 0.1
+                    && (r.rect.height() - 199.0).abs() <= 0.1),
+            "no 199px card"
+        );
     }
 }
