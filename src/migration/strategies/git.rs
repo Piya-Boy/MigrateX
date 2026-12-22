@@ -80,13 +80,7 @@ pub fn collect(profile: &Path) -> Configuration {
                 continue;
             }
         };
-        // `ignore` and `attributes` are not configuration: only their text is checked.
-        let is_config = included || path == MAIN_FILE || path.ends_with("/config");
-        let (sensitive, named) = match std::str::from_utf8(&file) {
-            Ok(text) if is_config => inspect(text),
-            Ok(text) => (may_hold_secret("", text) || has_token(text), Vec::new()),
-            Err(_) => (true, Vec::new()),
-        };
+        let (sensitive, named) = classify(&path, included, &file);
         for target in named {
             match resolve(&target, &path, profile) {
                 Ok(next) => {
@@ -129,6 +123,51 @@ pub fn collect(profile: &Path) -> Configuration {
         });
     }
     found
+}
+
+/// Whether the file at `path` may hold a secret, and what it includes.
+fn classify(path: &str, included: bool, bytes: &[u8]) -> (bool, Vec<String>) {
+    // `ignore` and `attributes` are not configuration: only their text is checked.
+    let is_config = included || path == MAIN_FILE || path.ends_with("/config");
+    match std::str::from_utf8(bytes) {
+        Ok(text) if is_config => inspect(text),
+        Ok(text) => (may_hold_secret("", text) || has_token(text), Vec::new()),
+        Err(_) => (true, Vec::new()),
+    }
+}
+
+/// Whether the file now at `path` may hold a secret. A file that is not one of the
+/// names Git reads by itself is read as configuration.
+pub fn may_hold_secret_at(path: &str, bytes: &[u8]) -> bool {
+    let plain = FOLDER_FILES[1..]
+        .iter()
+        .any(|name| path.eq_ignore_ascii_case(&format!("{FOLDER}/{name}")));
+    classify(path, !plain, bytes).0
+}
+
+/// Whether restore may write `path`, relative to the profile folder: the main file, or
+/// a file of the folder, under the rules collection follows. A package is untrusted.
+pub fn restorable(path: &str) -> bool {
+    path == MAIN_FILE || folder_file(&path.split('/').collect::<Vec<_>>()).is_ok()
+}
+
+/// Whether `parts`, a path from the profile folder, name a file of the folder that may
+/// be read or written.
+fn folder_file(parts: &[&str]) -> Result<(), Left> {
+    if parts.iter().any(|part| is_credentials(part)) {
+        return Err(Left::Credentials);
+    }
+    let inside = parts.len() > 2
+        && parts[0].eq_ignore_ascii_case(".config")
+        && parts[1].eq_ignore_ascii_case("git");
+    // A short name such as `CREDEN~1` would open the credential store.
+    if !inside || parts.iter().any(|part| part.contains('~')) {
+        return Err(Left::OutsideFolder);
+    }
+    // Refuses `..`, empty parts, and the spellings Windows reads as another name
+    // (`credentials.`, streams).
+    EntryPath::new(parts.join("/")).map_err(|_| Left::OutsideFolder)?;
+    Ok(())
 }
 
 /// Names what else the folder holds, without opening any of it.
@@ -229,26 +268,14 @@ fn resolve(target: &str, from: &str, profile: &Path) -> Result<String, Left> {
             part => parts.push(part),
         }
     }
-    let inside = parts.len() > 2
-        && parts[0].eq_ignore_ascii_case(".config")
-        && parts[1].eq_ignore_ascii_case("git");
-    if parts.iter().any(|part| is_credentials(part)) {
-        return Err(Left::Credentials);
-    }
     // The main file is read whether or not it is included.
     if let [only] = parts[..]
         && only.eq_ignore_ascii_case(MAIN_FILE)
     {
         return Ok(MAIN_FILE.to_owned());
     }
-    // A short name such as `CREDEN~1` would open the credential store.
-    if !inside || parts.iter().any(|part| part.contains('~')) {
-        return Err(Left::OutsideFolder);
-    }
-    let path = parts.join("/");
-    // Refuses the spellings Windows reads as another name (`credentials.`, streams).
-    EntryPath::new(path.as_str()).map_err(|_| Left::OutsideFolder)?;
-    Ok(path)
+    folder_file(&parts)?;
+    Ok(parts.join("/"))
 }
 
 /// A token written out, under whatever key.

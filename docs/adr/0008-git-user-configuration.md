@@ -26,7 +26,8 @@ The first file-based strategy (Q-015) is Git for Windows' user configuration: `%
 - One item, "Git user settings", is listed as unsupported, with what to copy by hand in its note (Q-017: reported, never silently skipped). A guided step was not used: its page text speaks of installing and signing in.
 - Before `FileBased`: entry paths of included files are the source's own text, and the audit log writes entry paths, so they must be cleaned where logged or shown.
 - A package holds one entry per file, `configurations/git/<path from the profile folder>` (`ARCHITECTURE.md` §8), sealed when that file is sensitive. Building refuses when a file could not be read. Restore must check each entry path against the names above before writing: a package is untrusted.
-- Not built yet: restore. `FileBased` is not offered until it is. `FileBased` is not offered until an executor exists.
+- Restore writes through `migration::engine::git_files`: every path is checked first, each file to be replaced is kept before any write, a file already holding the new bytes is left, and a file is written beside its place and renamed over it.
+- Not built yet: where the originals are kept (those that may hold a secret must be encrypted, `SECURITY.md` §6.1), the job's outcomes, redirections and settings that run programs on the destination. `FileBased` is not offered until these are, and until restore writes only the four named files and the files their includes reach on the destination: today it accepts any name under `.config\git\`. `FileBased` is not offered until an executor exists.
 - Restore (later) takes target paths from the strategy, never from the package, backs up before overwriting, shows settings that run programs (`alias.* = !…`, `core.sshCommand`, `core.hooksPath`, `credential.helper`) in the approval, and reports absolute paths from the old PC without rewriting them.
 
 ## Sources (read 2026-12-23)
