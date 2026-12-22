@@ -255,3 +255,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 4 Device management: connection status monitoring | Completed | merge of feature/connection-monitoring
 2026-12-22 | 15 Plugin infrastructure: process host; Q-019 raised (LAN transfer protocol) | Completed slice | merge of feature/plugin-process-host
 2026-12-22 | 15 Plugin infrastructure: process resource limits (Windows job object) | Completed slice | merge of feature/plugin-process-limits
+2026-12-22 | 15 Plugin infrastructure: ADR 0006, AppContainer for plugin processes | Completed slice (decision only) | merge of docs/adr-plugin-appcontainer
