@@ -3,10 +3,10 @@
 //!
 //! A package is a directory holding `manifest.json`, its SHA-256 in `manifest.sha256`,
 //! the entry payloads at their manifest paths, and, when any entry is encrypted,
-//! `metadata/crypto.json` with the package's salt. Writing only ever fills a directory
-//! the caller supplies and that is empty: it never overwrites a file and never chooses a
-//! path on its own. The manifest is written last, so an interrupted write leaves no
-//! readable package.
+//! `metadata/crypto.json` with the package's salt. Writing only ever fills an empty
+//! directory and never overwrites a file: [`write_package`] takes the directory from the
+//! caller, and [`write_into_store`] creates a new one in the store the caller names. The
+//! manifest is written last, so an interrupted write leaves no readable package.
 //!
 //! Reading treats everything as untrusted. The manifest is checked against its checksum
 //! file and size-limited before parsing,
@@ -68,6 +68,13 @@ pub enum PackageWriteError {
     NotEmpty,
     /// The contents hold encrypted entries and no passphrase was given.
     PassphraseRequired,
+    /// The package's name cannot be a folder name on Windows.
+    UnusableName,
+    /// The package store already holds this name and every numbered variant.
+    NameTaken,
+    /// The folder no longer holds the package that was written, so nothing in it is
+    /// removed.
+    NotTheWrittenPackage,
     /// The in-memory manifest disagrees with its payload files.
     ContentsMismatch(&'static str),
     Crypto(CryptoError),
@@ -81,6 +88,11 @@ impl fmt::Display for PackageWriteError {
             Self::NotEmpty => f.write_str("the package folder must be empty"),
             Self::PassphraseRequired => {
                 f.write_str("a passphrase is required to seal this package")
+            }
+            Self::UnusableName => f.write_str("Windows cannot use this package name"),
+            Self::NameTaken => f.write_str("the package store has too many of this name"),
+            Self::NotTheWrittenPackage => {
+                f.write_str("the folder no longer holds the package that was written")
             }
             Self::ContentsMismatch(detail) => {
                 write!(f, "the package contents are inconsistent: {detail}")
@@ -280,6 +292,148 @@ pub fn write_package(
         "write the manifest",
         manifest.as_bytes(),
     )
+}
+
+/// How many numbered folders are tried for one package name.
+const MAX_SAME_NAME: u32 = 1000;
+
+/// A package this process wrote, and what it may remove again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrittenPackage {
+    dir: PathBuf,
+    /// The files written, relative to `dir`, in the order they are removed: the manifest
+    /// first, so a half-removed folder is no package, and its checksum last, so a removal
+    /// that failed part way can be tried again.
+    files: Vec<EntryPath>,
+    /// What `manifest.sha256` held: another package in the folder has another.
+    checksum: String,
+}
+
+impl WrittenPackage {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Removes the files that were written, then the folders left empty (Q-023).
+    /// Anything else in the folder stays, and so does the folder that holds it. A folder
+    /// already gone is removed.
+    pub fn remove(&self) -> Result<(), PackageWriteError> {
+        match fs::symlink_metadata(&self.dir) {
+            Ok(found) if found.file_type().is_dir() => {}
+            // A link would lead the removal elsewhere.
+            Ok(_) => return Err(PackageWriteError::NotTheWrittenPackage),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(write_io_error("read the written package", e)),
+        }
+        let path = self.dir.join(MANIFEST_CHECKSUM_NAME);
+        let checksum = match read_bounded(&path, MAX_MANIFEST_CHECKSUM_BYTES) {
+            Ok(checksum) => checksum,
+            // The checksum goes last: with nothing listed left, the removal is done.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let left = self.files.iter().any(|f| entry_path(&self.dir, f).exists());
+                return match left {
+                    false => Ok(()),
+                    true => Err(PackageWriteError::NotTheWrittenPackage),
+                };
+            }
+            Err(e) => return Err(write_io_error("read the written package", e)),
+        };
+        if checksum.as_deref() != Some(self.checksum.as_bytes()) {
+            return Err(PackageWriteError::NotTheWrittenPackage);
+        }
+        remove_files(&self.dir, &self.files)
+    }
+}
+
+/// Writes `contents` into a new folder `<name>.mxpkg` of `store`, adding a number when
+/// the name is taken (Q-023). It never writes into a folder that exists, and a failed
+/// write leaves no folder.
+pub fn write_into_store(
+    store: &Path,
+    name: &str,
+    contents: &PackageContents,
+    passphrase: Option<&Passphrase>,
+) -> Result<WrittenPackage, PackageWriteError> {
+    // The name is typed by the user: one component, and not a device name.
+    if name.contains('/') || EntryPath::new(name).is_err() {
+        return Err(PackageWriteError::UnusableName);
+    }
+    fs::create_dir_all(store).map_err(|e| write_io_error("create the package store", e))?;
+    let dir = new_folder(store, name)?;
+
+    let manifest = encode_manifest(&contents.manifest);
+    let mut files = vec![static_path(MANIFEST_NAME)];
+    if contents.manifest.entries.iter().any(|e| e.encrypted) {
+        files.push(metadata_path());
+    }
+    files.extend(contents.manifest.entries.iter().map(|e| e.path.clone()));
+    files.push(static_path(MANIFEST_CHECKSUM_NAME));
+
+    if let Err(error) = write_package(&dir, contents, passphrase) {
+        // The folder is this call's own; the first failure is the one to report.
+        let _ = remove_files(&dir, &files);
+        return Err(error);
+    }
+    Ok(WrittenPackage {
+        dir,
+        files,
+        checksum: manifest_checksum(manifest.as_bytes()),
+    })
+}
+
+/// Creates the first free folder for `name`. `create_dir` fails on anything already
+/// there, so the folder is new.
+fn new_folder(store: &Path, name: &str) -> Result<PathBuf, PackageWriteError> {
+    for number in 1..=MAX_SAME_NAME {
+        let suffix = match number {
+            1 => String::new(),
+            n => format!(" ({n})"),
+        };
+        let dir = store.join(format!("{name}{suffix}.mxpkg"));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(write_io_error("create the package folder", e)),
+        }
+    }
+    Err(PackageWriteError::NameTaken)
+}
+
+/// Removes `files` under `dir`, never through a link, then the folders left empty.
+fn remove_files(dir: &Path, files: &[EntryPath]) -> Result<(), PackageWriteError> {
+    let mut folders = vec![dir.to_path_buf()];
+    for file in files {
+        let mut folder = dir.to_path_buf();
+        let parts: Vec<&str> = file.as_str().split('/').collect();
+        let (name, parents) = parts.split_last().expect("an entry path has a name");
+        let mut real = true;
+        for part in parents {
+            folder.push(part);
+            // A link put where the folder was would lead the removal elsewhere.
+            real &= fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_dir());
+            if real && !folders.contains(&folder) {
+                folders.push(folder.clone());
+            }
+        }
+        if !real {
+            continue;
+        }
+        match fs::remove_file(folder.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(write_io_error("remove a package file", e)),
+        }
+    }
+    folders.sort_by_key(|f| std::cmp::Reverse(f.components().count()));
+    for folder in folders {
+        // Fails on a folder that still holds something, which is what keeps it.
+        let _ = fs::remove_dir(folder);
+    }
+    Ok(())
+}
+
+fn static_path(path: &str) -> EntryPath {
+    EntryPath::new(path).expect("static path")
 }
 
 /// Read the package in `dir`, verifying it before returning anything.
@@ -794,6 +948,144 @@ mod tests {
         )
         .expect("write checksum");
         std::fs::write(dir.join(MANIFEST_NAME), text.as_bytes()).expect("write manifest");
+    }
+
+    #[test]
+    fn a_stored_package_never_takes_another_ones_folder() {
+        let temp = tempfile::tempdir().expect("temp");
+        let store = temp.path().join("store");
+        let written = contents(vec![entry("environments/0.json", "var:a", b"plain", false)]);
+        let first = write_into_store(&store, "work", &written, None).expect("write");
+        let second = write_into_store(&store, "work", &written, None).expect("write");
+        assert_eq!(first.dir(), store.join("work.mxpkg"));
+        assert_eq!(second.dir(), store.join("work (2).mxpkg"));
+        assert_eq!(
+            read_package(second.dir(), &limits(), None),
+            Ok(written.clone())
+        );
+
+        second.remove().expect("remove");
+        assert!(!second.dir().exists());
+        assert_eq!(read_package(first.dir(), &limits(), None), Ok(written));
+    }
+
+    #[test]
+    fn removing_takes_only_what_was_written() {
+        let temp = tempfile::tempdir().expect("temp");
+        let written = contents(vec![entry("environments/0.json", "var:t", b"secret", true)]);
+        let key = passphrase("correct horse battery");
+        let package = write_into_store(temp.path(), "work", &written, Some(&key)).expect("write");
+        let notes = package.dir().join("environments").join("notes.txt");
+        fs::write(&notes, "mine").expect("note");
+
+        package.remove().expect("remove");
+
+        assert_eq!(fs::read_to_string(&notes).expect("kept"), "mine");
+        for gone in [MANIFEST_NAME, MANIFEST_CHECKSUM_NAME, "metadata"] {
+            assert!(!package.dir().join(gone).exists(), "{gone}");
+        }
+        assert!(!notes.with_file_name("0.json").exists());
+    }
+
+    #[test]
+    fn a_folder_holding_another_package_is_left_alone() {
+        let temp = tempfile::tempdir().expect("temp");
+        let one = contents(vec![entry("environments/0.json", "var:a", b"one", false)]);
+        let package = write_into_store(temp.path(), "work", &one, None).expect("write");
+        fs::remove_dir_all(package.dir()).expect("replaced by hand");
+        let other = contents(vec![entry("environments/0.json", "var:b", b"other", false)]);
+        write_package(package.dir(), &other, None).expect("write");
+
+        assert_eq!(
+            package.remove(),
+            Err(PackageWriteError::NotTheWrittenPackage)
+        );
+        assert_eq!(read_package(package.dir(), &limits(), None), Ok(other));
+    }
+
+    /// A junction needs no administrator rights, so one can stand in for any link.
+    #[cfg(windows)]
+    fn junction(at: &Path, to: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .expect("mklink");
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removing_never_goes_through_a_link() {
+        let temp = tempfile::tempdir().expect("temp");
+        let written = contents(vec![entry("environments/0.json", "var:a", b"plain", false)]);
+        let package = write_into_store(temp.path(), "work", &written, None).expect("write");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).expect("folder");
+        fs::write(outside.join("0.json"), "someone else's").expect("file");
+        let folder = package.dir().join("environments");
+        fs::remove_dir_all(&folder).expect("removed by hand");
+        junction(&folder, &outside);
+
+        package.remove().expect("remove");
+
+        assert!(outside.join("0.json").exists());
+    }
+
+    #[test]
+    fn a_removal_that_stopped_part_way_can_be_tried_again() {
+        let temp = tempfile::tempdir().expect("temp");
+        let written = contents(vec![entry("environments/0.json", "var:a", b"plain", false)]);
+        let package = write_into_store(temp.path(), "work", &written, None).expect("write");
+        // A folder in the entry's place cannot be removed as a file.
+        let file = package.dir().join("environments").join("0.json");
+        fs::remove_file(&file).expect("removed by hand");
+        fs::create_dir(&file).expect("folder");
+
+        assert!(package.remove().is_err());
+        assert!(!package.dir().join(MANIFEST_NAME).exists());
+        fs::remove_dir(&file).expect("cleared");
+        assert_eq!(package.remove(), Ok(()));
+        assert!(!package.dir().exists());
+        // Once it is gone there is nothing left to do.
+        assert_eq!(package.remove(), Ok(()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_package_folder_replaced_by_a_link_is_left_alone() {
+        let temp = tempfile::tempdir().expect("temp");
+        let written = contents(vec![entry("environments/0.json", "var:a", b"plain", false)]);
+        let package = write_into_store(temp.path(), "work", &written, None).expect("write");
+        let moved = temp.path().join("moved");
+        fs::rename(package.dir(), &moved).expect("moved by hand");
+        junction(package.dir(), &moved);
+
+        assert_eq!(
+            package.remove(),
+            Err(PackageWriteError::NotTheWrittenPackage)
+        );
+        assert!(moved.join(MANIFEST_NAME).exists());
+    }
+
+    #[test]
+    fn a_refused_write_leaves_no_folder() {
+        let temp = tempfile::tempdir().expect("temp");
+        let secret = contents(vec![entry("environments/0.json", "var:t", b"secret", true)]);
+        assert_eq!(
+            write_into_store(temp.path(), "work", &secret, None),
+            Err(PackageWriteError::PassphraseRequired)
+        );
+        assert_eq!(fs::read_dir(temp.path()).expect("list").count(), 0);
+        let plain = contents(vec![]);
+        for name in ["", "..", "a/b", "a\\b", "c:", "CON", "trailing."] {
+            assert_eq!(
+                write_into_store(temp.path(), name, &plain, None),
+                Err(PackageWriteError::UnusableName),
+                "{name}"
+            );
+        }
+        assert_eq!(fs::read_dir(temp.path()).expect("list").count(), 0);
     }
 
     #[test]

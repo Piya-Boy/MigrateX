@@ -5,7 +5,8 @@
 //! refused, never dropped. A plan that does not authorize secrets is blocked at the
 //! plan gate. An authorized sensitive item is marked encrypted here and sealed by
 //! [`store::write_package`] (`SECURITY.md` §6.1, §7.2). Building never touches the
-//! disk; only the store writes, and only into a folder the caller supplies.
+//! disk; only the store writes, into a folder the caller supplies or a new one in the
+//! package store the caller names.
 
 use std::fmt;
 

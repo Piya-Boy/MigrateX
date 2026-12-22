@@ -274,3 +274,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | Local workspace jobs: package file (Q-023 raised) | Blocked on Q-023 | merge of docs/q-023-package-write
 2026-12-22 | 1 UI shell: color comparison in the mockups' state | In Progress | merge of test/color-dump-mockup-state
 2026-12-22 | Local workspace jobs: data size leaves out manual installs (Q-022) | Completed | merge of feature/data-size-skips-manual
+2026-12-22 | Local workspace jobs: package store folder and removal (Q-023 slice) | Completed | merge of feature/package-store-folder
