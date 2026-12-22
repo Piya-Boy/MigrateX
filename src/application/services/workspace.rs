@@ -1412,6 +1412,16 @@ pub enum ValidationState {
     Failed,
 }
 
+/// What the Package step asks a validation run to package. The passphrase is borrowed
+/// from the page's cleared buffer and never stored in the state.
+#[derive(Clone, Copy, Default)]
+pub struct PackageRequest<'a> {
+    /// The authorization for secrets, for this run only (`SECURITY.md` §7.2).
+    pub include_secrets: bool,
+    pub name: &'a str,
+    pub passphrase: &'a str,
+}
+
 /// The package validation of the wizard (`Validation.dc.html`, `sims.val`): manifest,
 /// hashes, encryption and destination fit, one check a second. The checks are taken
 /// when the run starts, from what it validates; changing the selection, a method, a
@@ -2375,9 +2385,7 @@ pub trait Workspace {
     /// the checks are taken from the selection, the dependency decisions and the
     /// destination's free space as they are now. Every change to the selection, a
     /// method or a dependency decision resets the run.
-    /// `include_secrets` is the Package step's authorization for this run only
-    /// (`SECURITY.md` §7.2).
-    fn start_validation(&mut self, destination: Option<&str>, include_secrets: bool);
+    fn start_validation(&mut self, destination: Option<&str>, package: PackageRequest<'_>);
 
     /// Forgets the validation run (`resetSim('val')`), as when a migration starts over.
     fn reset_validation(&mut self);

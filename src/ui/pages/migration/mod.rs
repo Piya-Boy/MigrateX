@@ -1832,7 +1832,7 @@ mod tests {
         ws.set_method("pg", None);
         ws.apply_recommended_methods();
         if done {
-            ws.start_validation(Some("d3"), false);
+            ws.start_validation(Some("d3"), Default::default());
             ws.advance(8);
         }
         ws
@@ -2190,7 +2190,7 @@ mod tests {
         use crate::application::services::workspace::Decision;
         let mut ws = conflicts_ws();
         ws.set_dependency("wsl2", Decision::Install);
-        ws.start_validation(Some("d3"), false);
+        ws.start_validation(Some("d3"), Default::default());
         ws.advance(8);
         ws.resolve_safest(Some("d3"));
         ws
@@ -4211,7 +4211,7 @@ mod tests {
             Some(Intent::StartValidation(Some("d3".to_owned()), true))
         );
         page.package.secrets = false;
-        ws.start_validation(Some("d3"), false);
+        ws.start_validation(Some("d3"), Default::default());
         assert_eq!(
             blocked("validate", &page, ws.state()).as_deref(),
             Some(validate::GATE_RUNNING)
@@ -4278,7 +4278,7 @@ mod tests {
         // Validated for the source's 194 GB: the free space check fails. As in the
         // mockup, the step goes on (Q-011); the result says to fix it first.
         let mut small = validate_ws(false);
-        small.start_validation(Some("d1"), false);
+        small.start_validation(Some("d1"), Default::default());
         small.advance(8);
         page.choice.destination = Some("d1".into());
         assert_eq!(blocked("validate", &page, small.state()), None);

@@ -2,6 +2,7 @@
 //! platform adapter on a worker thread, and the devices stored on it. It never falls back to sample data: what has not been read is shown as
 //! unknown, and an action without a backend says so or does nothing.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -14,9 +15,9 @@ use super::workspace::{
     AgentSummary, CatalogItem, CategoryKind, CheckOutcome, ConflictResolution, DISCOVERY_STEPS,
     Decision, DeviceDetails, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
     EventKind, FoundDevice, JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
-    Notification, NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan,
-    ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage,
-    ValidationCheck, ValidationOutcome, Volume, Workspace, WorkspaceState, format_size,
+    Notification, NotificationKind, PackageRequest, PackageValidation, PluginAction, Priority,
+    RunStatus, Scan, ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support,
+    TargetPage, ValidationCheck, ValidationOutcome, Volume, Workspace, WorkspaceState, format_size,
 };
 use crate::application::use_cases::plan_migration::{Selection, plan_migration};
 use crate::application::use_cases::scan_device::scan_snapshot;
@@ -28,10 +29,15 @@ use crate::domain::entities::migration_candidate::{AreaGap, candidates};
 use crate::domain::entities::migration_item::{ItemId, MethodChoice};
 use crate::domain::entities::migration_item::{MigrationMethod, SupportLevel};
 use crate::domain::entities::migration_plan::PlanBlocker;
+use crate::domain::entities::package_manifest::PackageLimits;
 use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
 use crate::domain::errors::MigrationItemError;
 use crate::infrastructure::networking::discovery::FoundDevice as Announcement;
+use crate::infrastructure::security::package_crypto::Passphrase;
 use crate::migration::packages::{PackageBuildError, build_package};
+use crate::migration::packages::{
+    PackageContents, PackageWriteError, WrittenPackage, read_package, write_into_store,
+};
 use crate::migration::strategies::offered_items;
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
@@ -60,6 +66,10 @@ pub struct LocalWorkspace {
     /// What the pages call the last snapshot: its number here and when it was taken.
     scans: u32,
     taken: String,
+    /// The package being written for the validation run, and the one it wrote. Each is
+    /// removed from the store on a reset, a new run, or closing (Q-023).
+    writing: Option<Receiver<Result<Written, String>>>,
+    written: Option<Written>,
     /// The network scan, started on the first use so that nothing touches the network
     /// before the user asks.
     discovery: Option<Box<dyn DeviceScan>>,
@@ -96,6 +106,8 @@ impl LocalWorkspace {
             ignored_hosts: false,
             scans: 0,
             taken: String::new(),
+            writing: None,
+            written: None,
             adapter,
             state: empty_state(),
             registry,
@@ -287,9 +299,9 @@ impl LocalWorkspace {
         &self,
         destination: Option<&str>,
         include_secrets: bool,
-    ) -> Vec<ValidationCheck> {
+    ) -> (Vec<ValidationCheck>, Option<PackageContents>) {
         use ValidationOutcome::{Failed, Passed, Warning};
-        let fail = |title, detail: &str| vec![check(title, Failed, detail.to_owned())];
+        let fail = |title, detail: &str| (vec![check(title, Failed, detail.to_owned())], None);
         let registered = |id: &str| DeviceId::new(id).and_then(|id| self.registry.get(&id));
         let Some(destination) = destination.and_then(registered) else {
             return fail(CONTENTS, "Choose a destination.");
@@ -341,7 +353,7 @@ impl LocalWorkspace {
             Ok(package) => package,
             Err(e) => {
                 let why = self.build_problem(&e, include_secrets);
-                return vec![check(CONTENTS, Failed, why), devices];
+                return (vec![check(CONTENTS, Failed, why), devices], None);
             }
         };
         let bytes: u64 = package.manifest.entries.iter().map(|e| e.size).sum();
@@ -361,7 +373,7 @@ impl LocalWorkspace {
             .iter()
             .find(|d| d.id == destination.device.id.as_str())
             .and_then(|d| d.free_gb);
-        vec![
+        let checks = vec![
             check(
                 CONTENTS,
                 Passed,
@@ -373,17 +385,14 @@ impl LocalWorkspace {
             ),
             devices,
             space_check(free_gb, bytes.div_ceil(1 << 20)),
-            check(
-                "Package file, hashes and encryption",
-                Warning,
-                "Not checked: no package file is written yet.".to_owned(),
-            ),
+            check(PACKAGE_FILE, Warning, "Writing the package.".to_owned()),
             check(
                 "Destination compatibility",
                 Warning,
                 "Not checked: this version does not compare the destination.".to_owned(),
             ),
-        ]
+        ];
+        (checks, Some(package))
     }
 
     /// Why the package could not be built, naming the items.
@@ -448,6 +457,7 @@ impl LocalWorkspace {
 
     fn collect(&mut self) {
         self.collect_scan();
+        self.collect_package();
         if let Some(result) = finished(&mut self.reading) {
             match result {
                 Ok(findings) => self.record(findings.found),
@@ -475,6 +485,75 @@ impl LocalWorkspace {
         }
     }
 
+    /// Starts writing `contents`, or says why it cannot be written.
+    fn write(
+        &mut self,
+        contents: PackageContents,
+        package: PackageRequest<'_>,
+    ) -> Result<(), String> {
+        let settings = &self.state.settings;
+        if !settings.store_path_ok() {
+            return Err("The package store in Settings > Storage is not a full path.".to_owned());
+        }
+        if package.name.is_empty() {
+            return Err("The package has no name.".to_owned());
+        }
+        let passphrase = if contents.manifest.entries.iter().any(|e| e.encrypted) {
+            let passphrase = Passphrase::new(package.passphrase.to_owned());
+            Some(passphrase.map_err(|e| format!("The secrets cannot be encrypted: {e}."))?)
+        } else {
+            None
+        };
+        let store = PathBuf::from(settings.store_path.trim());
+        let name = package.name.to_owned();
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Nobody listening drops the package, which removes it.
+            let _ = send.send(write_checked(&store, &name, &contents, passphrase.as_ref()));
+        });
+        self.writing = Some(receive);
+        Ok(())
+    }
+
+    fn collect_package(&mut self) {
+        let Some(receive) = &self.writing else {
+            return;
+        };
+        let result = match receive.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("The writer stopped.".to_owned()),
+        };
+        self.writing = None;
+        let (outcome, detail) = match result {
+            Ok(written) => {
+                let detail = written.describe();
+                self.written = Some(written);
+                self.state.validation.written = true;
+                (ValidationOutcome::Passed, detail)
+            }
+            Err(why) => (ValidationOutcome::Failed, why),
+        };
+        let run = &mut self.state.validation;
+        set_package_check(&mut run.checks, outcome, detail);
+        run.status = RunStatus::Done;
+        run.completed = run.checks.len();
+    }
+
+    /// Removes the package of the run that ended. One still being written removes itself.
+    fn discard_package(&mut self) {
+        self.writing = None;
+        if let Some(mut written) = self.written.take()
+            && let at = written.location()
+            && let Err(why) = written.remove()
+        {
+            self.pending.push(Notice {
+                text: format!("The unused package at {at} could not be removed: {why}."),
+                kind: EventKind::Err,
+            });
+        }
+    }
+
     /// Stores `registry`, then shows it. Nothing changes if it cannot be stored.
     fn commit(&mut self, registry: DeviceRegistry) -> Result<(), String> {
         if self.unreadable.is_some() {
@@ -485,6 +564,99 @@ impl LocalWorkspace {
         self.show_devices();
         Ok(())
     }
+}
+
+/// Closing while a package is being written waits for it: the writer's thread would end
+/// with the process and leave the folder behind.
+impl Drop for LocalWorkspace {
+    fn drop(&mut self) {
+        if let Some(writing) = self.writing.take() {
+            // The package received is dropped here, which removes it.
+            let _ = writing.recv();
+        }
+    }
+}
+
+const PACKAGE_FILE: &str = "Package file, hashes and encryption";
+
+fn set_package_check(checks: &mut [ValidationCheck], outcome: ValidationOutcome, detail: String) {
+    if let Some(found) = checks.iter_mut().find(|c| c.title == PACKAGE_FILE) {
+        *found = check(PACKAGE_FILE, outcome, detail);
+    }
+}
+
+/// A written package that is removed with its holder.
+struct Written {
+    package: Option<WrittenPackage>,
+    files: usize,
+    encrypted: usize,
+}
+
+impl Written {
+    fn remove(&mut self) -> Result<(), PackageWriteError> {
+        if let Some(package) = &self.package {
+            // Kept when this fails, so that dropping tries once more.
+            package.remove()?;
+            self.package = None;
+        }
+        Ok(())
+    }
+
+    fn location(&self) -> String {
+        let dir = self.package.as_ref().map(|p| p.dir().display().to_string());
+        dir.unwrap_or_default()
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "Written as one uncompressed folder and read back: {}. Files matching their \
+             hashes: {}. Encrypted: {}; the others are not.",
+            self.location(),
+            self.files,
+            self.encrypted
+        )
+    }
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        // Closing has no one left to tell.
+        let _ = self.remove();
+    }
+}
+
+/// Writes the package, then reads it back: the run passes what is on the disk, not what
+/// was meant to be written.
+fn write_checked(
+    store: &Path,
+    name: &str,
+    contents: &PackageContents,
+    passphrase: Option<&Passphrase>,
+) -> Result<Written, String> {
+    let package = write_into_store(store, name, contents, passphrase)
+        .map_err(|e| format!("The package could not be written: {e}."))?;
+    let written = Written {
+        package: Some(package.clone()),
+        files: contents.files.len(),
+        encrypted: contents
+            .manifest
+            .entries
+            .iter()
+            .filter(|e| e.encrypted)
+            .count(),
+    };
+    let sizes = contents.manifest.entries.iter().map(|e| e.size);
+    let limits = PackageLimits {
+        max_entries: contents.manifest.entries.len(),
+        max_entry_size: sizes.clone().max().unwrap_or(0),
+        max_total_size: sizes.sum(),
+    };
+    let read = read_package(package.dir(), &limits, passphrase)
+        .map_err(|e| format!("The written package could not be read back: {e}."))?;
+    if read != *contents {
+        return Err("The written package differs from what was to be written.".to_owned());
+    }
+    Ok(written)
 }
 
 /// Reads this computer on a thread of its own: reading can take seconds, and the UI
@@ -1339,6 +1511,7 @@ impl Workspace for LocalWorkspace {
         _destination: &str,
         _transfer: &str,
     ) -> Result<Notice, StartBlocker> {
+        // A job that starts keeps its package: take it out of `written` here (Q-023).
         Err(StartBlocker::Unavailable)
     }
 
@@ -1358,13 +1531,25 @@ impl Workspace for LocalWorkspace {
         }
     }
 
-    /// Builds the package in memory and reports what that shows. Nothing is written, so
-    /// what only a written package could show is a warning, not a pass.
-    fn start_validation(&mut self, destination: Option<&str>, include_secrets: bool) {
-        let checks = self.validation_checks(destination, include_secrets);
+    /// Builds the package, then writes it to the store and reads it back on a thread of
+    /// its own (Q-023). What a package file cannot show is a warning, not a pass.
+    fn start_validation(&mut self, destination: Option<&str>, package: PackageRequest<'_>) {
+        // The earlier run's package goes first, so this one can take its name.
+        self.reset_validation();
+        let (mut checks, contents) = self.validation_checks(destination, package.include_secrets);
+        let mut writing = None;
+        if let Some(contents) = contents {
+            match self.write(contents, package) {
+                Ok(()) => writing = checks.iter().position(|c| c.title == PACKAGE_FILE),
+                Err(why) => set_package_check(&mut checks, ValidationOutcome::Failed, why),
+            }
+        }
         self.state.validation = PackageValidation {
-            status: RunStatus::Done,
-            completed: checks.len(),
+            status: match writing {
+                Some(_) => RunStatus::Running,
+                None => RunStatus::Done,
+            },
+            completed: writing.unwrap_or(checks.len()),
             checks,
             destination: destination.map(str::to_owned),
             written: false,
@@ -1372,6 +1557,7 @@ impl Workspace for LocalWorkspace {
     }
 
     fn reset_validation(&mut self) {
+        self.discard_package();
         self.state.validation = no_validation();
     }
 
@@ -1393,6 +1579,8 @@ impl Workspace for LocalWorkspace {
     }
 
     fn set_store_path(&mut self, path: String) {
+        // The run's package is in the old store.
+        self.reset_validation();
         self.state.settings.store_path = path;
     }
 
@@ -1448,7 +1636,17 @@ mod tests {
     }
 
     fn open_with(folder: &Path, adapter: FixtureAdapter) -> LocalWorkspace {
-        LocalWorkspace::new("THIS-PC", DeviceStore::new(folder), Arc::new(adapter))
+        let store = DeviceStore::new(folder);
+        in_folder(
+            folder,
+            LocalWorkspace::new("THIS-PC", store, Arc::new(adapter)),
+        )
+    }
+
+    /// Keeps the packages of a test in its own folder, never in the default store.
+    fn in_folder(folder: &Path, mut ws: LocalWorkspace) -> LocalWorkspace {
+        ws.state.settings.store_path = folder.join("packages").display().to_string();
+        ws
     }
 
     fn fixture() -> FixtureAdapter {
@@ -1865,7 +2063,8 @@ mod tests {
 
         fn open(&self, folder: &Path) -> LocalWorkspace {
             let adapter = Arc::new(self.clone());
-            let mut ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(folder), adapter);
+            let ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(folder), adapter);
+            let mut ws = in_folder(folder, ws);
             settle(&mut ws);
             ws
         }
@@ -2366,7 +2565,18 @@ mod tests {
         destination: &str,
         include_secrets: bool,
     ) -> Vec<(ValidationOutcome, String)> {
-        ws.start_validation(Some(destination), include_secrets);
+        let request = PackageRequest {
+            include_secrets,
+            name: "work",
+            passphrase: "correct horse battery",
+        };
+        ws.start_validation(Some(destination), request);
+        let started = Instant::now();
+        while ws.state().validation.status == RunStatus::Running {
+            assert!(started.elapsed() < Duration::from_secs(30), "never written");
+            std::thread::sleep(Duration::from_millis(5));
+            ws.advance(0);
+        }
         let run = &ws.state().validation;
         assert_eq!(run.status, RunStatus::Done);
         assert_eq!(run.completed, run.checks.len());
@@ -2391,7 +2601,7 @@ mod tests {
         // Added by hand, so not paired; and nothing is known of its disk.
         assert_eq!(
             outcomes,
-            [Passed, ValidationOutcome::Failed, Warning, Warning, Warning]
+            [Passed, ValidationOutcome::Failed, Warning, Passed, Warning]
         );
         assert!(
             checks[1].1.ends_with("it is offline; it is not paired."),
@@ -2411,8 +2621,9 @@ mod tests {
 
         pair(&mut ws);
         assert_eq!(validate(&mut ws, &destination)[1].0, Passed);
-        // Nothing failed, but no package file was checked.
-        assert_eq!(
+        // Nothing failed and the package was read back, so the file no longer blocks.
+        assert!(ws.state().validation.written);
+        assert_ne!(
             start_blocker(ws.state(), Some(&destination)),
             Some(StartBlocker::PackageNotWritten)
         );
@@ -2421,6 +2632,155 @@ mod tests {
         let own = validate(&mut ws, &this)[1].clone();
         assert_eq!(own.0, ValidationOutcome::Failed);
         assert!(own.1.contains("cannot be its own destination"), "{}", own.1);
+    }
+
+    fn packages(folder: &Path) -> Vec<String> {
+        let Ok(found) = std::fs::read_dir(folder.join("packages")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = found
+            .map(|e| e.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn files_under(dir: &Path) -> Vec<Vec<u8>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("list") {
+            let path = entry.expect("entry").path();
+            match path.is_dir() {
+                true => found.extend(files_under(&path)),
+                false => found.push(std::fs::read(path).expect("read")),
+            }
+        }
+        found
+    }
+
+    /// Q-023: one folder for the run, gone when the run is replaced or abandoned.
+    #[test]
+    fn validation_keeps_one_package_in_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+
+        let checks = validate_with(&mut ws, &destination, true);
+        assert_eq!(checks[3].0, ValidationOutcome::Passed, "{}", checks[3].1);
+        assert!(checks[3].1.contains("Encrypted: 1;"), "{}", checks[3].1);
+        assert!(ws.state().validation.written);
+        assert_eq!(packages(dir.path()), ["work.mxpkg"]);
+        let files = files_under(&dir.path().join("packages"));
+        for secret in ["s3cret-value", "correct horse battery"] {
+            let hit = |f: &Vec<u8>| f.windows(secret.len()).any(|w| w == secret.as_bytes());
+            assert!(!files.iter().any(hit), "{secret}");
+        }
+
+        // The next run replaces it under the same name.
+        validate_with(&mut ws, &destination, true);
+        assert_eq!(packages(dir.path()), ["work.mxpkg"]);
+
+        ws.reset_validation();
+        assert!(packages(dir.path()).is_empty());
+
+        validate_with(&mut ws, &destination, true);
+        ws.set_store_path(dir.path().join("elsewhere").display().to_string());
+        assert!(packages(dir.path()).is_empty());
+
+        ws = in_folder(dir.path(), ws);
+        validate_with(&mut ws, &destination, true);
+        assert_eq!(packages(dir.path()), ["work.mxpkg"]);
+        drop(ws);
+        assert!(packages(dir.path()).is_empty());
+    }
+
+    /// A run reset while the package is being written leaves nothing behind.
+    #[test]
+    fn a_package_nobody_waits_for_is_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.plain.store(true, Ordering::SeqCst);
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        let request = PackageRequest {
+            include_secrets: false,
+            name: "work",
+            passphrase: "",
+        };
+        ws.start_validation(Some(&destination), request);
+        assert_eq!(ws.state().validation.status, RunStatus::Running);
+        assert!(!ws.state().validation.written);
+        ws.reset_validation();
+
+        // The writer may still be creating the folder, so wait for it to go.
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(200));
+        while !packages(dir.path()).is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(30), "left behind");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ws.advance(0);
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn closing_waits_for_the_writer_and_removes_its_package() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.plain.store(true, Ordering::SeqCst);
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        // An encrypted entry makes the writer derive a key, so it is still at work.
+        adapter.plain.store(false, Ordering::SeqCst);
+        scan(&mut ws);
+        pick(&mut ws, "EDITOR", Method::Export);
+        let request = PackageRequest {
+            include_secrets: true,
+            name: "work",
+            passphrase: "correct horse battery",
+        };
+        ws.start_validation(Some(&destination), request);
+        assert_eq!(ws.state().validation.status, RunStatus::Running);
+
+        drop(ws);
+
+        // The store exists by now only because the writer finished.
+        assert!(dir.path().join("packages").exists());
+        assert!(packages(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_package_that_cannot_be_written_fails_the_check() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        let refused = |ws: &mut LocalWorkspace, name, passphrase, why: &str| {
+            let request = PackageRequest {
+                include_secrets: true,
+                name,
+                passphrase,
+            };
+            ws.start_validation(Some(&destination), request);
+            let run = &ws.state().validation;
+            assert_eq!(run.status, RunStatus::Done);
+            assert!(!run.written);
+            assert_eq!(run.checks[3].outcome, ValidationOutcome::Failed);
+            assert!(
+                run.checks[3].detail.contains(why),
+                "{}",
+                run.checks[3].detail
+            );
+            assert!(packages(dir.path()).is_empty());
+        };
+
+        refused(&mut ws, "work", "short", "cannot be encrypted");
+        refused(&mut ws, "", "correct horse battery", "has no name");
+        ws.set_store_path("relative".to_owned());
+        refused(&mut ws, "work", "correct horse battery", "not a full path");
     }
 
     /// A secret is packaged only with both the run's authorization and the app-wide

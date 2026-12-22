@@ -386,7 +386,13 @@ impl Shell {
                 self.go(Route::new(Page::Migration, "scan"));
             }
             Intent::StartValidation(destination, secrets) => {
-                ws.start_validation(destination.as_deref(), secrets);
+                let package = &self.pages.migration.package;
+                let request = crate::application::services::workspace::PackageRequest {
+                    include_secrets: secrets,
+                    name: package.name.trim(),
+                    passphrase: package.passphrase.as_str(),
+                };
+                ws.start_validation(destination.as_deref(), request);
             }
             Intent::ResetValidation => ws.reset_validation(),
             Intent::SourceChanged => {
@@ -466,6 +472,7 @@ impl Shell {
                 let notice = match generate_passphrase() {
                     Ok(passphrase) => {
                         self.pages.migration.package.passphrase.replace(&passphrase);
+                        ws.reset_validation();
                         Notice {
                             text: PASSPHRASE_GENERATED.to_owned(),
                             kind: EventKind::Warn,
@@ -1846,6 +1853,51 @@ mod tests {
             .unwrap_or_else(|| panic!("no {label}"))
     }
 
+    /// A validation run is about one name and one passphrase (Q-023).
+    #[test]
+    fn changing_the_package_ends_its_validation_run() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        shell.go(Route::new(Page::Migration, "package"));
+        let mut ws = SimulatedWorkspace::new(1);
+        let frame = |shell: &mut Shell, ws: &mut SimulatedWorkspace, events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| shell.show(ui, ws));
+            output.textures_delta.clear();
+            let shapes: Vec<Shape> = output.shapes.into_iter().map(|c| c.shape).collect();
+            shapes
+        };
+        let name = shell.pages.migration.package.name.clone();
+        for target in [
+            name.as_str(),
+            "Choose a passphrase you can recover",
+            "Generate",
+        ] {
+            frame(&mut shell, &mut ws, vec![]);
+            let shapes = frame(&mut shell, &mut ws, vec![]);
+            let at = text_rect(&shapes, target).center();
+            ws.start_validation(None, Default::default());
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut shell, &mut ws, vec![Event::PointerMoved(at)]);
+            frame(&mut shell, &mut ws, vec![button(true)]);
+            frame(&mut shell, &mut ws, vec![button(false)]);
+            if target != "Generate" {
+                assert_eq!(ws.state().validation.status, RunStatus::Running, "{target}");
+                frame(&mut shell, &mut ws, vec![Event::Text("x".to_owned())]);
+            }
+            assert_eq!(ws.state().validation.status, RunStatus::Idle, "{target}");
+        }
+    }
+
     /// The brand image: the one textured mesh in the frame.
     fn logo_rect(shapes: &[Shape]) -> Rect {
         fn walk(shape: &Shape, out: &mut Vec<Rect>) {
@@ -2645,7 +2697,7 @@ mod tests {
         let ctx = ctx();
         let mut shell = Shell::default();
         let mut ws = SimulatedWorkspace::new(1);
-        ws.start_validation(Some("d3"), false);
+        ws.start_validation(Some("d3"), Default::default());
         shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
         let shapes = settle(&ctx, &mut shell);
         text_rect(&shapes, INCLUDE_SECRETS_TITLE);
@@ -3135,7 +3187,7 @@ mod tests {
             .map(|(d, _)| d.id.clone())
             .collect();
         ws.approve_dependencies(&needed);
-        ws.start_validation(Some("d3"), false);
+        ws.start_validation(Some("d3"), Default::default());
         ws.advance(8);
         shell.apply(Intent::ResolveSafest, &mut ws);
         let jobs = ws.state().jobs.len();
@@ -3820,7 +3872,7 @@ mod tests {
             ws.start_discovery();
             ws.start_diagnostics("d1");
             ws.start_scan("d1");
-            ws.start_validation(Some("d3"), false);
+            ws.start_validation(Some("d3"), Default::default());
             ws.validate_checkpoint("MX-2038");
             ws.verify_job("MX-2041");
             shell.pages.migration.transfer.method =

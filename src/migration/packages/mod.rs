@@ -23,17 +23,12 @@ use crate::domain::entities::package_manifest::{
 };
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "driven by the migration flow (item 16)")
-)]
 mod store;
-// The Package step (roadmap item 9) reads and writes packages; until it lands these
-// exports have no caller outside the store's own tests.
+pub use store::{PackageWriteError, WrittenPackage, read_package, write_into_store};
+// Restore (roadmap item 11) reads packages; until it lands these have no caller outside
+// the store's own tests.
 #[allow(unused_imports)]
-pub use store::{
-    MAX_MANIFEST_BYTES, PackageReadError, PackageWriteError, read_package, write_package,
-};
+pub use store::{MAX_MANIFEST_BYTES, PackageReadError, write_package};
 
 /// Why a plan's package cannot be built. Carries item ids, never values.
 #[derive(Clone, Debug, PartialEq, Eq)]
