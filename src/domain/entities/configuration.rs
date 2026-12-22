@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::domain::entities::migration_item::ItemId;
 use crate::domain::entities::package_manifest::EntryPath;
 
 /// One configuration file.
@@ -53,6 +54,9 @@ pub struct Skipped {
     pub why: Left,
 }
 
+/// The item offered for Git's settings.
+pub const GIT_ITEM_NAME: &str = "Git user settings";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Configuration {
     pub files: Vec<ConfigFile>,
@@ -60,4 +64,63 @@ pub struct Configuration {
     /// Settings of the source that make the application use other files than the ones
     /// read, by name.
     pub redirected: Vec<String>,
+}
+
+impl Configuration {
+    pub fn item_id() -> ItemId {
+        ItemId::prefixed("config", "git")
+    }
+
+    /// Whether the source has settings to move: files read, settings kept elsewhere,
+    /// or something there that could not be taken. A credential store or an unrelated
+    /// file alone is none.
+    pub fn has_settings(&self) -> bool {
+        !self.files.is_empty() || !self.redirected.is_empty() || self.missed().next().is_some()
+    }
+
+    /// What was there to take and could not be: everything left out but credential
+    /// stores and unrelated files.
+    pub fn missed(&self) -> impl Iterator<Item = &Skipped> {
+        self.skipped
+            .iter()
+            .filter(|s| !matches!(s.why, Left::Credentials | Left::NotListed))
+    }
+
+    pub fn may_hold_secret(&self) -> bool {
+        self.files.iter().any(|f| f.sensitive)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_credential_store_or_an_unrelated_file_alone_is_no_setting() {
+        let skipped = |why| Configuration {
+            skipped: vec![Skipped {
+                path: "x".to_owned(),
+                why,
+            }],
+            ..Configuration::default()
+        };
+        assert!(!Configuration::default().has_settings());
+        assert!(!skipped(Left::Credentials).has_settings());
+        assert!(!skipped(Left::NotListed).has_settings());
+        for why in [
+            Left::OutsideFolder,
+            Left::Link,
+            Left::TooLarge,
+            Left::Unreadable,
+            Left::Missing,
+            Left::TooManyIncludes,
+        ] {
+            assert!(skipped(why).has_settings(), "{why:?}");
+        }
+        let redirected = Configuration {
+            redirected: vec!["HOME".to_owned()],
+            ..Configuration::default()
+        };
+        assert!(redirected.has_settings());
+    }
 }

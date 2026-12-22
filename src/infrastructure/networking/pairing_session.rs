@@ -467,23 +467,7 @@ fn read_name<S: io::Read>(stream: &mut S) -> Result<String, PairingSessionError>
     readable(&name).ok_or(PairingSessionError::Wire("unreadable name"))
 }
 
-/// A peer's name as it may be shown: unverified network text, so nothing in it may
-/// reorder, hide, or break the lines around it. `None` when nothing is left.
-pub fn readable(name: &str) -> Option<String> {
-    let shown: String = name
-        .chars()
-        .filter(|&c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                )
-        })
-        .collect();
-    let shown = shown.trim();
-    (!shown.is_empty()).then(|| shown.to_owned())
-}
+pub use crate::domain::value_objects::shown_text::readable;
 
 #[cfg(test)]
 mod tests {
