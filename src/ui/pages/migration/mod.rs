@@ -2347,7 +2347,7 @@ mod tests {
                 "WORKSTATION-OLD",
                 "WORKSTATION-NEW",
                 "14 to migrate, 0 skipped",
-                "182.3 GB",
+                "173.0 GB",
                 "5 reinstall + restore settings, 4 export / import configuration, 1 dump & \
                  restore data, 2 guided manual install, 2 copy files",
                 "dev-workstation-2026-12, encrypted",
@@ -2474,7 +2474,7 @@ mod tests {
         );
         assert_eq!(
             confirm::start_question(&page, confirm_ws().state()),
-            "MigrateX will begin restoring 14 items to WORKSTATION-NEW (182.3 GB).\nYou can \
+            "MigrateX will begin restoring 14 items to WORKSTATION-NEW (173.0 GB).\nYou can \
              pause, cancel or recover the job at any time. The source stays unchanged."
         );
     }
@@ -3998,7 +3998,7 @@ mod tests {
         }
         for (x, value) in [
             (13.0, "14"),
-            (305.0, "182.3 GB"),
+            (305.0, "173.0 GB"),
             (597.0, "5"),
             (889.0, "17"),
         ] {

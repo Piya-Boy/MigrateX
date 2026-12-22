@@ -3035,8 +3035,8 @@ impl SplitMix64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::services::workspace::JobCounts;
     use crate::application::services::workspace::{ItemState, job_items, recovery_job};
+    use crate::application::services::workspace::{JobCounts, data_size};
 
     /// The mockup's `spark`: points on a 120×32 box, 2px inset.
     fn spark(metric: &Metric) -> String {
@@ -3196,7 +3196,7 @@ mod tests {
         let s = preview_summary(ws.state());
         assert_eq!(
             (s.items, s.size.clone(), s.installs, s.changes),
-            (14, "182.3 GB".to_owned(), 5, 14)
+            (14, "173.0 GB".to_owned(), 5, 14)
         );
         assert!(!s.restart);
         assert!(s.guided);
@@ -3579,6 +3579,28 @@ mod tests {
             Err(StartBlocker::PackageNotWritten)
         );
         assert_eq!(ws.state().jobs, jobs);
+    }
+
+    /// Items installed by hand or skipped write no data, so their size is not counted.
+    #[test]
+    fn data_size_leaves_out_what_nothing_writes() {
+        let ws = SimulatedWorkspace::new(1);
+        let item = |method, size_mb| CatalogItem {
+            method,
+            size_mb,
+            ..ws.state().items[0].clone()
+        };
+        let items = [
+            item(Some(Method::Copy), Some(2)),
+            item(Some(Method::Guided), Some(100)),
+            item(Some(Method::Skip), Some(100)),
+            item(None, Some(3)),
+        ];
+        assert_eq!(data_size(items.iter()), "5 MB");
+        assert_eq!(data_size(items[1..3].iter()), "0 MB");
+        // A size nobody reported on a manual item does not make the total uncertain.
+        let guided = item(Some(Method::Guided), None);
+        assert_eq!(data_size([&items[0], &guided].into_iter()), "2 MB");
     }
 
     /// `startJob`: MX-2044 first, running, followed; logged and notified once.
