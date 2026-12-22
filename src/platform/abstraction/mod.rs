@@ -9,11 +9,25 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, ComponentValue, EnvironmentComponent};
 use crate::domain::entities::plugin::ResourceLimits;
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
+
+/// A date and time on the user's own clock, to the minute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u16,
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 31.
+    pub day: u8,
+    /// 0 to 23.
+    pub hour: u8,
+    pub minute: u8,
+}
 
 /// Something an adapter may or may not be able to do on its OS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +42,8 @@ pub enum PlatformCapability {
     LocateDataFolder,
     /// The user's documents folder, where reports are written.
     LocateDocumentsFolder,
+    /// A stored time as the user's clock shows it.
+    LocalTime,
 }
 
 /// Why a platform operation did not produce a result.
@@ -110,6 +126,12 @@ pub trait PlatformAdapter: Send + Sync {
         Err(PlatformError::Unsupported(
             PlatformCapability::LocateDocumentsFolder,
         ))
+    }
+
+    /// `at` in this computer's time zone, with the daylight saving in force then.
+    fn local_time(&self, at: SystemTime) -> Result<LocalTime, PlatformError> {
+        let _ = at;
+        Err(PlatformError::Unsupported(PlatformCapability::LocalTime))
     }
 }
 
@@ -204,7 +226,8 @@ pub mod fixture {
                 PlatformCapability::CollectDiagnostics => self.diagnostics.is_some(),
                 // Uses the trait's default, which reports it unsupported.
                 PlatformCapability::MeasureFreeSpace
-                | PlatformCapability::LocateDocumentsFolder => false,
+                | PlatformCapability::LocateDocumentsFolder
+                | PlatformCapability::LocalTime => false,
                 // Uses the trait's default: tests name their own folders.
                 PlatformCapability::LocateDataFolder => false,
             }
@@ -285,6 +308,15 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn local_time_is_unsupported_unless_an_adapter_gives_it() {
+        let adapter = FixtureAdapter::default();
+        assert_eq!(
+            adapter.local_time(SystemTime::UNIX_EPOCH),
+            Err(PlatformError::Unsupported(PlatformCapability::LocalTime))
+        );
     }
 
     #[test]

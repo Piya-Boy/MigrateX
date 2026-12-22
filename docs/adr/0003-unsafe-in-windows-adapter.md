@@ -84,3 +84,8 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 
 - `system.rs` also calls `SHGetKnownFolderPath` for the documents folder and frees the result with `CoTaskMemFree`. It is query-only.
 - Added `windows-sys` features: `Win32_UI_Shell`, `Win32_System_Com`.
+
+## Amendment (2026-12-22): local time
+
+- `system.rs` also calls `FileTimeToSystemTime` and `SystemTimeToTzSpecificLocalTime` to show a stored time on the user's clock. Query-only.
+- Added `windows-sys` feature: `Win32_System_Time`.
