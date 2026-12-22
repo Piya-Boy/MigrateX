@@ -1,0 +1,185 @@
+//! Keeps what Git's restore is about to replace (`SPEC.md` §9, `SECURITY.md` §6.1,
+//! §7.3): one numbered record for each file and state, never overwritten and never
+//! deleted here. A store belongs to one job: the first record of a path is what the
+//! destination had when that job first came to it, which is what an undo restores; a
+//! later one is what it held when a second run would have replaced it.
+//!
+//! A file that may hold a secret is sealed with AES-256-GCM under its own new key,
+//! kept in a separate folder, so no key ever seals twice. The key is still on the same
+//! disk under the same user: it protects a record copied or shared alone, not against
+//! software running as that user. A file that did not exist is recorded too, so an
+//! undo knows what to remove.
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use zeroize::Zeroizing;
+
+use crate::infrastructure::persistence::write_atomic;
+use crate::infrastructure::security::state_crypto::StateKey;
+use crate::migration::engine::git_files::Original;
+use crate::migration::strategies::git;
+
+/// Records of one file, at most: a run adds one only when the content differs.
+const MAX_RECORDS: u32 = 1000;
+const PLAIN: &str = "orig";
+const SEALED: &str = "sealed";
+const ABSENT: &str = "absent";
+
+/// The originals of one job: `records` holds them, `keys` the keys of sealed ones.
+pub struct Originals {
+    records: PathBuf,
+    keys: PathBuf,
+}
+
+/// One record: the content, or none for a file that did not exist. Its `Debug` output
+/// never shows the content (`SECURITY.md` §15).
+#[derive(PartialEq, Eq)]
+pub struct Record(Option<Zeroizing<Vec<u8>>>);
+
+impl Record {
+    pub fn bytes(&self) -> Option<&[u8]> {
+        self.0.as_ref().map(|bytes| bytes.as_slice())
+    }
+}
+
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.bytes() {
+            Some(bytes) => write!(f, "Record({} bytes)", bytes.len()),
+            None => f.write_str("Record(absent)"),
+        }
+    }
+}
+
+/// A record that is there and cannot be read back.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unreadable;
+
+impl Originals {
+    pub fn new(records: PathBuf, keys: PathBuf) -> Self {
+        Self { records, keys }
+    }
+
+    /// Records `original`, unless a record already holds exactly this.
+    pub fn keep(&self, original: Original<'_>) -> Result<(), ()> {
+        // The path names files here too.
+        if !git::restorable(original.path) {
+            return Err(());
+        }
+        for number in 1..=MAX_RECORDS {
+            match self.record(original.path, number) {
+                Ok(Some(held)) => {
+                    if held.bytes() == original.bytes {
+                        return Ok(());
+                    }
+                }
+                // Kept as it is, and another record is made beside it.
+                Err(Unreadable) => {}
+                Ok(None) => return self.add(original, number),
+            }
+        }
+        Err(())
+    }
+
+    /// The records of `path`, oldest first, each as it can be read back: one that
+    /// cannot does not hide the others.
+    pub fn records(&self, path: &str) -> Result<Vec<Result<Record, Unreadable>>, Unreadable> {
+        if !git::restorable(path) {
+            return Err(Unreadable);
+        }
+        let mut found = Vec::new();
+        for number in 1..=MAX_RECORDS {
+            match self.record(path, number) {
+                Ok(Some(record)) => found.push(Ok(record)),
+                Ok(None) => break,
+                Err(unreadable) => found.push(Err(unreadable)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Record `number` of `path`, `None` when there is none.
+    fn record(&self, path: &str, number: u32) -> Result<Option<Record>, Unreadable> {
+        let at = |kind: &str| named(&self.records, path, number, kind);
+        // Not knowing whether a record is there must not read as none: `add` would
+        // write over it.
+        let there = |file: &Path| file.try_exists().map_err(|_| Unreadable);
+        if there(&at(ABSENT))? {
+            return Ok(Some(Record(None)));
+        }
+        if there(&at(PLAIN))? {
+            let bytes = fs::read(at(PLAIN)).map_err(|_| Unreadable)?;
+            return Ok(Some(Record(Some(Zeroizing::new(bytes)))));
+        }
+        if !there(&at(SEALED))? {
+            return Ok(None);
+        }
+        let sealed = fs::read(at(SEALED)).map_err(|_| Unreadable)?;
+        let key_file = named(&self.keys, path, number, "key");
+        // `load_or_create` would make a key where one was lost.
+        if !there(&key_file)? {
+            return Err(Unreadable);
+        }
+        let (key, _) = StateKey::load_or_create(&key_file).map_err(|_| Unreadable)?;
+        let (_, bytes) = key
+            .open(aad(path, number).as_bytes(), &sealed)
+            .map_err(|_| Unreadable)?;
+        Ok(Some(Record(Some(bytes))))
+    }
+
+    fn add(&self, original: Original<'_>, number: u32) -> Result<(), ()> {
+        let Original {
+            path,
+            bytes,
+            sensitive,
+        } = original;
+        let kind = match bytes {
+            None => ABSENT,
+            Some(_) if sensitive => SEALED,
+            Some(_) => PLAIN,
+        };
+        let target = named(&self.records, path, number, kind);
+        make_parent(&target)?;
+        let written = match bytes {
+            Some(bytes) if sensitive => {
+                let key_file = named(&self.keys, path, number, "key");
+                make_parent(&key_file)?;
+                // A key left by an interrupted run is never used again.
+                if key_file.try_exists().map_err(|_| ())? {
+                    fs::remove_file(&key_file).map_err(|_| ())?;
+                }
+                let (key, _) = StateKey::load_or_create(&key_file).map_err(|_| ())?;
+                let (_, sealed) = key
+                    .seal(0, aad(path, number).as_bytes(), bytes)
+                    .map_err(|_| ())?;
+                write_atomic(&target, &sealed)
+            }
+            bytes => write_atomic(&target, bytes.unwrap_or_default()),
+        };
+        written.map_err(|_| ())
+    }
+}
+
+/// `<folder>/<path>.<number>.<kind>`, the path as one name with its separators
+/// escaped: a record of one file never sits where another's folder would be.
+fn named(folder: &Path, path: &str, number: u32, kind: &str) -> PathBuf {
+    let flat = path.replace('%', "%25").replace('/', "%2F");
+    folder.join(format!("{flat}.{number}.{kind}"))
+}
+
+/// Binds a sealed record to its file and number.
+fn aad(path: &str, number: u32) -> String {
+    format!("git-original/1/{number}/{path}")
+}
+
+fn make_parent(file: &Path) -> Result<(), ()> {
+    match file.parent() {
+        Some(folder) => fs::create_dir_all(folder).map_err(|_| ()),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

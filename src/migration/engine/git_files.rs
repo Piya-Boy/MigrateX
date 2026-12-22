@@ -2,8 +2,9 @@
 //! `SPEC.md` §9: back up before overwriting).
 //!
 //! A package is untrusted: every path is checked against the names Git reads before
-//! anything is written, and no link is followed. Each file it would replace is handed
-//! to the caller to keep first; if one cannot be kept, nothing is written. A file is
+//! anything is written, and no link is followed. The state of each file it is about
+//! to change, or its absence, is handed to the caller to keep first; if one cannot be
+//! kept, nothing is written. A file is
 //! written beside its place and renamed over it, so it is never half written. A file
 //! that already holds the new bytes is left alone, which makes a second run after an
 //! interruption safe: it neither writes that file again nor keeps the new bytes as the
@@ -25,10 +26,11 @@ pub struct Incoming<'a> {
     pub bytes: &'a [u8],
 }
 
-/// A file about to be replaced, as it is now.
+/// A file about to be replaced or made, as it is now.
 pub struct Original<'a> {
     pub path: &'a str,
-    pub bytes: &'a [u8],
+    /// `None` when there is no file yet.
+    pub bytes: Option<&'a [u8]>,
     /// It may hold a secret, so a copy of it must be encrypted (`SECURITY.md` §6.1).
     pub sensitive: bool,
 }
@@ -43,7 +45,7 @@ pub enum Refused {
     NoProfile,
     /// What is at this place is a link, not a file, or cannot be read.
     Target(String),
-    /// The caller could not keep the original.
+    /// The caller could not keep the file's present state.
     Backup(String),
 }
 
@@ -57,7 +59,8 @@ pub struct Written {
     pub failed: Vec<String>,
 }
 
-/// Writes `files` under `profile`. `keep` stores an original before it is replaced.
+/// Writes `files` under `profile`. `keep` records each file's state before any of
+/// them changes.
 pub fn write(
     profile: &Path,
     files: &[Incoming<'_>],
@@ -82,13 +85,13 @@ pub fn write(
         found.push((file, current));
     }
     for (file, current) in &found {
-        if let Some(bytes) = current
-            && bytes != file.bytes
-        {
+        if current.as_deref() != Some(file.bytes) {
             keep(Original {
                 path: file.path,
-                bytes,
-                sensitive: git::may_hold_secret_at(file.path, bytes),
+                bytes: current.as_deref(),
+                sensitive: current
+                    .as_ref()
+                    .is_some_and(|bytes| git::may_hold_secret_at(file.path, bytes)),
             })
             .map_err(|()| Refused::Backup(file.path.to_owned()))?;
         }

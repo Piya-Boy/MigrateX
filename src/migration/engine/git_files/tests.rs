@@ -2,7 +2,7 @@
 
 use super::*;
 
-type Kept = Vec<(String, Vec<u8>, bool)>;
+type Kept = Vec<(String, Option<Vec<u8>>, bool)>;
 
 fn put_file(profile: &Path, path: &str, text: &str) {
     let at = profile.join(path);
@@ -26,7 +26,7 @@ fn run(profile: &Path, files: &[(&str, &str)]) -> (Result<Written, Refused>, Kep
     let result = write(profile, &files, |original| {
         kept.push((
             original.path.to_owned(),
-            original.bytes.to_vec(),
+            original.bytes.map(<[u8]>::to_vec),
             original.sensitive,
         ));
         Ok(())
@@ -61,19 +61,17 @@ fn files_are_created_replaced_after_being_kept_and_left_when_the_same() {
             failed: Vec::new(),
         })
     );
+    let held = |text: &str| Some(text.as_bytes().to_vec());
     assert_eq!(
         kept,
         [
             (
                 ".gitconfig".to_owned(),
-                b"[github]\n token = old\n".to_vec(),
+                held("[github]\n token = old\n"),
                 true
             ),
-            (
-                ".config/git/attributes".to_owned(),
-                b"old\n".to_vec(),
-                false
-            ),
+            (".config/git/attributes".to_owned(), held("old\n"), false),
+            (".config/git/more/work".to_owned(), None, false),
         ]
     );
     for (path, text) in files {
@@ -131,7 +129,10 @@ fn nothing_is_written_when_an_original_cannot_be_kept() {
             bytes: b"new",
         },
     ];
-    let result = write(home.path(), &files, |_| Err(()));
+    let result = write(home.path(), &files, |original| match original.path {
+        ".gitconfig" => Err(()),
+        _ => Ok(()),
+    });
     assert_eq!(result, Err(Refused::Backup(".gitconfig".to_owned())));
     assert_eq!(read(home.path(), ".gitconfig").as_deref(), Some("old"));
     assert_eq!(read(home.path(), ".config/git/ignore"), None);
