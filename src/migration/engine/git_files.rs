@@ -9,6 +9,7 @@
 //! interruption safe: it neither writes that file again nor keeps the new bytes as the
 //! original.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -35,8 +36,11 @@ pub struct Original<'a> {
 /// Why nothing was written.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// A path that is not one of Git's, or that two files share.
+    /// A path that is not one of Git's, that two files share, or that a partial file
+    /// would take.
     Path(String),
+    /// The profile folder is not there.
+    NoProfile,
     /// What is at this place is a link, not a file, or cannot be read.
     Target(String),
     /// The caller could not keep the original.
@@ -59,11 +63,15 @@ pub fn write(
     files: &[Incoming<'_>],
     mut keep: impl FnMut(Original<'_>) -> Result<(), ()>,
 ) -> Result<Written, Refused> {
-    for (index, file) in files.iter().enumerate() {
-        let twice = files[..index]
-            .iter()
-            .any(|other| other.path.eq_ignore_ascii_case(file.path));
-        if twice || !git::restorable(file.path) {
+    // Folders are made below it, never it.
+    if !profile.is_dir() {
+        return Err(Refused::NoProfile);
+    }
+    let mut seen = HashSet::new();
+    for file in files {
+        // Windows names ignore case, beyond ASCII too, as the manifest's check does.
+        let name = file.path.to_lowercase();
+        if name.ends_with(PARTIAL) || !git::restorable(file.path) || !seen.insert(name) {
             return Err(Refused::Path(file.path.to_owned()));
         }
     }
@@ -134,11 +142,9 @@ fn put(profile: &Path, file: &Incoming<'_>) -> io::Result<()> {
     let mut name = target.clone().into_os_string();
     name.push(PARTIAL);
     let partial = PathBuf::from(name);
-    // Left by an interrupted run. Removing a link removes the link, not its file.
-    match fs::remove_file(&partial) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    // Left by an interrupted run, if anything: removing a link removes the link, not
+    // its file, and `create_new` fails if something is still there.
+    let _ = fs::remove_file(&partial);
     let result = File::create_new(&partial)
         .and_then(|mut out| {
             out.write_all(file.bytes)?;

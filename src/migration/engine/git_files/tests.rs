@@ -219,3 +219,33 @@ fn an_included_file_is_judged_as_configuration() {
     let sensitive: Vec<bool> = kept.iter().map(|k| k.2).collect();
     assert_eq!(sensitive, [true, false]);
 }
+
+#[test]
+fn no_path_takes_another_files_partial_name_or_differs_only_in_case() {
+    let home = tempfile::tempdir().expect("profile");
+    for (first, second, refused) in [
+        (
+            ".config/git/a.MIGRATEX-new",
+            ".config/git/a",
+            ".config/git/a.MIGRATEX-new",
+        ),
+        (
+            ".config/git/\u{e9}",
+            ".config/git/\u{c9}",
+            ".config/git/\u{c9}",
+        ),
+    ] {
+        let (result, _) = run(home.path(), &[(first, "1"), (second, "2")]);
+        assert_eq!(result, Err(Refused::Path(refused.to_owned())));
+        assert!(!home.path().join(".config").exists());
+    }
+}
+
+#[test]
+fn a_profile_folder_that_is_not_there_is_not_made() {
+    let home = tempfile::tempdir().expect("profile");
+    let gone = home.path().join("gone");
+    let (result, _) = run(&gone, &[(".gitconfig", "x")]);
+    assert_eq!(result, Err(Refused::NoProfile));
+    assert!(!gone.exists());
+}
