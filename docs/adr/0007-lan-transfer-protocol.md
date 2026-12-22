@@ -17,7 +17,7 @@
 |---|---|---|---|
 | 1 | offer | sender | `{"version":1,"name":…,"size":…,"sha256":…}` |
 | 2 | accept | receiver | `{"offset":…}` |
-| 3 | refuse | receiver | `{"reason":"version"\|"name"\|"too_large"}` |
+| 3 | refuse | receiver | `{"reason":"version"\|"name"\|"too_large"\|"busy"}` |
 | 4 | data | sender | 1 byte to 1 MiB of the stream |
 | 5 | done | sender | `{}` |
 | 6 | result | receiver | `{"ok":true\|false}` |
@@ -34,20 +34,19 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 
 **Time limits.** One deadline for the handshake and the offer; after that, an idle limit per read and write, since a large package takes as long as it takes. The sender's wait for the result grows with the size, because the receiver reads the whole file back first.
 
-**Listener (not yet built).** The destination listens on port 47823 only while the user has chosen to receive, accepts paired fingerprints only, one transfer at a time. A received package is never restored without the usual approval.
+**Listener** (`transfer/listener.rs`, built 2026-12-23; nothing starts it yet). The destination listens on port 47823 only while the user has chosen to receive, accepts paired fingerprints only, one transfer at a time. A received package is never restored without the usual approval.
 
 **What the listener must do.**
 
 - `ok` means the stream arrived, not that it was unpacked. The source does not report a migration complete because of it, and the destination reports an unpack failure itself.
 - Delete `.stream` only after unpacking succeeds, and decide when abandoned `.part`, `.stream` and `.incoming` items are removed: all can hold unencrypted entries.
 - `room` covers the stream and the unpacked folder together.
-- One transfer at a time, refusing others as `busy`: two sessions with one digest would append to one file.
-- Stop and cancel work by shutting down a cloned socket, since a session can wait out its idle limit.
-- Rebuild the trusted list after every pairing and removal.
+- Done in the listener: one at a time; stop and a new trusted list cut open sessions. The receiving socket is polled for this, because Windows leaves a blocked read waiting through a `shutdown` from another thread.
+- Call `set_config` after every pairing and removal.
 - The receiving side words its own refusals: the messages of `TransferError` speak of the other PC.
 
 ## Consequences
 
 - No new crate.
 - Only the sensitive entries of a package are encrypted (`SECURITY.md` §6.1). TLS protects the rest on the wire; on disk the received stream holds it as readably as the package folder on the source already does.
-- Not built yet: the listener and its control, bandwidth limit, pause.
+- Not built yet: the listener's control (Q-025), bandwidth limit, pause on the sending side.

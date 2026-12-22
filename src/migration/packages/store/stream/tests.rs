@@ -202,7 +202,7 @@ fn a_package_that_changed_since_it_was_written_is_not_packed() {
 #[test]
 fn a_package_arrives_readable_over_the_pinned_channel() {
     use crate::infrastructure::networking::secure_channel::{client_config, server_config};
-    use crate::infrastructure::networking::transfer::{receive, send};
+    use crate::infrastructure::networking::transfer::{Session, receive, send};
     use crate::infrastructure::security::device_identity::DeviceIdentity;
     use std::sync::Arc;
 
@@ -217,7 +217,7 @@ fn a_package_arrives_readable_over_the_pinned_channel() {
     let held = temp.path().to_owned();
     let taken = std::thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
-        receive(stream, server, &held, u64::MAX).expect("received")
+        receive(stream, server, &held, u64::MAX, &mut Session::default()).expect("received")
     });
 
     let stream = pack(&dir, &limits()).expect("packed");
