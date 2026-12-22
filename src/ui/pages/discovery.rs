@@ -2,14 +2,14 @@
 //! devices, lists the hosts it found as cards, and pairs one after its code matched on
 //! both PCs. Discovery only lists; it never connects or installs anything.
 
-use eframe::egui::{Align, CornerRadius, Id, Layout, Sense, Ui, Vec2, vec2};
+use eframe::egui::{Align, CornerRadius, Id, Layout, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::application::services::workspace::{
     DISCOVERY_STEPS, FoundDevice, RunStatus, WorkspaceState, shown_found,
 };
 use crate::ui::components::badge::{self, Tone};
-use crate::ui::components::button::{Button, Kind};
-use crate::ui::components::{overlay, surface, text};
+use crate::ui::components::button::{self, Button, Kind};
+use crate::ui::components::{overlay, surface, table, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::{Intent, page_header};
 use crate::ui::theme;
@@ -29,6 +29,10 @@ const CARD_BODY_GAP: f32 = 10.0;
 /// The status card's and the found cards' `.ico` tiles: 32px with a 16px glyph.
 const CARD_ICO: f32 = 32.0;
 const CARD_ICON: f32 = 16.0;
+/// The rows that open a card: a 20px name over its 16px caption, taller than the tile.
+const TITLE_ROW: f32 = 36.0;
+/// A 1px card border.
+const CARD_BORDER: f32 = 1.0;
 /// The header buttons' icon: 14px.
 const BUTTON_ICON: f32 = 14.0;
 /// The Pair device button's icon: 13px.
@@ -44,14 +48,8 @@ const ACTION_GAP: f32 = 8.0;
 const STATUS_TITLE: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 /// The found card's name: 14px, 600.
 const CARD_NAME: TextSpec = TextSpec::new(14.0, 20.0, 600.0);
-/// `.t-mono` at the `.kv`'s 13px size.
-const BODY_MONO: TextSpec = TextSpec {
-    face: Face::Mono,
-    ..typography::T_BODY13
-};
-/// The pair code: `.t-mono` at `font-size:32px`, `letter-spacing:.2em`, weight 500, on
-/// the 19px `.modal-b` line it inherits. The glyphs fill the box their 12px padding
-/// frames: 12 + 19 + 12 stands around them as the browser centers the overflow.
+/// The pair code: `.t-mono` at `font-size:32px`, `letter-spacing:.2em`, weight 500. The
+/// text keeps the inherited 19px line, which centers it in the box's 26px one.
 const PAIR_CODE: TextSpec = TextSpec {
     face: Face::Mono,
     letter_spacing: 6.4,
@@ -59,6 +57,8 @@ const PAIR_CODE: TextSpec = TextSpec {
 };
 /// The pair code box: 12px padding, radius 10, `surface2`.
 const CODE_PAD: f32 = 12.0;
+/// The box's line: the 32px `<span>` sits on the `div`'s 26px line.
+const CODE_LINE: f32 = 26.0;
 const CODE_RADIUS: u8 = 10;
 /// What a found card's Pair button does while the host never answered the handshake.
 const BLOCKED: &str = "This host did not answer the MigrateX handshake, so it cannot be \
@@ -159,6 +159,8 @@ pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Optio
         found_cards(ui, &shown, view, &mut intent);
     }
     if status == RunStatus::Done && ws.found.is_empty() {
+        // The mockup's empty `.g2` is still a child of `.page`, with its own gap.
+        ui.add_space(PAGE_GAP);
         surface::callout(ui, Tone::Ok, Icon::Checkc, |ui| {
             surface::callout_text(ui, &[Run::plain(ALL_PAIRED)]);
         });
@@ -198,7 +200,7 @@ fn status_card(ui: &mut Ui, ws: &WorkspaceState) {
     surface::card(ui, |ui| {
         surface::card_body(ui, false, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, CARD_BODY_GAP);
-            surface::row(ui, CARD_ICO, STATUS_ROW_GAP, |ui| {
+            surface::row(ui, TITLE_ROW, STATUS_ROW_GAP, |ui| {
                 surface::ico(ui, tone, icon, CARD_ICO, CARD_ICON);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -225,12 +227,16 @@ fn found_cards(
         shown.len(),
         CARD_MIN,
         CARD_GAP,
-        |i, ui, _| {
+        |i, ui, height| {
             let d = shown[i];
             surface::card(ui, |ui| {
+                // `.g2` stretches the cards of a row to the tallest.
+                if let Some(h) = height {
+                    ui.set_min_height(h - 2.0 * CARD_BORDER);
+                }
                 surface::card_body(ui, false, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, CARD_BODY_GAP);
-                    surface::row(ui, CARD_ICO, FOUND_ROW_GAP, |ui| {
+                    surface::row(ui, TITLE_ROW, FOUND_ROW_GAP, |ui| {
                         let (tone, icon) = if d.compatible {
                             (Tone::Neutral, Icon::Devices)
                         } else {
@@ -254,7 +260,7 @@ fn found_cards(
                     surface::kv(ui, KV_LABEL, |kv| {
                         kv.row("Address", |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            text::text(ui, BODY_MONO, p.text, &d.address);
+                            text::text(ui, table::T_MONO, p.text, &d.address);
                         });
                         kv.text("Connection", &d.connection);
                         kv.text("Agent", &d.agent);
@@ -262,7 +268,7 @@ fn found_cards(
                     if !d.compatible {
                         text::text(ui, typography::T_CAP, p.warn, BLOCKED);
                     }
-                    surface::row(ui, CARD_ICO, ACTION_GAP, |ui| {
+                    surface::row(ui, button::HEIGHT_SMALL, ACTION_GAP, |ui| {
                         if Button::new("Pair device")
                             .icon(Icon::Link, PAIR_ICON)
                             .small()
@@ -318,16 +324,16 @@ fn pair_modal(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Opt
             // The centered code on a `surface2` box: 12px padding, radius 10.
             let galley = PAIR_CODE.centered(ui, &code, p.text, ui.available_width());
             let (rect, _) = ui.allocate_exact_size(
-                vec2(ui.available_width(), CODE_PAD + galley.size().y + CODE_PAD),
+                vec2(ui.available_width(), CODE_PAD + CODE_LINE + CODE_PAD),
                 Sense::hover(),
             );
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(CODE_RADIUS), p.surface2);
-            ui.painter().galley(
-                rect.min + vec2(0.0, CODE_PAD) - galley.rect.min.to_vec2(),
-                galley,
-                p.text,
-            );
+            // A centered galley is placed by its middle. CSS counts the spacing after
+            // the last digit too, so the digits sit half of it left of center.
+            let middle = rect.center().x - PAIR_CODE.letter_spacing / 2.0;
+            let top = rect.top() + CODE_PAD - galley.rect.min.y;
+            ui.painter().galley(pos2(middle, top), galley, p.text);
             text::text(ui, typography::T_CAP, p.text3, PAIR_NOTE);
         });
         overlay::modal_footer(ui, |ui| {
@@ -357,7 +363,7 @@ fn pair_modal(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Opt
 #[cfg(test)]
 mod tests {
     use eframe::egui::epaint::Shape;
-    use eframe::egui::{Context, FullOutput, RawInput, Rect, ThemePreference, UiBuilder, pos2};
+    use eframe::egui::{Context, FullOutput, RawInput, Rect, ThemePreference, UiBuilder};
 
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
@@ -776,5 +782,114 @@ mod tests {
         let intent = click(view, state, pair);
         assert_eq!(intent, None);
         assert!(view.pair.is_none(), "a blocked host cannot open the dialog");
+    }
+
+    fn assert_boxes(what: &str, shapes: &[Shape], boxes: &[[f32; 4]]) {
+        let painted = rects(shapes);
+        for &want in boxes {
+            let found = painted.iter().any(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(want)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            });
+            assert!(found, "{what}: no rect {want:?}");
+        }
+    }
+
+    /// Edge (`board_probe.py Discovery.dc.html 1176`, one `sims.disc` state per probe):
+    /// boxes to 0.1.
+    #[test]
+    fn discovery_states_match_edge() {
+        let view = &mut DiscoveryView::default();
+        let idle = ws();
+        assert_boxes(
+            "idle",
+            &shapes(view, idle.state(), PAGE),
+            &[
+                [0.0, 74.0, 1152.0, 86.0],
+                [17.0, 93.0, 32.0, 32.0],
+                [0.0, 180.0, 1152.0, 212.0],
+                [495.89, 323.0, 160.22, 28.0],
+            ],
+        );
+        let mut running = ws();
+        running.start_discovery();
+        let _ = running.advance(4);
+        assert_boxes(
+            "running",
+            &shapes(view, running.state(), PAGE),
+            &[
+                [0.0, 180.0, 568.0, 220.0],
+                [17.0, 199.0, 32.0, 32.0],
+                [17.0, 355.0, 109.75, 28.0],
+            ],
+        );
+        let done = scanned(ws());
+        assert_boxes(
+            "done",
+            &shapes(view, done.state(), PAGE),
+            &[
+                // The row stretches to the blocked card's height.
+                [0.0, 180.0, 373.33, 278.0],
+                [778.66, 180.0, 373.34, 278.0],
+                [17.0, 355.0, 109.75, 28.0],
+                [795.66, 413.0, 109.75, 28.0],
+            ],
+        );
+        let mut handled = scanned(ws());
+        for id in ["f1", "f2", "f3"] {
+            handled.ignore_found(id);
+        }
+        assert_boxes(
+            "all handled",
+            &shapes(view, handled.state(), PAGE),
+            &[[0.0, 200.0, 1152.0, 44.0]],
+        );
+        // `.t-mono`: the address in 12px.
+        let s = shapes(view, done.state(), PAGE);
+        let address = crate::ui::pages::test_support::text(&s, "192.168.1.58");
+        assert!((address.width() - 86.41).abs() <= 0.5, "{address:?}");
+    }
+
+    /// The pair dialog's boxes, from its own corner (Edge `.modal` 480x279; the window
+    /// heights differ), and the code centered in its box as CSS centers it.
+    #[test]
+    fn the_pair_dialog_matches_edge() {
+        let done = scanned(ws());
+        let view = &mut DiscoveryView {
+            pair: Some(("f1".to_owned(), "284-617".to_owned())),
+        };
+        let s = shapes(view, done.state(), PAGE);
+        let modal = rects(&s)
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.width() - 480.0).abs() <= 0.1 && (r.height() - 279.0).abs() <= 0.1)
+            // The shadow is the same size, lower.
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .expect("a 480x279 dialog");
+        let at = modal.min;
+        assert_boxes(
+            "dialog",
+            &s,
+            &[
+                [at.x + 21.0, at.y + 17.0, 32.0, 32.0],
+                [at.x + 21.0, at.y + 111.0, 438.0, 50.0],
+                [at.x + 161.58, at.y + 234.0, 150.22, 32.0],
+                [at.x + 319.8, at.y + 234.0, 139.2, 32.0],
+            ],
+        );
+        let code = s
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(t) if t.galley.text() == "284-617" => {
+                    Some(t.pos.x + t.galley.rect.min.x)
+                }
+                _ => None,
+            })
+            .expect("the code");
+        // `.modal-b span#3 x=486.39` in a dialog at x=336.
+        assert!((code - at.x - 150.39).abs() <= 0.5, "{}", code - at.x);
     }
 }

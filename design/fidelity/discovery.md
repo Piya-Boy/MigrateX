@@ -1,0 +1,20 @@
+# Device Discovery (`Discovery.dc.html`)
+
+Measured 2026-12-22 with `board_probe.py Discovery.dc.html 1176`, one `sims.disc` state per probe (the 1152px page, Light), Edge 159.0.4402.72. Tests: `src/ui/pages/discovery.rs`, `discovery_states_match_edge` and `the_pair_dialog_matches_edge`.
+
+| Region | Result |
+|---|---|
+| Idle, scanning, finished, all handled | Matches |
+| Pair dialog, measured from its own corner | Matches |
+| Narrow page (672), Dark theme | Not measured |
+| Screenshots, Light and Dark | Pending |
+
+Fixed by this measurement:
+
+- The pairing code was drawn at the left of its box, not centered.
+- The pair code box was 7px short.
+- The status card's and found cards' title rows were 32px, not 36.
+- The action rows were 32px high, not 28.
+- Cards in one row did not stretch to the tallest.
+- The "all handled" callout sat 20px high: the mockup's empty grid keeps its gap.
+- The address was 13px, not `.t-mono`'s 12px.
