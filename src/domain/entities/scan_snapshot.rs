@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 
+use crate::domain::entities::configuration::Configuration;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent, Freshness};
@@ -25,6 +26,8 @@ pub enum ScanArea {
     Applications,
     Environment,
     SystemCapabilities,
+    /// Configuration files a strategy knows.
+    Configuration,
 }
 
 /// What a scan of one area read, and the entries it could not read. Messages are
@@ -64,6 +67,7 @@ pub struct ScanResults {
     pub applications: AreaScan<Vec<ApplicationInfo>>,
     pub environment: AreaScan<Vec<EnvironmentComponent>>,
     pub capabilities: AreaScan<DeviceCapabilities>,
+    pub configuration: AreaScan<Configuration>,
     /// Fingerprints read just before each area was scanned.
     pub fingerprints: Vec<(ScanArea, Fingerprint)>,
 }
@@ -109,6 +113,9 @@ pub struct ScanSnapshot {
     applications: Vec<ApplicationInfo>,
     environment: Vec<EnvironmentComponent>,
     capabilities: Option<(DeviceCapabilities, Freshness)>,
+    /// No freshness of its own yet: nothing is offered from it, and a failed scan is
+    /// shown by its problem.
+    configuration: Option<Configuration>,
     problems: Vec<ScanProblem>,
     unsupported: Vec<ScanArea>,
     /// Fingerprints of areas whose last scan was complete.
@@ -126,6 +133,7 @@ impl ScanSnapshot {
             applications: Vec::new(),
             environment: Vec::new(),
             capabilities: None,
+            configuration: None,
             problems: Vec::new(),
             unsupported: Vec::new(),
             fingerprints: Vec::new(),
@@ -184,11 +192,19 @@ impl ScanSnapshot {
             },
             || self.capabilities.clone(),
         );
+        let configuration = outcome.merge(
+            ScanArea::Configuration,
+            results.configuration.map_found(Some),
+            |found| found,
+            || self.configuration.clone(),
+            || self.configuration.clone(),
+        );
         Self {
             device: self.device.clone(),
             applications,
             environment,
             capabilities,
+            configuration,
             problems: outcome.problems,
             unsupported: outcome.unsupported,
             fingerprints: outcome.fingerprints,
@@ -257,6 +273,7 @@ impl ScanSnapshot {
                     *freshness = Freshness::Stale;
                 }
             }
+            ScanArea::Configuration => {}
         }
     }
 
@@ -281,6 +298,7 @@ impl ScanSnapshot {
                     .as_ref()
                     .is_some_and(|(_, freshness)| not_current(*freshness)),
             ),
+            (ScanArea::Configuration, false),
         ]
         .into_iter()
         .filter(|&(area, untrusted)| untrusted || self.problems.iter().any(|p| p.area == area))
@@ -304,6 +322,11 @@ impl ScanSnapshot {
         self.capabilities
             .as_ref()
             .map(|(caps, freshness)| (caps, *freshness))
+    }
+
+    /// The configuration files read, `None` when they never were.
+    pub fn configuration(&self) -> Option<&Configuration> {
+        self.configuration.as_ref()
     }
 
     /// What the last scan could not read: failed areas and unreadable entries.
@@ -493,6 +516,7 @@ mod tests {
 
     fn ok() -> ScanResults {
         ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings::complete(vec![app("Editor")])),
             environment: AreaScan::Scanned(Findings::complete(vec![var("Path")])),
             capabilities: AreaScan::Scanned(Findings::complete(caps())),
@@ -509,6 +533,7 @@ mod tests {
 
     fn skipped() -> ScanResults {
         ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Skipped,
             environment: AreaScan::Skipped,
             capabilities: AreaScan::Skipped,
@@ -524,6 +549,7 @@ mod tests {
         let mut odd = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings {
                     found: vec![app("Editor")],
                     unreadable: vec!["an uninstall entry could not be read".to_owned()],
@@ -549,6 +575,7 @@ mod tests {
         // Diagnostics came with no fingerprint.
         assert_eq!(s.fingerprint(ScanArea::SystemCapabilities), None);
         let partial = s.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings {
                 found: vec![app("Editor")],
                 unreadable: vec!["x".to_owned()],
@@ -561,6 +588,7 @@ mod tests {
             Some(&fp("env-1"))
         );
         let failed = s.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             environment: AreaScan::Failed("x".to_owned()),
             ..ok()
         });
@@ -603,6 +631,7 @@ mod tests {
     #[test]
     fn failed_area_keeps_prior_findings_as_unverified() {
         let s = snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Failed("registry read failed".to_owned()),
             environment: AreaScan::Scanned(Findings::complete(vec![var("Path"), var("TEMP")])),
             capabilities: AreaScan::Failed("diagnostics failed".to_owned()),
@@ -643,6 +672,7 @@ mod tests {
     #[test]
     fn successful_rescan_restores_current_and_clears_problems() {
         let failed = snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Failed("x".to_owned()),
             ..ok()
         });
@@ -656,6 +686,7 @@ mod tests {
         let s = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 capabilities: AreaScan::Failed("x".to_owned()),
                 ..ok()
             },
@@ -680,6 +711,7 @@ mod tests {
         );
         // A failed rescan does not turn stale into merely unverified.
         let failed = s.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             environment: AreaScan::Failed("x".to_owned()),
             capabilities: AreaScan::Failed("x".to_owned()),
             ..ok()
@@ -699,6 +731,7 @@ mod tests {
     #[test]
     fn failed_environment_rescan_downgrades_current_findings() {
         let s = snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             environment: AreaScan::Failed("x".to_owned()),
             ..ok()
         });
@@ -709,6 +742,7 @@ mod tests {
     #[test]
     fn unreadable_entries_are_reported_and_need_attention() {
         let s = snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings {
                 found: vec![app("Editor"), app("Viewer")],
                 unreadable: vec!["an uninstall entry could not be read".to_owned()],
@@ -737,12 +771,14 @@ mod tests {
         let before = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(vec![app("Foo"), app("Bar")])),
                 environment: AreaScan::Scanned(Findings::complete(vec![var("Path"), var("TOKEN")])),
                 ..ok()
             },
         );
         let after = before.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings {
                 found: vec![app("Bar"), app("New")],
                 unreadable: vec!["an uninstall entry could not be read".to_owned()],
@@ -788,6 +824,7 @@ mod tests {
     fn unverified_components_can_be_approved() {
         let before = ScanSnapshot::first(DeviceId::new("local").expect("id"), ok());
         let mut after = before.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             environment: AreaScan::Failed("denied".to_owned()),
             ..ok()
         });
@@ -805,6 +842,7 @@ mod tests {
         let before = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 environment: AreaScan::Scanned(Findings::complete(vec![
                     var("Path"),
                     runtime.clone(),
@@ -813,6 +851,7 @@ mod tests {
             },
         );
         let after = before.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             environment: AreaScan::Scanned(Findings {
                 found: vec![var("Path")],
                 unreadable: vec!["x".to_owned()],
@@ -843,6 +882,7 @@ mod tests {
         let before = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(vec![
                     install("one"),
                     install("two"),
@@ -851,6 +891,7 @@ mod tests {
             },
         );
         let after = before.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings {
                 found: vec![install("one")],
                 unreadable: vec!["x".to_owned()],
@@ -873,11 +914,13 @@ mod tests {
         let before = ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(vec![app("Foo"), app("Bar")])),
                 ..ok()
             },
         );
         let after = before.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings::complete(vec![app("Bar")])),
             ..ok()
         });
@@ -887,6 +930,7 @@ mod tests {
     #[test]
     fn unsupported_area_is_empty_explicit_and_not_a_failure() {
         let s = snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             environment: AreaScan::Unsupported,
             ..ok()
         });
@@ -901,6 +945,7 @@ mod tests {
     #[test]
     fn unsupported_capabilities_clear_earlier_values() {
         let s = snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             capabilities: AreaScan::Unsupported,
             ..ok()
         });

@@ -15,7 +15,9 @@ use std::time::SystemTime;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
-use crate::platform::abstraction::{LocalTime, PlatformAdapter, PlatformCapability, PlatformError};
+use crate::platform::abstraction::{
+    LocalTime, PlatformAdapter, PlatformCapability, PlatformError, UserProfile,
+};
 
 use registry::RegistryError;
 
@@ -35,8 +37,13 @@ impl PlatformAdapter for WindowsAdapter {
             | PlatformCapability::MeasureFreeSpace
             | PlatformCapability::LocateDataFolder
             | PlatformCapability::LocateDocumentsFolder
-            | PlatformCapability::LocalTime => true,
+            | PlatformCapability::LocalTime
+            | PlatformCapability::LocateProfileFolder => true,
         }
+    }
+
+    fn user_profile(&self) -> Result<UserProfile, PlatformError> {
+        user_profile_from(|name| std::env::var_os(name))
     }
 
     fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
@@ -58,7 +65,7 @@ impl PlatformAdapter for WindowsAdapter {
         match area {
             ScanArea::Applications => applications::fingerprint().map(Some),
             ScanArea::Environment => environment::fingerprint().map(Some),
-            ScanArea::SystemCapabilities => Ok(None),
+            ScanArea::SystemCapabilities | ScanArea::Configuration => Ok(None),
         }
     }
 
@@ -93,6 +100,28 @@ impl PlatformAdapter for WindowsAdapter {
             message: "Windows did not name a documents folder".to_owned(),
         })
     }
+}
+
+/// `%USERPROFILE%`, and the variables that move Git's files, from `env`.
+fn user_profile_from(env: impl Fn(&str) -> Option<OsString>) -> Result<UserProfile, PlatformError> {
+    let folder = env("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .ok_or_else(|| PlatformError::Failed {
+            capability: PlatformCapability::LocateProfileFolder,
+            message: "USERPROFILE does not name a folder".to_owned(),
+        })?;
+    let variables = [
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_GLOBAL",
+    ]
+    .into_iter()
+    .filter_map(|name| Some((name.to_owned(), env(name)?.to_string_lossy().into_owned())))
+    .collect();
+    Ok(UserProfile { folder, variables })
 }
 
 /// The data folder under `base`, the value of `LOCALAPPDATA`. Split out so a test can
@@ -179,6 +208,25 @@ mod tests {
     use super::*;
 
     /// Reads only this computer's time zone.
+    #[test]
+    fn the_profile_is_userprofile_with_only_the_variables_git_asks_about() {
+        let env = |name: &str| match name {
+            "USERPROFILE" => Some(OsString::from("C:\\Users\\ada")),
+            "HOME" => Some(OsString::from("D:\\ada")),
+            "PATH" => Some(OsString::from("x")),
+            _ => None,
+        };
+        let profile = user_profile_from(env).expect("profile");
+        assert_eq!(profile.folder, PathBuf::from("C:\\Users\\ada"));
+        assert_eq!(
+            profile.variables,
+            [("HOME".to_owned(), "D:\\ada".to_owned())]
+        );
+        for value in [None, Some(""), Some("relative")] {
+            assert!(user_profile_from(|_| value.map(OsString::from)).is_err());
+        }
+    }
+
     #[test]
     fn the_adapter_gives_local_time() {
         let adapter: &dyn PlatformAdapter = &WindowsAdapter;

@@ -7,11 +7,11 @@
 //! reports whatever it leaves.
 
 use std::collections::VecDeque;
-use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
+use crate::domain::entities::configuration::{ConfigFile, Configuration, Left, Skipped};
 use crate::domain::entities::inventory::may_hold_secret;
 use crate::domain::entities::package_manifest::EntryPath;
 
@@ -25,59 +25,6 @@ const CREDENTIALS: [&str; 2] = ["credentials", ".git-credentials"];
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Included files followed, at most.
 const MAX_INCLUDES: usize = 32;
-
-/// One file of the configuration.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ConfigFile {
-    /// Relative to the profile folder.
-    pub path: EntryPath,
-    pub bytes: Vec<u8>,
-    /// It may hold a secret, or could not be read as what it should be
-    /// (`SECURITY.md` §7.2).
-    pub sensitive: bool,
-}
-
-/// Never shows the content (`SECURITY.md` §15).
-impl fmt::Debug for ConfigFile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConfigFile")
-            .field("path", &self.path.as_str())
-            .field("bytes", &self.bytes.len())
-            .field("sensitive", &self.sensitive)
-            .finish()
-    }
-}
-
-/// Why something is not collected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Left {
-    /// A credential store: never opened.
-    Credentials,
-    /// In the folder, but not one of the files Git reads there by itself.
-    NotListed,
-    /// Included from outside the two approved places.
-    OutsideFolder,
-    /// A link, or reached through one.
-    Link,
-    TooLarge,
-    Unreadable,
-    /// Included, and not there.
-    Missing,
-    TooManyIncludes,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skipped {
-    /// As found or as written in the include: shown to the user, never opened.
-    pub path: String,
-    pub why: Left,
-}
-
-#[derive(Debug, Default)]
-pub struct GitConfig {
-    pub files: Vec<ConfigFile>,
-    pub skipped: Vec<Skipped>,
-}
 
 /// The variables that make Git use other files than the ones read here. `env` reads an
 /// environment variable of the source; `profile` is its profile folder.
@@ -107,8 +54,8 @@ pub fn redirections(env: impl Fn(&str) -> Option<String>, profile: &Path) -> Vec
 }
 
 /// Reads the configuration under `profile`.
-pub fn collect(profile: &Path) -> GitConfig {
-    let mut found = GitConfig::default();
+pub fn collect(profile: &Path) -> Configuration {
+    let mut found = Configuration::default();
     let mut wanted: VecDeque<(String, bool)> = VecDeque::new();
     wanted.push_back((MAIN_FILE.to_owned(), false));
     wanted.extend(FOLDER_FILES.map(|name| (format!("{FOLDER}/{name}"), false)));
@@ -185,7 +132,7 @@ pub fn collect(profile: &Path) -> GitConfig {
 }
 
 /// Names what else the folder holds, without opening any of it.
-fn list_the_rest(profile: &Path, found: &mut GitConfig) {
+fn list_the_rest(profile: &Path, found: &mut Configuration) {
     let folder = profile.join(".config").join("git");
     if !is_real_folder(&profile.join(".config")) || !is_real_folder(&folder) {
         return;

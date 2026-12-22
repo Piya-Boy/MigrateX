@@ -44,6 +44,8 @@ pub enum PlatformCapability {
     LocateDocumentsFolder,
     /// A stored time as the user's clock shows it.
     LocalTime,
+    /// The user's profile folder, under which configuration files are read.
+    LocateProfileFolder,
 }
 
 /// Why a platform operation did not produce a result.
@@ -77,6 +79,14 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+/// This user's profile folder, and the variables of the source that can make an
+/// application look elsewhere, by name. Only the ones a strategy asks about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserProfile {
+    pub folder: PathBuf,
+    pub variables: Vec<(String, String)>,
+}
+
 /// Read-only access to the OS of one device.
 ///
 /// Synchronous: callers run it off the UI thread (`ARCHITECTURE.md` §20: long-running
@@ -93,6 +103,10 @@ pub trait PlatformAdapter: Send + Sync {
     fn inspect_environment(&self) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError>;
 
     fn collect_system_diagnostics(&self) -> Result<Findings<DeviceCapabilities>, PlatformError>;
+
+    /// Where this user's configuration files are. No default: an adapter that wraps
+    /// another must pass it on.
+    fn user_profile(&self) -> Result<UserProfile, PlatformError>;
 
     /// A fingerprint of `area`'s current state, read without scanning it, so a rescan
     /// can skip an unchanged area (`SPEC.md` §6). It must change whenever the area's
@@ -207,6 +221,7 @@ pub mod fixture {
         pub applications: Option<Findings<Vec<ApplicationInfo>>>,
         pub environment: Option<Findings<Vec<EnvironmentComponent>>>,
         pub diagnostics: Option<Findings<DeviceCapabilities>>,
+        pub profile: Option<UserProfile>,
     }
 
     impl FixtureAdapter {
@@ -230,7 +245,12 @@ pub mod fixture {
                 | PlatformCapability::LocalTime => false,
                 // Uses the trait's default: tests name their own folders.
                 PlatformCapability::LocateDataFolder => false,
+                PlatformCapability::LocateProfileFolder => self.profile.is_some(),
             }
+        }
+
+        fn user_profile(&self) -> Result<UserProfile, PlatformError> {
+            Self::result(&self.profile, PlatformCapability::LocateProfileFolder)
         }
 
         fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {

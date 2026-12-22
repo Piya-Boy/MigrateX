@@ -9,16 +9,21 @@
 //! whose fingerprint shows a change is marked stale before it is rescanned, so if the
 //! rescan fails its findings stay stale rather than reading as unverified.
 
+use crate::domain::entities::configuration::{Configuration, Left};
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::scan_snapshot::{
     AreaScan, Findings, Fingerprint, ScanArea, ScanResults, ScanSnapshot,
 };
-use crate::platform::abstraction::{PlatformAdapter, PlatformCapability, PlatformError};
+use crate::migration::strategies::git;
+use crate::platform::abstraction::{
+    PlatformAdapter, PlatformCapability, PlatformError, UserProfile,
+};
 
-const AREAS: [ScanArea; 3] = [
+const AREAS: [ScanArea; 4] = [
     ScanArea::Applications,
     ScanArea::Environment,
     ScanArea::SystemCapabilities,
+    ScanArea::Configuration,
 ];
 
 /// Scans every area once.
@@ -59,6 +64,7 @@ fn scan_where(
         applications: AreaScan::Skipped,
         environment: AreaScan::Skipped,
         capabilities: AreaScan::Skipped,
+        configuration: AreaScan::Skipped,
         fingerprints: Vec::new(),
     };
     for area in AREAS {
@@ -85,6 +91,13 @@ fn scan_where(
                 results.capabilities =
                     scan_area(adapter, capability, || adapter.collect_system_diagnostics());
             }
+            ScanArea::Configuration => {
+                results.configuration = scan_area(adapter, capability, || {
+                    adapter
+                        .user_profile()
+                        .map(|profile| read_configuration(&profile))
+                });
+            }
         }
     }
     results
@@ -95,7 +108,32 @@ pub(crate) const fn capability(area: ScanArea) -> PlatformCapability {
         ScanArea::Applications => PlatformCapability::DiscoverApplications,
         ScanArea::Environment => PlatformCapability::InspectEnvironment,
         ScanArea::SystemCapabilities => PlatformCapability::CollectDiagnostics,
+        ScanArea::Configuration => PlatformCapability::LocateProfileFolder,
     }
+}
+
+/// Git's user configuration, the only configuration read so far. A file that is there
+/// and could not be read makes the area incomplete.
+fn read_configuration(profile: &UserProfile) -> Findings<Configuration> {
+    let mut found = git::collect(&profile.folder);
+    let variable = |name: &str| {
+        profile
+            .variables
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.clone())
+    };
+    found.redirected = git::redirections(variable, &profile.folder)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let unreadable = found
+        .skipped
+        .iter()
+        .filter(|s| matches!(s.why, Left::Unreadable | Left::Link | Left::TooLarge))
+        .map(|s| s.path.clone())
+        .collect();
+    Findings { found, unreadable }
 }
 
 fn scan_area<T>(
@@ -135,6 +173,10 @@ mod tests {
     impl PlatformAdapter for TestAdapter {
         fn supports(&self, _: PlatformCapability) -> bool {
             self.supported
+        }
+
+        fn user_profile(&self) -> Result<UserProfile, PlatformError> {
+            self.inner.user_profile()
         }
 
         fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
@@ -181,9 +223,60 @@ mod tests {
         assert_eq!(snapshot.applications(), [app("Editor")]);
         assert_eq!(
             snapshot.unsupported(),
-            [ScanArea::Environment, ScanArea::SystemCapabilities]
+            [
+                ScanArea::Environment,
+                ScanArea::SystemCapabilities,
+                ScanArea::Configuration
+            ]
         );
         assert!(snapshot.problems().is_empty());
+    }
+
+    #[test]
+    fn git_settings_are_read_from_the_profile_the_adapter_names() {
+        let home = tempfile::tempdir().expect("profile");
+        std::fs::write(home.path().join(".gitconfig"), "[user]\n name = Ada\n").expect("file");
+        let adapter = FixtureAdapter {
+            profile: Some(UserProfile {
+                folder: home.path().to_owned(),
+                variables: vec![("GIT_CONFIG_GLOBAL".to_owned(), "x".to_owned())],
+            }),
+            ..FixtureAdapter::default()
+        };
+        let id = DeviceId::new("local").expect("id");
+        let first = scan_snapshot(&adapter, id.clone(), None);
+        let found = first.configuration().expect("read");
+        assert_eq!(found.files.len(), 1);
+        assert_eq!(found.redirected, ["GIT_CONFIG_GLOBAL"]);
+        assert!(first.problems().is_empty());
+
+        // A folder where a file belongs cannot be read: the area is incomplete.
+        std::fs::create_dir_all(home.path().join(".config/git/ignore")).expect("folder");
+        let second = scan_snapshot(&adapter, id.clone(), Some(&first));
+        assert_eq!(second.areas_needing_attention(), [ScanArea::Configuration]);
+        assert_eq!(second.configuration().expect("read").files.len(), 1);
+
+        // A skipped scan keeps what was read, and so does a failed one, which says so.
+        let results = ScanResults {
+            configuration: AreaScan::Skipped,
+            ..scan(&FixtureAdapter::default())
+        };
+        assert_eq!(
+            first.refresh(results).configuration(),
+            first.configuration()
+        );
+        let gone = FixtureAdapter::default();
+        let results = ScanResults {
+            configuration: AreaScan::Failed("x".to_owned()),
+            ..scan(&gone)
+        };
+        let failed = first.refresh(results);
+        assert_eq!(failed.configuration(), first.configuration());
+        assert!(
+            failed
+                .areas_needing_attention()
+                .contains(&ScanArea::Configuration)
+        );
     }
 
     #[test]

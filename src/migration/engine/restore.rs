@@ -741,6 +741,7 @@ pub(crate) mod tests {
         ScanSnapshot::first(
             DeviceId::new("old-pc").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(vec![app])),
                 environment: AreaScan::Scanned(Findings::complete(
                     VARIABLES.iter().map(|n| variable(n)).collect(),

@@ -9,11 +9,11 @@ fn put(profile: &Path, path: &str, text: &str) {
     fs::write(at, text).expect("file");
 }
 
-fn paths(found: &GitConfig) -> Vec<&str> {
+fn paths(found: &Configuration) -> Vec<&str> {
     found.files.iter().map(|f| f.path.as_str()).collect()
 }
 
-fn why(found: &GitConfig, path: &str) -> Option<Left> {
+fn why(found: &Configuration, path: &str) -> Option<Left> {
     found.skipped.iter().find(|s| s.path == path).map(|s| s.why)
 }
 
