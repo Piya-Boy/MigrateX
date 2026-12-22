@@ -20,3 +20,5 @@ Behaviour, found on the way:
 - A click anywhere on a switch row flips it, as on the mockup's `<label>`, without a Tab stop of its own.
 
 Deviation: About shows the app's version, not the mockup's "0.9.2".
+
+- 2026-12-22, color comparison (`README.md`): the section nav's labels and icons were `text2`; Edge paints them `text` (`button{color:inherit}`). Fixed; Light and Dark match.

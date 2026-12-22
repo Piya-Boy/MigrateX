@@ -19,3 +19,5 @@ Fixed by this measurement:
 - The Add device modal's labels used a 20px line instead of `.modal-b`'s 19px, and the empty address help did not take its field gap.
 
 Deviation: the callout text differs on purpose (`SECURITY.md` §5.2).
+
+- 2026-12-22, color comparison (`README.md`): the Role cells were `text2`, not `text`. Fixed; Light and Dark match.
