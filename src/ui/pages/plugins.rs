@@ -2,21 +2,22 @@
 //! two tabs. A card grid shows each plugin with its badges and actions; a drawer shows
 //! one plugin's permissions, resource limits, and version history.
 
-use eframe::egui::{Align, Id, Layout, Ui, Vec2, vec2};
+use eframe::egui::{Align, CornerRadius, Frame, Id, Layout, Margin, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::application::services::workspace::{
     PermissionRisk, PluginAction, PluginPermission, PluginSummary, PluginTrust, WorkspaceState,
 };
-use crate::ui::components::Lead;
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
 use crate::ui::components::form::{self, Input, Tab};
+use crate::ui::components::table::{T_MONO, row_button};
+use crate::ui::components::{BINDING, Lead, button_name};
 use crate::ui::components::{overlay, surface, text};
 use crate::ui::pages::{Confirmation, Intent, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2};
-use crate::ui::theme::typography::{self, Run};
+use crate::ui::theme::typography::{self, Run, TextSpec};
 
 const TITLE: &str = "Plugin Manager";
 const SUBTITLE: &str = "Plugins add migration methods for specific software. Each runs \
@@ -34,17 +35,31 @@ const CARD_GAP: f32 = 10.0;
 /// A card's icon tile and its glyph (`ico` 32 / 16).
 const CARD_ICO: f32 = 32.0;
 const CARD_ICON: f32 = 16.0;
+/// The head row: the name over its caption.
+const CARD_HEAD: f32 = 36.0;
+/// `.card`'s 1px border.
+const CARD_BORDER: f32 = 1.0;
 /// The badges row's gap (`row wrap` `gap:6px`).
 const BADGE_GAP: f32 = 6.0;
 /// The drawer's header row and its tile sizes (`drawer-h`).
 const DRAWER_HEAD: f32 = 36.0;
 const DRAWER_ICO: f32 = 32.0;
 const DRAWER_ICON: f32 = 16.0;
+/// `style="width:480px"`, and the head's `.icon-btn`.
+const DRAWER_WIDTH: f32 = 480.0;
+const DRAWER_CLOSE: f32 = 32.0;
 /// The drawer's `.kv` label column (160 by default).
 const KV_LABEL: f32 = 160.0;
-/// The drawer's sections sit 14 apart (`drawer-b`'s children), inner groups 6.
-const SECTION_GAP: f32 = 14.0;
+/// `.col` gaps inside a drawer section: 6, and 10 between the resource limits.
 const GROUP_GAP: f32 = 6.0;
+const LIMIT_GAP: f32 = 10.0;
+/// A permission box's radius and its two lines of text.
+const PERM_RADIUS: u8 = 8;
+const PERM_LINE: f32 = 34.0;
+/// `.chk`: 13px on an 18px line.
+const PERM_TEXT: TextSpec = TextSpec::new(13.0, 18.0, 400.0);
+/// A history row's padding above and below.
+const HIST_PAD: f32 = 8.0;
 
 /// The page's view state: the active tab (`st.tab`), the search (`st.q`), and the open
 /// drawer (`st.open`). The mockup remounts the component on every visit, so it starts
@@ -130,30 +145,26 @@ pub fn show(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<
 /// The search and the updates badge (`row wrap`): one badge per installed plugin with
 /// an update, as the mockup's `{updates} update available`.
 fn toolbar(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, TOOLBAR_GAP);
-        Input::new(&mut view.query)
-            .placeholder("Search plugins")
-            .width(SEARCH_WIDTH)
-            .show(ui);
-        let updates = ws
-            .plugins
-            .iter()
-            .filter(|p| p.installed && !p.update.is_empty())
-            .count();
-        if updates > 0 {
-            let label = if updates == 1 {
-                "1 update available".to_owned()
-            } else {
-                format!("{updates} updates available")
-            };
-            badge::badge(
-                ui,
-                Tone::Info,
-                Some(Lead::Icon(Icon::Refresh, 12.0)),
-                &label,
-            );
+    let updates = ws
+        .plugins
+        .iter()
+        .filter(|p| p.installed && !p.update.is_empty())
+        .count();
+    let parts = 1 + usize::from(updates > 0);
+    surface::wrap_row(ui, TOOLBAR_GAP, parts, |part, ui| {
+        if part == 0 {
+            Input::new(&mut view.query)
+                .placeholder("Search plugins")
+                .width(SEARCH_WIDTH)
+                .search()
+                .show(ui);
+            return;
         }
+        // `{{updates}} update available`: the binding is its own flex item.
+        let noun = if updates == 1 { "update" } else { "updates" };
+        let label = format!("{updates}{BINDING}{noun} available");
+        let icon = Some(Lead::Icon(Icon::Refresh, 12.0));
+        badge::badge(ui, Tone::Info, icon, &label);
     });
 }
 
@@ -162,6 +173,8 @@ fn cards(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState, intent: &mut 
     let p = theme::palette(ui);
     let list = rows(ws, view);
     if list.is_empty() {
+        // The mockup's `.g2` is still there, empty, with the page's gap on both sides.
+        ui.add_space(PAGE_GAP);
         surface::card(ui, |ui| {
             let note = if view.tab == 0 {
                 "No installed plugin matches. Browse Available to add one."
@@ -181,96 +194,115 @@ fn cards(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState, intent: &mut 
     }
     let mut opened: Option<String> = None;
     let mut confirmed: Option<Intent> = None;
-    surface::auto_fit(ui, "plugin-cards", list.len(), 320.0, 16.0, |i, ui, _| {
-        let plugin = list[i];
-        surface::card(ui, |ui| {
-            surface::card_body(ui, false, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, CARD_GAP);
-                surface::row(ui, CARD_ICO, CARD_GAP, |ui| {
-                    surface::ico(ui, Tone::Neutral, Icon::Plugins, CARD_ICO, CARD_ICON);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        if button::link(ui, &plugin.name, 14.0, p.text, false).clicked() {
+    surface::auto_fit(
+        ui,
+        "plugin-cards",
+        list.len(),
+        320.0,
+        16.0,
+        |i, ui, height| {
+            let plugin = list[i];
+            surface::card(ui, |ui| {
+                // A grid row is as tall as its tallest card.
+                if let Some(h) = height {
+                    ui.set_min_height(h - 2.0 * CARD_BORDER);
+                }
+                surface::card_body(ui, false, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, CARD_GAP);
+                    top_row(ui, CARD_HEAD, CARD_GAP, |ui| {
+                        surface::ico(ui, Tone::Neutral, Icon::Plugins, CARD_ICO, CARD_ICON);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            if row_button(ui, &plugin.name, 14.0, 600.0).clicked() {
+                                opened = Some(plugin.id.clone());
+                            }
+                            let caption =
+                                format!("{} \u{b7} v{}", plugin.publisher, plugin.version);
+                            text::text(ui, typography::T_CAP, p.text3, &caption);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            if plugin.installed {
+                                // `plugAct(id, 'toggle')`: the workspace refuses enabling a
+                                // plugin with ungranted permissions.
+                                let mut on = plugin.enabled;
+                                if form::switch(ui, &mut on, &format!("Enable {}", plugin.name))
+                                    .changed()
+                                {
+                                    confirmed = Some(Intent::PluginAction {
+                                        id: plugin.id.clone(),
+                                        action: PluginAction::Toggle,
+                                    });
+                                }
+                            }
+                        });
+                    });
+                    text::text(ui, typography::T_SUB, p.text2, &plugin.description);
+                    let badge_count = usize::from(true)
+                        + usize::from(true)
+                        + usize::from(true)
+                        + usize::from(plugin.pinned)
+                        + usize::from(!plugin.update.is_empty());
+                    surface::wrap_row(ui, BADGE_GAP, badge_count, |i, ui| match i {
+                        0 => {
+                            badge::badge(ui, Tone::Neutral, None, plugin.runtime.label());
+                        }
+                        1 => {
+                            let (tone, icon) = trust_badge(plugin.trust);
+                            badge::badge(
+                                ui,
+                                tone,
+                                Some(Lead::Icon(icon, 12.0)),
+                                plugin.trust.label(),
+                            );
+                        }
+                        2 => {
+                            badge::badge(ui, Tone::Neutral, None, &plugin.channel);
+                        }
+                        3 if plugin.pinned => {
+                            badge::badge(
+                                ui,
+                                Tone::Neutral,
+                                Some(Lead::Icon(Icon::Pin, 11.0)),
+                                "Version pinned",
+                            );
+                        }
+                        _ => {
+                            let label = format!("Update{BINDING}{}", plugin.update);
+                            badge::badge(ui, Tone::Info, None, &label);
+                        }
+                    });
+                    surface::row(ui, 28.0, SPACE_2, |ui| {
+                        if Button::new("Details").small().show(ui).clicked() {
                             opened = Some(plugin.id.clone());
                         }
-                        let caption = format!("{} \u{b7} v{}", plugin.publisher, plugin.version);
-                        text::text(ui, typography::T_CAP, p.text3, &caption);
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if plugin.installed {
-                            // `plugAct(id, 'toggle')`: the workspace refuses enabling a
-                            // plugin with ungranted permissions.
-                            let mut on = plugin.enabled;
-                            if form::switch(ui, &mut on, "").changed() {
-                                confirmed = Some(Intent::PluginAction {
-                                    id: plugin.id.clone(),
-                                    action: PluginAction::Toggle,
-                                });
-                            }
+                        if plugin.installed
+                            && !plugin.update.is_empty()
+                            && Button::new("Review update")
+                                .small()
+                                .primary()
+                                .show(ui)
+                                .clicked()
+                        {
+                            confirmed = Some(Intent::Confirm(Confirmation::UpdatePlugin(
+                                plugin.id.clone(),
+                            )));
+                        }
+                        if !plugin.installed
+                            && Button::new("Review and install")
+                                .small()
+                                .primary()
+                                .show(ui)
+                                .clicked()
+                        {
+                            confirmed = Some(Intent::Confirm(Confirmation::InstallPlugin(
+                                plugin.id.clone(),
+                            )));
                         }
                     });
                 });
-                text::text(ui, typography::T_SUB, p.text2, &plugin.description);
-                let badge_count = usize::from(true)
-                    + usize::from(true)
-                    + usize::from(true)
-                    + usize::from(plugin.pinned)
-                    + usize::from(!plugin.update.is_empty());
-                surface::wrap_row(ui, BADGE_GAP, badge_count, |i, ui| match i {
-                    0 => {
-                        badge::badge(ui, Tone::Neutral, None, plugin.runtime.label());
-                    }
-                    1 => {
-                        let (tone, icon) = trust_badge(plugin.trust);
-                        badge::badge(ui, tone, Some(Lead::Icon(icon, 12.0)), plugin.trust.label());
-                    }
-                    2 => {
-                        badge::badge(ui, Tone::Neutral, None, &plugin.channel);
-                    }
-                    3 if plugin.pinned => {
-                        badge::badge(
-                            ui,
-                            Tone::Neutral,
-                            Some(Lead::Icon(Icon::Pin, 11.0)),
-                            "Version pinned",
-                        );
-                    }
-                    _ => {
-                        let label = format!("Update {}", plugin.update);
-                        badge::badge(ui, Tone::Info, None, &label);
-                    }
-                });
-                surface::row(ui, 28.0, SPACE_2, |ui| {
-                    if Button::new("Details").small().show(ui).clicked() {
-                        opened = Some(plugin.id.clone());
-                    }
-                    if plugin.installed
-                        && !plugin.update.is_empty()
-                        && Button::new("Review update")
-                            .small()
-                            .primary()
-                            .show(ui)
-                            .clicked()
-                    {
-                        confirmed = Some(Intent::Confirm(Confirmation::UpdatePlugin(
-                            plugin.id.clone(),
-                        )));
-                    }
-                    if !plugin.installed
-                        && Button::new("Review and install")
-                            .small()
-                            .primary()
-                            .show(ui)
-                            .clicked()
-                    {
-                        confirmed = Some(Intent::Confirm(Confirmation::InstallPlugin(
-                            plugin.id.clone(),
-                        )));
-                    }
-                });
             });
-        });
-    });
+        },
+    );
     if let Some(id) = opened {
         view.open = Some(id);
     }
@@ -291,10 +323,11 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
     let mut close = false;
     let mut confirmed: Option<Intent> = None;
     let mut action: Option<Intent> = None;
-    let response = overlay::drawer(ui.ctx(), Id::unique("plugin-details"), |ui| {
+    let id = Id::unique("plugin-details");
+    let response = overlay::drawer_sized(ui.ctx(), id, DRAWER_WIDTH, |ui| {
         overlay::drawer_header(ui, DRAWER_HEAD, |ui| {
             surface::ico(ui, Tone::Neutral, Icon::Plugins, DRAWER_ICO, DRAWER_ICON);
-            let width = ui.available_width() - SPACE_2 - DRAWER_ICON;
+            let width = ui.available_width() - SPACE_2 - DRAWER_CLOSE;
             ui.allocate_ui_with_layout(
                 vec2(width, DRAWER_HEAD),
                 Layout::top_down(Align::Min),
@@ -306,13 +339,14 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
                     text::text(ui, typography::T_CAP, p.text3, &caption);
                 },
             );
-            if button::icon_button(ui, Icon::X, DRAWER_ICON).clicked() {
+            let x = button::icon_button(ui, Icon::X, DRAWER_ICON);
+            button_name(&x, "Close");
+            if x.clicked() {
                 close = true;
             }
         });
         overlay::drawer_body(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, SECTION_GAP);
-            text::text(ui, typography::T_SUB, p.text2, &plugin.description);
+            text::text(ui, typography::T_BODY, p.text, &plugin.description);
             if plugin.trust == PluginTrust::Unverified {
                 surface::callout(ui, Tone::Warn, Icon::Alert, |ui| {
                     surface::callout_text(ui, &[Run::plain(UNVERIFIED_NOTE)]);
@@ -333,7 +367,7 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
             // badge, disabled while not installed.
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, GROUP_GAP);
-                text::text(ui, typography::T_BODY13, p.text, "Permissions");
+                section_title(ui, "Permissions");
                 for perm in &plugin.permissions {
                     perm_row(ui, plugin, perm, &mut confirmed);
                 }
@@ -348,11 +382,12 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
             // Resource limits: the CPU and memory sliders, disabled while not
             // installed.
             ui.scope(|ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, GROUP_GAP);
-                text::text(ui, typography::T_BODY13, p.text, "Resource limits");
-                let cpu_label = format!("CPU limit: {}%", plugin.cpu_limit);
+                ui.spacing_mut().item_spacing = vec2(0.0, LIMIT_GAP);
+                section_title(ui, "Resource limits");
+                let cpu_value = format!("{}%", plugin.cpu_limit);
                 let mut cpu = plugin.cpu_limit as f32;
-                form::field(ui, &[Run::plain(&cpu_label)], |ui| {
+                let label = [Run::plain("CPU limit: "), Run::bold(&cpu_value)];
+                form::field(ui, &label, |ui| {
                     ui.add_enabled_ui(plugin.installed, |ui| {
                         form::range(ui, &mut cpu, 5.0, 100.0, 5.0);
                     });
@@ -363,9 +398,10 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
                         action: PluginAction::Cpu(cpu as u32),
                     });
                 }
-                let ram_label = format!("Memory limit: {} MB", plugin.memory_limit_mb);
+                let ram_value = format!("{} MB", plugin.memory_limit_mb);
                 let mut ram = plugin.memory_limit_mb as f32;
-                form::field(ui, &[Run::plain(&ram_label)], |ui| {
+                let label = [Run::plain("Memory limit: "), Run::bold(&ram_value)];
+                form::field(ui, &label, |ui| {
                     ui.add_enabled_ui(plugin.installed, |ui| {
                         form::range(ui, &mut ram, 64.0, 2048.0, 64.0);
                     });
@@ -381,16 +417,14 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
             // rollback.
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, GROUP_GAP);
-                text::text(ui, typography::T_BODY13, p.text, "Version history");
-                for v in plugin.history.iter().rev() {
+                section_title(ui, "Version history");
+                for v in &plugin.history {
                     history_row(ui, plugin, v, &mut confirmed);
                 }
             });
         });
-        overlay::drawer_footer(ui, |ui| {
-            // The footer draws in document order: Uninstall, spacer, Pin, Close.
-            // The mockup's `.sp` stretches; here the row is right-aligned, so the
-            // spacer is not needed.
+        overlay::drawer_footer_split(ui, |ui, spare| {
+            // Uninstall, `.sp`, Pin, Close.
             if plugin.installed
                 && Button::new("Uninstall")
                     .kind(button::Kind::Danger)
@@ -401,6 +435,7 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
                     plugin.id.clone(),
                 )));
             }
+            ui.add_space(spare);
             let pin_label = if plugin.pinned {
                 "Unpin version"
             } else {
@@ -430,8 +465,24 @@ fn drawer(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState) -> Option<In
     confirmed
 }
 
+/// A `.row` `height` high whose items hang from its top (`align-items:flex-start`).
+fn top_row(ui: &mut Ui, height: f32, gap: f32, add: impl FnOnce(&mut Ui)) {
+    let size = vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Min), |ui| {
+        ui.set_min_size(size);
+        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+        add(ui);
+    });
+}
+
+/// `<b style="font-size:13px">` heading a drawer section.
+fn section_title(ui: &mut Ui, title: &str) {
+    let p = theme::palette(ui);
+    text::rich(ui, typography::T_BODY13, p.text, &[Run::bold(title)]);
+}
+
 /// One permission row: the checkbox, label with `Risk: …`, and the risk badge, in a
-/// bordered box (`chk` with a border).
+/// bordered box (`label.chk` with `padding:8px 10px`, radius 8).
 fn perm_row(
     ui: &mut Ui,
     plugin: &PluginSummary,
@@ -439,64 +490,83 @@ fn perm_row(
     confirmed: &mut Option<Intent>,
 ) {
     let p = theme::palette(ui);
-    surface::card(ui, |ui| {
-        surface::card_body(ui, false, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let mut toggled = false;
-            ui.horizontal(|ui| {
+    let mut toggled = false;
+    let boxed = Frame::new()
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(PERM_RADIUS))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            top_row(ui, PERM_LINE, SPACE_2, |ui| {
                 let mut checked = perm.granted;
-                let enabled = plugin.installed;
-                if form::checkbox(ui, &mut checked, enabled).clicked() {
-                    toggled = true;
-                }
+                let check = form::checkbox(ui, &mut checked, plugin.installed);
+                check.widget_info(|| {
+                    eframe::egui::WidgetInfo::selected(
+                        eframe::egui::Role::CheckBox,
+                        plugin.installed,
+                        perm.granted,
+                        &perm.label,
+                    )
+                });
+                toggled = check.clicked();
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    text::text(ui, typography::T_BODY13, p.text, &perm.label);
+                    text::text(ui, PERM_TEXT, p.text, &perm.label);
                     let caption = format!("Risk: {}", perm.risk.label());
                     text::text(ui, typography::T_CAP, p.text3, &caption);
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     badge::badge(ui, risk_tone(perm.risk), None, perm.risk.label());
                 });
             });
-            if toggled {
-                *confirmed = Some(Intent::PluginAction {
-                    id: plugin.id.clone(),
-                    action: PluginAction::Permission(perm.id.clone()),
-                });
-            }
         });
-    });
+    // A click anywhere else in the box counts too, as on a `<label>`. The checkbox sits
+    // above this and keeps its own click, so one click asks once.
+    if plugin.installed {
+        let id = ui.scope_id().with(("permission", &perm.id));
+        toggled |= ui
+            .interact(boxed.response.rect, id, Sense::click())
+            .clicked();
+    }
+    if toggled {
+        *confirmed = Some(Intent::PluginAction {
+            id: plugin.id.clone(),
+            action: PluginAction::Permission(perm.id.clone()),
+        });
+    }
 }
 
-/// One history row: the version in mono, Current when it is, Roll back and pin
-/// otherwise (`hist` rows).
+/// One history row (`hist`): the version in mono, Current when it is, Roll back and pin
+/// otherwise, 8px above and below and a line under.
 fn history_row(ui: &mut Ui, plugin: &PluginSummary, version: &str, confirmed: &mut Option<Intent>) {
-    let mono = typography::TextSpec {
-        face: typography::Face::Mono,
-        ..typography::T_BODY13
-    };
     let p = theme::palette(ui);
-    surface::row(ui, 28.0, 10.0, |ui| {
-        text::text(ui, mono, p.text, version);
-        if version == plugin.version {
-            badge::badge(ui, Tone::Ok, None, "Current");
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if plugin.installed
-                && version != plugin.version
-                && Button::new("Roll back and pin")
-                    .icon(Icon::Undo, 13.0)
-                    .small()
-                    .show(ui)
-                    .clicked()
-            {
-                *confirmed = Some(Intent::Confirm(Confirmation::RollBackPlugin {
-                    id: plugin.id.clone(),
-                    version: version.to_owned(),
-                }));
+    let roll = plugin.installed && version != plugin.version;
+    let height = if roll { 28.0 } else { 20.0 };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.add_space(HIST_PAD);
+        surface::row(ui, height, 10.0, |ui| {
+            text::text(ui, T_MONO, p.text, version);
+            if version == plugin.version {
+                badge::badge(ui, Tone::Ok, None, "Current");
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if roll
+                    && Button::new("Roll back and pin")
+                        .icon(Icon::Undo, 13.0)
+                        .small()
+                        .show(ui)
+                        .clicked()
+                {
+                    *confirmed = Some(Intent::Confirm(Confirmation::RollBackPlugin {
+                        id: plugin.id.clone(),
+                        version: version.to_owned(),
+                    }));
+                }
+            });
         });
+        ui.add_space(HIST_PAD);
+        surface::hr(ui);
     });
 }
 
@@ -667,7 +737,8 @@ mod tests {
             "Available",
             "3",
             "Search plugins",
-            "1 update available",
+            "1",
+            "update available",
             "winget-installer",
             "MigrateX Core \u{b7} v1.4.2",
             "vscode-extension-sync",
@@ -679,7 +750,8 @@ mod tests {
             "Stable",
             "Beta",
             "Version pinned",
-            "Update 0.3.1-beta",
+            "Update",
+            "0.3.1-beta",
             "Details",
             "Review update",
         ] {
@@ -967,5 +1039,153 @@ mod tests {
             pl5.permissions.iter().all(|p| !p.granted),
             "uninstall revokes the permissions"
         );
+    }
+
+    // ---- edge boxes --------------------------------------------------------
+
+    fn assert_boxes(what: &str, shapes: &[Shape], boxes: &[[f32; 4]]) {
+        let painted = rects(shapes);
+        for &want in boxes {
+            let found = painted.iter().any(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(want)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            });
+            assert!(found, "{what}: no rect {want:?}");
+        }
+    }
+
+    /// Edge (`board_probe.py Plugins.dc.html 1176`): boxes to 0.1.
+    #[test]
+    fn the_cards_match_edge() {
+        let ws = ws();
+        let s = shapes(&mut PluginsView::default(), ws.state());
+        assert_boxes(
+            "installed",
+            &s,
+            &[
+                // The search, the updates badge beside it.
+                [0.0, 166.0, 260.0, 32.0],
+                [268.0, 172.0, 134.69, 20.0],
+                // Three columns, a row's cards as tall as its tallest.
+                [0.0, 218.0, 373.33, 210.0],
+                [389.33, 218.0, 373.33, 210.0],
+                [0.0, 444.0, 373.33, 210.0],
+                [17.0, 235.0, 32.0, 32.0],
+                [320.33, 235.0, 36.0, 20.0],
+                [17.0, 327.0, 81.47, 20.0],
+                [17.0, 353.0, 117.05, 20.0],
+                [17.0, 579.0, 118.13, 20.0],
+                [89.45, 609.0, 113.27, 28.0],
+            ],
+        );
+    }
+
+    /// Edge with a search nothing matches (`--replace "q: ''" "q: 'zzz'"`).
+    #[test]
+    fn the_empty_grid_matches_edge() {
+        let ws = ws();
+        let view = &mut PluginsView {
+            query: "zzz".into(),
+            ..PluginsView::default()
+        };
+        assert_boxes(
+            "empty",
+            &shapes(view, ws.state()),
+            &[[0.0, 238.0, 1152.0, 176.0], [556.0, 279.0, 40.0, 40.0]],
+        );
+    }
+
+    /// Edge with a drawer open (`--replace "open: ''" "open: 'pl1'"`): 480 wide,
+    /// Uninstall at the left of the footer, the history newest first.
+    #[test]
+    fn the_drawer_matches_edge() {
+        let ws = ws();
+        let view = &mut PluginsView {
+            open: Some(ws.state().plugins[0].id.clone()),
+            ..PluginsView::default()
+        };
+        let s = shapes(view, ws.state());
+        // The test window is 312 wider than the page.
+        let left = PAGE + 312.0 - 480.0;
+        assert_boxes(
+            "drawer",
+            &s,
+            &[
+                [left + 17.0, 16.0, 32.0, 32.0],
+                // The permission boxes and their checkboxes.
+                [left + 17.0, 317.0, 447.0, 52.0],
+                [left + 17.0, 375.0, 447.0, 52.0],
+                [left + 28.0, 326.0, 16.0, 16.0],
+                [left + 17.0, 2956.0, 79.97, 32.0],
+                [left + 282.8, 2956.0, 111.89, 32.0],
+                [left + 402.69, 2956.0, 61.31, 32.0],
+                // Below the permissions: the first Roll back button.
+                [left + 317.28, 690.0, 146.72, 28.0],
+            ],
+        );
+        let find = |label: &str| crate::ui::pages::test_support::text(&s, label);
+        let value = find("MigrateX Core").min;
+        assert!((value.x - (left + 193.0)).abs() <= 0.1, "{value:?}");
+        assert!((value.y - 130.0).abs() <= 0.1, "{value:?}");
+        // Version history: the current version first.
+        assert!(find("1.4.2").min.y < find("1.3.9").min.y);
+    }
+
+    /// Edge with the unverified plugin's drawer (`--replace "open: ''"
+    /// "open: 'pl4'"`): the callout pushes the facts down.
+    #[test]
+    fn the_unverified_drawer_matches_edge() {
+        let ws = ws();
+        let view = &mut PluginsView {
+            open: Some(ws.state().plugins[3].id.clone()),
+            ..PluginsView::default()
+        };
+        let s = shapes(view, ws.state());
+        let left = PAGE + 312.0 - 480.0;
+        assert_boxes(
+            "unverified",
+            &s,
+            &[
+                [left + 17.0, 117.0, 447.0, 62.0],
+                [left + 299.94, 2956.0, 94.75, 32.0],
+            ],
+        );
+        let at = crate::ui::pages::test_support::text(&s, "Publisher").min;
+        assert!((at.y - 208.0).abs() <= 0.1, "{at:?}");
+    }
+
+    /// A permission box is a `<label>`: its words and its checkbox each ask once, and
+    /// nothing asks while the plugin is not installed.
+    #[test]
+    fn a_permission_box_toggles_from_anywhere_in_it() {
+        let ws = ws();
+        let state = ws.state();
+        let plugin = &state.plugins[0];
+        let want = Some(Intent::PluginAction {
+            id: plugin.id.clone(),
+            action: PluginAction::Permission(plugin.permissions[0].id.clone()),
+        });
+        let view = &mut PluginsView {
+            open: Some(plugin.id.clone()),
+            ..PluginsView::default()
+        };
+        let s = shapes(view, state);
+        let words = crate::ui::pages::test_support::text(&s, &plugin.permissions[0].label);
+        assert_eq!(click(view, state, words.center()), want, "words");
+        let left = PAGE + 312.0 - 480.0;
+        let checkbox = pos2(left + 36.0, 334.0);
+        assert_eq!(click(view, state, checkbox), want, "checkbox");
+        let available = state.plugins.iter().find(|p| !p.installed).expect("one");
+        let view = &mut PluginsView {
+            tab: 1,
+            open: Some(available.id.clone()),
+            ..PluginsView::default()
+        };
+        let s = shapes(view, state);
+        let words = crate::ui::pages::test_support::text(&s, &available.permissions[0].label);
+        assert_eq!(click(view, state, words.center()), None, "not installed");
     }
 }

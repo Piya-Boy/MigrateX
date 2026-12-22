@@ -261,7 +261,7 @@ fn title_line(
             // `.rowbtn`: the title opens the drawer, which marks it read. `n.fw`:
             // 600 while unread.
             let weight = if n.unread { 600.0 } else { 500.0 };
-            if row_button(ui, &n.title, weight).clicked() {
+            if row_button(ui, &n.title, 13.0, weight).clicked() {
                 view.open = Some(n.id.clone());
                 if n.unread {
                     *intent = Some(Intent::SetNotificationRead {

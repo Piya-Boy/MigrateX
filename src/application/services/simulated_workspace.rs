@@ -2843,7 +2843,7 @@ impl Workspace for SimulatedWorkspace {
                 if next.is_empty() {
                     return None;
                 }
-                plugin.history.push(plugin.version.clone());
+                plugin.history.insert(0, next.clone());
                 plugin.version = next;
                 plugin.update.clear();
                 Some(Notice {
@@ -2858,7 +2858,6 @@ impl Workspace for SimulatedWorkspace {
                         kind: EventKind::Err,
                     });
                 }
-                plugin.history.push(plugin.version.clone());
                 plugin.version = version.clone();
                 plugin.update.clear();
                 plugin.pinned = true;
@@ -4664,5 +4663,46 @@ mod tests {
         assert_eq!(notice.text, "MX-2042 cancelled (simulated).");
         assert_eq!(queue(&ws), ["MX-2043"]);
         assert!(ws.cancel_job("MX-2040").is_none(), "completed");
+    }
+
+    /// `plugAct` in the mockup: the history holds every version installed, newest
+    /// first; an update goes on top and a rollback leaves the list alone.
+    #[test]
+    fn plugin_history_lists_every_version_newest_first() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let docker = |ws: &SimulatedWorkspace| {
+            let p = ws
+                .state()
+                .plugins
+                .iter()
+                .find(|p| !p.update.is_empty() && p.installed);
+            p.map(|p| p.id.clone())
+        };
+        let id = docker(&ws).expect("fixture has a plugin with an update");
+        let of = |ws: &SimulatedWorkspace| {
+            let p = ws
+                .state()
+                .plugins
+                .iter()
+                .find(|p| p.id == id)
+                .expect("plugin");
+            (p.version.clone(), p.history.clone())
+        };
+        ws.apply_plugin_action(&id, &PluginAction::Update);
+        assert_eq!(
+            of(&ws),
+            (
+                "0.3.1-beta".into(),
+                vec!["0.3.1-beta".into(), "0.3.0-beta".into(), "0.2.5".into()]
+            )
+        );
+        ws.apply_plugin_action(&id, &PluginAction::RollBack("0.2.5".into()));
+        assert_eq!(
+            of(&ws),
+            (
+                "0.2.5".into(),
+                vec!["0.3.1-beta".into(), "0.3.0-beta".into(), "0.2.5".into()]
+            )
+        );
     }
 }
