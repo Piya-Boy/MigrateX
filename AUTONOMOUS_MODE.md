@@ -271,3 +271,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | Local workspace jobs: Start needs a checked package file (slice) | Completed | merge of feature/start-needs-written-package
 2026-12-22 | Local workspace jobs: size totals (Q-022 raised) | Blocked on Q-022 | merge of docs/q-022-data-size
 2026-12-22 | Local workspace jobs: Secrets switch reaches validation (slice) | Completed | merge of feature/validate-secrets
+2026-12-22 | Local workspace jobs: package file (Q-023 raised) | Blocked on Q-023 | merge of docs/q-023-package-write
