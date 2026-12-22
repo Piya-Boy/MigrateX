@@ -1,4 +1,5 @@
-//! The folder this installation keeps its own state in (`ARCHITECTURE.md` §14).
+//! The folders MigrateX writes to on this computer: its state (`ARCHITECTURE.md` §14)
+//! and the reports the user generates.
 //!
 //! The platform adapter only names the folder (`PlatformAdapter::data_folder`), because
 //! adapters never write. This service creates it, so the stores (`DeviceStore`,
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
-/// Why the state folder could not be opened.
+/// Why one of these folders could not be opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StateFolderError {
     /// The platform did not name a folder (unsupported, or the variable it reads is
@@ -26,7 +27,7 @@ pub enum StateFolderError {
 impl fmt::Display for StateFolderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Locate(e) => write!(f, "the state folder could not be located: {e}"),
+            Self::Locate(e) => write!(f, "the folder could not be located: {e}"),
             Self::Create { path, message } => {
                 write!(f, "{} could not be created: {message}", path.display())
             }
@@ -49,6 +50,18 @@ impl std::error::Error for StateFolderError {
 /// replaced, so a mistyped base path never costs the user a file.
 pub fn open(adapter: &dyn PlatformAdapter) -> Result<PathBuf, StateFolderError> {
     let folder = adapter.data_folder().map_err(StateFolderError::Locate)?;
+    create(&folder)?;
+    Ok(folder)
+}
+
+/// Where generated reports go, `MigrateX\\reports` in the user's documents, created on
+/// first use (owner decision Q-018).
+pub fn reports(adapter: &dyn PlatformAdapter) -> Result<PathBuf, StateFolderError> {
+    let folder = adapter
+        .documents_folder()
+        .map_err(StateFolderError::Locate)?
+        .join("MigrateX")
+        .join("reports");
     create(&folder)?;
     Ok(folder)
 }
@@ -106,6 +119,12 @@ mod tests {
                 PlatformCapability::LocateDataFolder,
             ))
         }
+
+        fn documents_folder(&self) -> Result<PathBuf, PlatformError> {
+            self.0.clone().ok_or(PlatformError::Unsupported(
+                PlatformCapability::LocateDocumentsFolder,
+            ))
+        }
     }
 
     #[test]
@@ -154,7 +173,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "the state folder could not be located: LocateDataFolder is not supported \
+            "the folder could not be located: LocateDataFolder is not supported \
              on this platform"
         );
     }
@@ -165,5 +184,35 @@ mod tests {
             StateFolderError::Create { message, .. } => message.clone(),
             StateFolderError::Locate(_) => panic!("not a create error"),
         }
+    }
+
+    #[test]
+    fn reports_go_to_their_own_folder_in_the_documents() {
+        let documents = tempfile::tempdir().expect("tempdir");
+        let adapter = Named(Some(documents.path().to_path_buf()));
+        let folder = reports(&adapter).expect("created");
+        assert_eq!(folder, documents.path().join("MigrateX").join("reports"));
+        assert!(folder.is_dir());
+        // A second report finds the folder there.
+        assert_eq!(reports(&adapter).expect("reused"), folder);
+    }
+
+    #[test]
+    fn a_file_in_the_way_of_the_reports_folder_is_kept() {
+        let documents = tempfile::tempdir().expect("tempdir");
+        let taken = documents.path().join("MigrateX");
+        fs::write(&taken, "the user's").expect("file");
+        let adapter = Named(Some(documents.path().to_path_buf()));
+        assert!(matches!(
+            reports(&adapter),
+            Err(StateFolderError::Create { .. })
+        ));
+        assert_eq!(fs::read_to_string(&taken).expect("kept"), "the user's");
+        assert!(matches!(
+            reports(&Named(None)),
+            Err(StateFolderError::Locate(PlatformError::Unsupported(
+                PlatformCapability::LocateDocumentsFolder
+            )))
+        ));
     }
 }

@@ -257,3 +257,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 15 Plugin infrastructure: process resource limits (Windows job object) | Completed slice | merge of feature/plugin-process-limits
 2026-12-22 | 15 Plugin infrastructure: ADR 0006, AppContainer for plugin processes | Completed slice (decision only) | merge of docs/adr-plugin-appcontainer
 2026-12-22 | 15 Plugin infrastructure: AppContainer for plugin processes (ADR 0006) | Completed slice | merge of feature/plugin-appcontainer
+2026-12-22 | 16 UI integration: reports folder; Q-020 raised (first application strategy) | Completed slice | merge of feature/reports-folder

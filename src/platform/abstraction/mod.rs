@@ -26,6 +26,8 @@ pub enum PlatformCapability {
     /// The folder this installation keeps its own operational state in
     /// (`ARCHITECTURE.md` §14).
     LocateDataFolder,
+    /// The user's documents folder, where reports are written.
+    LocateDocumentsFolder,
 }
 
 /// Why a platform operation did not produce a result.
@@ -99,6 +101,14 @@ pub trait PlatformAdapter: Send + Sync {
     fn data_folder(&self) -> Result<PathBuf, PlatformError> {
         Err(PlatformError::Unsupported(
             PlatformCapability::LocateDataFolder,
+        ))
+    }
+
+    /// The user's documents folder, wherever the user has moved it. This names the
+    /// folder only.
+    fn documents_folder(&self) -> Result<PathBuf, PlatformError> {
+        Err(PlatformError::Unsupported(
+            PlatformCapability::LocateDocumentsFolder,
         ))
     }
 }
@@ -193,7 +203,8 @@ pub mod fixture {
                 PlatformCapability::InspectEnvironment => self.environment.is_some(),
                 PlatformCapability::CollectDiagnostics => self.diagnostics.is_some(),
                 // Uses the trait's default, which reports it unsupported.
-                PlatformCapability::MeasureFreeSpace => false,
+                PlatformCapability::MeasureFreeSpace
+                | PlatformCapability::LocateDocumentsFolder => false,
                 // Uses the trait's default: tests name their own folders.
                 PlatformCapability::LocateDataFolder => false,
             }

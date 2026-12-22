@@ -6,6 +6,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-020 — Which application gets the first file-based strategy?
+
+- Raised: 2026-12-22
+- Trigger: §4.5 (product scope: no document names an application) 
+- Blocks: roadmap item 13, "Other methods". Q-015 decided how file-based items work: a strategy declares an application's file locations. Its first step is such a strategy, and item 7's application-specific strategies are Deferred because no Phase 1 document names an application.
+- Question: which application should be first?
+- Recommendation: Git for Windows, user configuration only: `%USERPROFILE%\.gitconfig` and `%USERPROFILE%\.config\git\` (locations to be verified against Git's documentation before use). Small text files, the same paths on every Windows PC. Credential files (`.git-credentials`) are never collected, and a `.gitconfig` value that looks like a secret is treated as sensitive.
+- Answer:
+
 ### Q-019 — What wire protocol does LAN transfer use?
 
 - Raised: 2026-12-22
