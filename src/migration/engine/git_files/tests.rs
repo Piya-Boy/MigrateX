@@ -45,7 +45,7 @@ fn files_are_created_replaced_after_being_kept_and_left_when_the_same() {
     put_file(home.path(), ".config/git/ignore", "same\n");
     put_file(home.path(), ".config/git/attributes", "old\n");
     let files = [
-        (".gitconfig", "new\n"),
+        (".gitconfig", "[include]\n path = .config/git/more/work\n"),
         (".config/git/ignore", "same\n"),
         (".config/git/attributes", "new\n"),
         (".config/git/more/work", "new\n"),
@@ -59,6 +59,7 @@ fn files_are_created_replaced_after_being_kept_and_left_when_the_same() {
             replaced: names(&[".gitconfig", ".config/git/attributes"]),
             unchanged: names(&[".config/git/ignore"]),
             failed: Vec::new(),
+            not_read: Vec::new(),
         })
     );
     let held = |text: &str| Some(text.as_bytes().to_vec());
@@ -207,6 +208,45 @@ fn the_main_file_is_written_only_by_its_own_name() {
 }
 
 #[test]
+fn only_what_git_reads_is_written() {
+    let home = tempfile::tempdir().expect("profile");
+    let main = format!(
+        "[include]\n path = .config/git/one\n path = {}\n path = D:/old/.config/git/old\n",
+        home.path()
+            .join(".config/git/ABSOLUTE")
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    let files = [
+        (".config/git/two", "[a]\n b = 1\n"),
+        (".gitconfig", main.as_str()),
+        (".config/git/one", "[include]\n path = two\n path = one\n"),
+        (".config/git/absolute", "x"),
+        (".config/git/old", "x"),
+        (".config/git/hooks/pre-commit", "#!/bin/sh"),
+        (
+            ".config/git/ignore",
+            "[include]\n path = .config/git/listed\n",
+        ),
+        (".config/git/listed", "x"),
+    ];
+    let (result, kept) = run(home.path(), &files);
+    let written = result.expect("written");
+    assert_eq!(
+        written.not_read,
+        names(&[
+            ".config/git/old",
+            ".config/git/hooks/pre-commit",
+            ".config/git/listed"
+        ])
+    );
+    assert_eq!(written.created.len(), 5);
+    assert_eq!(kept.len(), 5, "nothing is kept for what is not written");
+    assert!(!home.path().join(".config/git/hooks").exists());
+    assert!(read(home.path(), ".config/git/two").is_some());
+}
+
+#[test]
 fn an_included_file_is_judged_as_configuration() {
     let home = tempfile::tempdir().expect("profile");
     // A setting only the configuration rules know, and the same words in a list.
@@ -215,10 +255,14 @@ fn an_included_file_is_judged_as_configuration() {
     }
     let (_, kept) = run(
         home.path(),
-        &[(".config/git/work", "new"), (".config/git/ignore", "new")],
+        &[
+            (".config/git/work", "new"),
+            (".config/git/ignore", "new"),
+            (".gitconfig", "[include]\n path = .config/git/work\n"),
+        ],
     );
     let sensitive: Vec<bool> = kept.iter().map(|k| k.2).collect();
-    assert_eq!(sensitive, [true, false]);
+    assert_eq!(sensitive, [true, false, false]);
 }
 
 #[test]
