@@ -24,3 +24,11 @@ pub mod discovery;
     expect(dead_code, reason = "wired into the workspace by the pairing UI slice")
 )]
 pub mod pairing_session;
+
+// Probing a paired device over the pinned channel (roadmap item 4), used by the
+// application layer's connection monitor.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into the real shell by item 16")
+)]
+pub mod presence;

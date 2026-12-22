@@ -5,8 +5,9 @@
 //! rebuilt at every start (`DeviceRegistry::new`); a stored `local` entry would be
 //! another machine's identity and is refused. A stored device keeps its recorded
 //! trust and status verbatim: persistence records what was known, it never grants
-//! trust (`SECURITY.md` §5.2) — only pairing does — and connection monitoring
-//! refreshes the status when it arrives (roadmap item 4).
+//! trust (`SECURITY.md` §5.2), only pairing does. The status is history, though: the
+//! registry starts every loaded device Offline, and only a probe sets it Online
+//! (`connection_monitor`).
 //!
 //! The file is read strictly: a missing field, a wrong type, an unknown label, a
 //! duplicate id or address, an unusable address, or a counter behind a stored id is
@@ -576,6 +577,10 @@ mod tests {
         reloaded
             .load_stored(loaded.devices, loaded.next_manual)
             .expect("load");
+        // The file keeps the status; a load does not believe it.
+        registry
+            .set_status(&added, ConnectionStatus::Offline)
+            .expect("status");
         assert_eq!(reloaded, registry);
     }
 
