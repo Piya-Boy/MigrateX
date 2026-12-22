@@ -18,10 +18,12 @@
 //! discourages both. Methods starting with `rpc.` are reserved by the specification
 //! and refused.
 //!
-//! The process host, per-call timeouts and OS resource limits (`SECURITY.md` §9.3) are
-//! the next slice; this one has no I/O.
+//! The process that speaks them, with its per-call timeout, is [`host`]; this module
+//! has no I/O.
 
 use serde_json::{Map, Value, json};
+
+pub mod host;
 
 /// The largest message accepted from or sent to a plugin, in bytes, before its line
 /// ends.

@@ -253,3 +253,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 1 UI shell: color comparison of every screen, Light and Dark | Completed slice; 19 screens partly compared | merge of feature/fidelity-colors
 2026-12-22 | 1 UI shell: 672px pages read by script; Plugin caption wrap; dump width corrected | Completed slice | merge of feature/fidelity-narrow
 2026-12-22 | 4 Device management: connection status monitoring | Completed | merge of feature/connection-monitoring
+2026-12-22 | 15 Plugin infrastructure: process host; Q-019 raised (LAN transfer protocol) | Completed slice | merge of feature/plugin-process-host
