@@ -6,6 +6,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-023 — When is the package file written, and what happens to packages nobody uses?
+
+- Raised: 2026-12-22
+- Trigger: §4.4 and §4.6 (no document says; MigrateX would write user data to disk, and replacing or removing a package deletes files)
+- Blocks: item 16, writing and checking the package in the local workspace, and so Start.
+- Context: the mockups say a package is "Saved as <name>.mxpkg in the package store" (Settings > Storage, default `E:\MigrateX`), and Validate checks its hashes and encryption. So the file must exist when Validate runs, before Final Confirmation, possibly holding encrypted secrets. Every wizard run starts with the same default name. The writer never overwrites.
+- Question: (a) write at Validate into a new folder in the package store, adding a number when the name is taken; when that run is replaced or abandoned, remove only the folder MigrateX itself wrote for it; keep the packages of started migrations. (b) the same, but remove nothing: every validation leaves a package the user deletes from the Packages page. (c) write only after Final Confirmation, so Validate keeps checking contents alone and the written file is checked before the restore.
+- Recommendation: (a). The approved Validate screen then tells the truth, and unused packages, secrets included, do not pile up. It removes only what the same run created.
+- Answer:
+
 ### Q-022 — Should "Data to write" count items that carry no data?
 
 - Raised: 2026-12-22
