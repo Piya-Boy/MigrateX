@@ -385,7 +385,10 @@ impl Shell {
                 ws.reset_scan();
                 self.go(Route::new(Page::Migration, "scan"));
             }
-            Intent::StartValidation(destination) => ws.start_validation(destination.as_deref()),
+            Intent::StartValidation(destination, secrets) => {
+                ws.start_validation(destination.as_deref(), secrets);
+            }
+            Intent::ResetValidation => ws.reset_validation(),
             Intent::SourceChanged => {
                 ws.reset_diagnostics();
                 ws.reset_scan();
@@ -1627,6 +1630,7 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::IncludeSecrets) => {
                     self.pages.migration.package.secrets = true;
+                    intent = Some(Intent::ResetValidation);
                 }
                 Dialog::Confirm(Confirmation::DisableBackups) => {
                     self.pages.migration.backup.overwrite = false;
@@ -2641,20 +2645,42 @@ mod tests {
         let ctx = ctx();
         let mut shell = Shell::default();
         let mut ws = SimulatedWorkspace::new(1);
+        ws.start_validation(Some("d3"), false);
         shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
         let shapes = settle(&ctx, &mut shell);
         text_rect(&shapes, INCLUDE_SECRETS_TITLE);
         click(&ctx, &mut shell, text_rect(&shapes, "Cancel").center());
         assert_eq!(shell.dialog, None);
         assert!(!shell.pages.migration.package.secrets);
+        assert_ne!(
+            ws.state().validation.status,
+            RunStatus::Idle,
+            "Cancel kept it"
+        );
         shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
         let shapes = settle(&ctx, &mut shell);
-        click(
-            &ctx,
-            &mut shell,
-            text_rect(&shapes, "Include secrets").center(),
-        );
+        // Clicked with this workspace, not the frame helper's, to see it told.
+        let at = text_rect(&shapes, "Include secrets").center();
+        for pressed in [true, false] {
+            let events = vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+            output.textures_delta.clear();
+        }
         assert_eq!(shell.dialog, None);
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
         assert!(shell.pages.migration.package.secrets);
         assert!(
             !shell.pages.migration.choice.agent_approved(),
@@ -2668,7 +2694,7 @@ mod tests {
     fn validation_runs_on_the_workspace() {
         let mut shell = Shell::default();
         let mut ws = SimulatedWorkspace::new(1);
-        shell.apply(Intent::StartValidation(Some("d3".into())), &mut ws);
+        shell.apply(Intent::StartValidation(Some("d3".into()), false), &mut ws);
         assert_eq!(ws.state().validation.status, RunStatus::Running);
         let space = &ws.state().validation.checks[4].detail;
         assert!(space.contains("free on WORKSTATION-NEW"), "{space}");
@@ -3109,7 +3135,7 @@ mod tests {
             .map(|(d, _)| d.id.clone())
             .collect();
         ws.approve_dependencies(&needed);
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         ws.advance(8);
         shell.apply(Intent::ResolveSafest, &mut ws);
         let jobs = ws.state().jobs.len();

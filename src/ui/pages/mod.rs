@@ -116,7 +116,9 @@ pub enum Intent {
     /// Open Application Scanner, `rescan`: `setSrc`, then `go('migration', 'scan')`).
     ScanSource(String),
     /// Validate the package for this destination (`run('val')`, Validate again).
-    StartValidation(Option<String>),
+    StartValidation(Option<String>, bool),
+    /// Forget the validation run: what it checked changed.
+    ResetValidation,
     /// The source changed (`setSrc`): forget its diagnostics and scan.
     SourceChanged,
     /// Scan this device from the start (`run('scan')`, Scan again).

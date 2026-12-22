@@ -135,7 +135,10 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |ui| {
-        let start = || Intent::StartValidation(destination_device(page, ws).map(|d| d.id.clone()));
+        let start = || {
+            let destination = destination_device(page, ws).map(|d| d.id.clone());
+            Intent::StartValidation(destination, page.package.secrets)
+        };
         match run.status {
             RunStatus::Idle | RunStatus::Blocked => {
                 let b = Button::new("Validate package")

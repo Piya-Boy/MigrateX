@@ -2369,7 +2369,9 @@ pub trait Workspace {
     /// the checks are taken from the selection, the dependency decisions and the
     /// destination's free space as they are now. Every change to the selection, a
     /// method or a dependency decision resets the run.
-    fn start_validation(&mut self, destination: Option<&str>);
+    /// `include_secrets` is the Package step's authorization for this run only
+    /// (`SECURITY.md` §7.2).
+    fn start_validation(&mut self, destination: Option<&str>, include_secrets: bool);
 
     /// Forgets the validation run (`resetSim('val')`), as when a migration starts over.
     fn reset_validation(&mut self);
