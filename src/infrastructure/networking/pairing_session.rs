@@ -11,12 +11,16 @@
 //! store (`SECURITY.md` §5.2).
 //!
 //! The listener throttles pairing attempts per peer address with
-//! [`AttemptLimit`] before any handshake bytes are read.
+//! [`AttemptLimit`] before any handshake bytes are read, serves a few at once, and
+//! holds one offer at a time for the human.
 
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -34,6 +38,7 @@ use crate::infrastructure::security::pairing::{
     AttemptLimit, AttemptLimitError, EXPORTER_LABEL, EXPORTER_SECRET_LEN, PairingCode,
 };
 
+use super::presence::{Deadline, Slot};
 use super::secure_channel::default_provider;
 
 /// Why a pairing session failed.
@@ -237,8 +242,8 @@ fn private_key(identity: &DeviceIdentity) -> PrivateKeyDer<'static> {
 /// a port exchange. A closed port refuses the pairing attempt, never silently.
 pub const PAIRING_PORT: u16 = 47_821;
 
-/// How long one socket operation of the pairing session may wait. A peer that
-/// stalls mid-handshake or mid-frame costs at most this per operation.
+/// How long one whole pairing session may take, on either side: a peer that stalls or
+/// drips costs no more.
 pub const PAIRING_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Frame magic that opens the post-handshake name exchange.
@@ -264,23 +269,101 @@ pub struct PairingOffer {
     pub code: PairingCode,
 }
 
-/// Accepts one pairing attempt on `listener` and runs it to the code exchange.
-///
-/// The peer address is charged one attempt from `attempts` before any
-/// handshake byte is read, so a flooding peer is cut off even when it never
-/// completes a handshake. A refused attempt is never handed to rustls.
-pub fn pair_as_server(
-    listener: &TcpListener,
+/// Pairing attempts one address may make in [`ATTEMPT_WINDOW`].
+pub const PAIRING_ATTEMPTS: u32 = 5;
+
+/// The window [`PAIRING_ATTEMPTS`] are counted in.
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+
+/// How often the accept loop looks for a connection and for its stop.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
+
+/// Takes pairing attempts until dropped. An offer is only what a peer sent: nothing is
+/// trusted before the human compares the codes.
+pub struct PairingListener {
+    stop: Arc<AtomicBool>,
+    accepting: Option<thread::JoinHandle<()>>,
+    offers: Receiver<PairingOffer>,
+}
+
+impl PairingListener {
+    /// Serves `listener` as `identity`. One whole session may take `timeout`.
+    pub fn start(
+        listener: TcpListener,
+        identity: Arc<DeviceIdentity>,
+        timeout: Duration,
+    ) -> Result<Self, PairingSessionError> {
+        let config = Arc::new(pairing_server_config(&identity)?);
+        let mut attempts = AttemptLimit::new(PAIRING_ATTEMPTS, ATTEMPT_WINDOW)?;
+        listener.set_nonblocking(true)?;
+        let (offer, offers) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let accepting = thread::Builder::new()
+            .name("pairing-listener".to_owned())
+            .spawn(move || {
+                let open = Arc::new(AtomicUsize::new(0));
+                while !stopped.load(Ordering::Relaxed) {
+                    let Ok((stream, peer)) = listener.accept() else {
+                        // Nothing waiting, or a connection that died in the queue.
+                        thread::sleep(ACCEPT_PAUSE);
+                        continue;
+                    };
+                    let peer = peer.ip().to_string();
+                    if attempts.record(&peer, SystemTime::now()).is_err() {
+                        continue;
+                    }
+                    let Some(slot) = Slot::take(&open) else {
+                        continue;
+                    };
+                    let (config, identity) = (config.clone(), identity.clone());
+                    let offer: SyncSender<PairingOffer> = offer.clone();
+                    // A thread that cannot start drops the closure, and with it the slot.
+                    let _ = thread::Builder::new()
+                        .name("pairing-session".to_owned())
+                        .spawn(move || {
+                            let _slot = slot;
+                            // A refused or broken attempt is the peer's to report. An
+                            // offer nobody has room or ears for is dropped.
+                            if let Ok(session) = serve(stream, config, &identity, timeout) {
+                                let _ = offer.try_send(session);
+                            }
+                        });
+                }
+            })?;
+        Ok(Self {
+            stop,
+            accepting: Some(accepting),
+            offers,
+        })
+    }
+
+    /// The offer waiting for the human, once.
+    pub fn next_offer(&self) -> Option<PairingOffer> {
+        self.offers.try_recv().ok()
+    }
+}
+
+impl Drop for PairingListener {
+    /// Frees the port. A session still running has nobody to hand its offer to.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(accepting) = self.accepting.take() {
+            let _ = accepting.join();
+        }
+    }
+}
+
+/// One accepted connection, to the code exchange.
+fn serve(
+    stream: TcpStream,
+    config: Arc<ServerConfig>,
     identity: &DeviceIdentity,
-    attempts: &mut AttemptLimit,
-    now: SystemTime,
+    timeout: Duration,
 ) -> Result<PairingOffer, PairingSessionError> {
-    let config = pairing_server_config(identity)?;
-    let (stream, peer) = listener.accept()?;
-    attempts.record(&peer.ip().to_string(), now)?;
-    let stream = bound(stream)?;
-    let conn = rustls::ServerConnection::new(Arc::new(config)).map_err(PairingSessionError::Tls)?;
-    finish(conn, stream, identity)
+    let socket = Deadline::new(stream, timeout)?;
+    let conn = rustls::ServerConnection::new(config).map_err(PairingSessionError::Tls)?;
+    finish(conn, socket, identity)
 }
 
 /// Connects to `peer` and runs one pairing attempt to the code exchange.
@@ -293,32 +376,25 @@ pub fn pair_as_client(
 ) -> Result<PairingOffer, PairingSessionError> {
     let config = pairing_client_config(identity)?;
     let stream = TcpStream::connect_timeout(&peer, PAIRING_TIMEOUT)?;
-    let stream = bound(stream)?;
+    let stream = Deadline::new(stream, PAIRING_TIMEOUT)?;
     let name = ServerName::try_from(PEER_NAME).map_err(|_| PairingSessionError::Wire("name"))?;
     let conn =
         rustls::ClientConnection::new(Arc::new(config), name).map_err(PairingSessionError::Tls)?;
     finish(conn, stream, identity)
 }
 
-/// Applies the pairing timeout to every socket operation, so a stalled peer
-/// costs one bounded wait instead of a hung session.
-fn bound(stream: TcpStream) -> io::Result<TcpStream> {
-    stream.set_read_timeout(Some(PAIRING_TIMEOUT))?;
-    stream.set_write_timeout(Some(PAIRING_TIMEOUT))?;
-    Ok(stream)
-}
-
 /// Steps both roles share once a socket exists: complete the handshake,
 /// record the peer certificate, derive the exporter code, swap names. Only
 /// connection construction differs between the two roles.
-fn finish<C, S>(
+fn finish<C, S, T>(
     conn: C,
-    stream: TcpStream,
+    stream: T,
     identity: &DeviceIdentity,
 ) -> Result<PairingOffer, PairingSessionError>
 where
     C: DerefMut + Deref<Target = ConnectionCommon<S>>,
     S: SideData,
+    T: io::Read + io::Write,
 {
     let mut tls = rustls::StreamOwned::new(conn, stream);
     while tls.conn.is_handshaking() {
@@ -386,11 +462,31 @@ fn read_name<S: io::Read>(stream: &mut S) -> Result<String, PairingSessionError>
     let mut name = vec![0u8; len];
     stream.read_exact(&mut name)?;
     let name = String::from_utf8(name).map_err(|_| PairingSessionError::Wire("name not utf-8"))?;
-    Ok(name)
+    readable(&name).ok_or(PairingSessionError::Wire("unreadable name"))
+}
+
+/// A peer's name as it may be shown: unverified network text, so nothing in it may
+/// reorder, hide, or break the lines around it. `None` when nothing is left.
+fn readable(name: &str) -> Option<String> {
+    let shown: String = name
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                )
+        })
+        .collect();
+    let shown = shown.trim();
+    (!shown.is_empty()).then(|| shown.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     fn identity(name: &str) -> DeviceIdentity {
@@ -399,37 +495,88 @@ mod tests {
     /// The property the session exists for: both sides derive the same code
     /// from the TLS exporter, so the human comparing two screens decides the
     /// pairing, and each side records the other's identity and certificate.
+    /// A listener of `name` on a loopback port.
+    fn listening(name: &str) -> (PairingListener, SocketAddr, DeviceId) {
+        let identity = identity(name);
+        let id = identity.device_id().clone();
+        let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let address = socket.local_addr().expect("listener address");
+        let listener =
+            PairingListener::start(socket, Arc::new(identity), PAIRING_TIMEOUT).expect("listener");
+        (listener, address, id)
+    }
+
+    fn offer(listener: &PairingListener) -> PairingOffer {
+        let started = Instant::now();
+        loop {
+            if let Some(offer) = listener.next_offer() {
+                return offer;
+            }
+            assert!(started.elapsed() < PAIRING_TIMEOUT, "no offer");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The property the session exists for: both sides derive the same code
+    /// from the TLS exporter, so the human comparing two screens decides the
+    /// pairing, and each side records the other's identity and certificate.
     #[test]
     fn both_sides_derive_the_same_code() {
-        let server_identity = identity("Desktop");
-        let server_id = server_identity.device_id().clone();
+        let (listener, address, server_id) = listening("Desktop");
         let client_identity = identity("Laptop");
-        let client_id = client_identity.device_id().clone();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
-        let addr = listener.local_addr().expect("listener address");
-
-        let server = std::thread::spawn(move || {
-            let mut attempts = AttemptLimit::new(3, Duration::from_secs(60)).expect("limit");
-            pair_as_server(
-                &listener,
-                &server_identity,
-                &mut attempts,
-                SystemTime::now(),
-            )
-        });
-        let client = pair_as_client(addr, &client_identity).expect("client session");
-        let server = server
-            .join()
-            .expect("server thread")
-            .expect("server session");
+        let client = pair_as_client(address, &client_identity).expect("client session");
+        let server = offer(&listener);
 
         assert_eq!(client.code.as_str(), server.code.as_str());
         assert_eq!(client.peer_name, "Desktop");
         assert_eq!(server.peer_name, "Laptop");
         assert_eq!(client.peer_id, server_id);
-        assert_eq!(server.peer_id, client_id);
+        assert_eq!(&server.peer_id, client_identity.device_id());
         assert!(!client.peer_certificate.is_empty());
         assert!(!server.peer_certificate.is_empty());
+        assert!(listener.next_offer().is_none(), "once");
+    }
+
+    /// One offer waits for the human; what arrives meanwhile is dropped, and an address
+    /// that keeps asking is cut off.
+    #[test]
+    fn one_offer_waits_and_an_address_runs_out_of_attempts() {
+        let (listener, address, _) = listening("Desktop");
+        for _ in 0..PAIRING_ATTEMPTS {
+            pair_as_client(address, &identity("Laptop")).expect("allowed");
+        }
+        assert!(pair_as_client(address, &identity("Flood")).is_err());
+        offer(&listener);
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            listener.next_offer().is_none(),
+            "the later ones were dropped"
+        );
+    }
+
+    #[test]
+    fn a_dropped_listener_frees_its_port_and_takes_nobody() {
+        let (listener, address, _) = listening("Desktop");
+        drop(listener);
+        assert!(pair_as_client(address, &identity("Laptop")).is_err());
+        TcpListener::bind(address).expect("the port is free");
+    }
+
+    #[test]
+    fn a_name_cannot_disguise_what_is_shown() {
+        assert_eq!(
+            readable(" Lap\u{202e}top\r\n\u{200b} ").as_deref(),
+            Some("Laptop")
+        );
+        assert_eq!(readable("เครื่องของฉัน").as_deref(), Some("เครื่องของฉัน"));
+        for unreadable in ["", "  ", "\u{202e}\u{2066}\n"] {
+            assert_eq!(readable(unreadable), None, "{unreadable:?}");
+        }
+        let mut frame = io::Cursor::new(b"MXPS\x03\xe2\x80\xae".to_vec());
+        assert!(matches!(
+            read_name(&mut frame),
+            Err(PairingSessionError::Wire("unreadable name"))
+        ));
     }
 
     #[test]

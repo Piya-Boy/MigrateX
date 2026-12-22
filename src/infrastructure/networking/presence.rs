@@ -29,7 +29,7 @@ pub const PRESENCE_PORT: u16 = 47_822;
 /// The longest one probe, or one answer, may take.
 pub const PRESENCE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Connections the responder serves at once.
+/// Connections one listener serves at once: the responder here, and pairing's.
 pub const MAX_CONNECTIONS: usize = 8;
 
 /// How often the responder's accept loop looks for a connection and for its stop.
@@ -39,13 +39,13 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 const PEER_NAME: &str = "migratex.presence";
 
 /// A socket whose reads and writes all end by one deadline.
-struct Deadline {
+pub(super) struct Deadline {
     stream: TcpStream,
     until: Instant,
 }
 
 impl Deadline {
-    fn new(stream: TcpStream, timeout: Duration) -> io::Result<Self> {
+    pub(super) fn new(stream: TcpStream, timeout: Duration) -> io::Result<Self> {
         // An accepted socket inherits the listener's non-blocking mode on Windows.
         stream.set_nonblocking(false)?;
         Ok(Self {
@@ -113,13 +113,13 @@ fn answer(stream: TcpStream, config: Arc<ServerConfig>, timeout: Duration) -> io
     socket.stream.shutdown(Shutdown::Write)
 }
 
-/// One of the responder's connections, given back when dropped, however its answer ends.
-struct Slot(Arc<AtomicUsize>);
+/// One connection of a listener's, given back when dropped, however it ends.
+pub(super) struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     /// `None` when [`MAX_CONNECTIONS`] are already served. Only the accept loop takes
     /// slots, so the count cannot rise between the check and the add.
-    fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
+    pub(super) fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
         if open.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
             return None;
         }
