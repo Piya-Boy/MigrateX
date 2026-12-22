@@ -3826,6 +3826,9 @@ mod tests {
             shell.pages.migration.transfer.method =
                 Some(crate::ui::pages::migration::TransferMethod::Lan);
             ws.advance(60);
+            // Diagnostics waits for administrator rights part way.
+            ws.grant_elevation();
+            ws.advance(60);
         }
         let mockup_state = std::env::var_os("MIGRATEX_COLOR_STATE").is_some();
         // A 1152px page (or `MIGRATEX_PAGE_WIDTH`), as probed, in a window wider by the
