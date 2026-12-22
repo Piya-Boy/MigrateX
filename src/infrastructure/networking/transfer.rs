@@ -99,16 +99,19 @@ impl Refusal {
 
 const MALFORMED: TransferError = TransferError::Protocol("a malformed message");
 
-/// A control body: a JSON object with exactly the keys `keys`.
-fn object(body: &[u8], keys: &[&str]) -> Result<Map<String, Value>, TransferError> {
+/// A control body as a JSON object.
+fn fields(body: &[u8]) -> Result<Map<String, Value>, TransferError> {
     match serde_json::from_slice(body) {
-        Ok(Value::Object(map))
-            if map.len() == keys.len() && keys.iter().all(|k| map.contains_key(*k)) =>
-        {
-            Ok(map)
-        }
+        Ok(Value::Object(map)) => Ok(map),
         _ => Err(MALFORMED),
     }
+}
+
+/// A control body with exactly the keys `keys`.
+fn object(body: &[u8], keys: &[&str]) -> Result<Map<String, Value>, TransferError> {
+    let map = fields(body)?;
+    let exact = map.len() == keys.len() && keys.iter().all(|k| map.contains_key(*k));
+    exact.then_some(map).ok_or(MALFORMED)
 }
 
 fn number(map: &Map<String, Value>, key: &str) -> Result<u64, TransferError> {
@@ -288,10 +291,15 @@ pub fn receive(
     let socket = Deadline::new(stream, OFFER_TIMEOUT)?;
     let connection = ServerConnection::new(config).map_err(io::Error::other)?;
     let mut tls = StreamOwned::new(connection, socket);
-    let offer: Offer = match read_frame(&mut tls)? {
-        (OFFER, body) => Offer::parse(&body)?,
+    let body = match read_frame(&mut tls)? {
+        (OFFER, body) => body,
         _ => return Err(TransferError::Protocol("a message out of order")),
     };
+    // Before anything else is asked of it: another version's offer may look different.
+    if number(&fields(&body)?, "version")? != VERSION {
+        return Err(refuse(&mut tls, Refusal::Version));
+    }
+    let offer = Offer::parse(&body)?;
     // The offer arrived in time: from here each operation has its own limit.
     tls.sock.relax(IDLE_TIMEOUT);
 
@@ -304,22 +312,22 @@ pub fn receive(
         return Err(TransferError::Protocol("a malformed digest"));
     }
     let part = folder.join(format!("{}.part", offer.sha256));
+    let path = folder.join(format!("{}.stream", offer.sha256));
+    // Offered again although it arrived: the sender never read the result. It is
+    // checked and answered for like any other.
+    if fs::symlink_metadata(&part).is_err()
+        && fs::symlink_metadata(&path).is_ok_and(|held| held.is_file())
+    {
+        fs::rename(&path, &part)?;
+    }
     let held = held_bytes(&part, offer.size)?;
-    let refusal = if offer.version != VERSION {
-        Some(Refusal::Version)
-    } else if offer.name.chars().count() > MAX_NAME
+    if offer.name.chars().count() > MAX_NAME
         || readable(&offer.name).as_deref() != Some(offer.name.as_str())
     {
-        Some(Refusal::Name)
-    } else if offer.size - held > room {
-        Some(Refusal::TooLarge)
-    } else {
-        None
-    };
-    if let Some(reason) = refusal {
-        write_control(&mut tls, REFUSE, reason.body())?;
-        close(&mut tls);
-        return Err(TransferError::Refused(reason));
+        return Err(refuse(&mut tls, Refusal::Name));
+    }
+    if offer.size - held > room {
+        return Err(refuse(&mut tls, Refusal::TooLarge));
     }
 
     let mut file = OpenOptions::new().append(true).create(true).open(&part)?;
@@ -355,7 +363,6 @@ pub fn receive(
         close(&mut tls);
         return Err(TransferError::Corrupt);
     }
-    let path = folder.join(format!("{}.stream", offer.sha256));
     fs::rename(&part, &path)?;
     write_control(&mut tls, RESULT, json!({ "ok": true }))?;
     close(&mut tls);
@@ -363,6 +370,13 @@ pub fn receive(
         path,
         name: offer.name,
     })
+}
+
+/// Tells the sender why its offer is not taken.
+fn refuse(tls: &mut StreamOwned<ServerConnection, Deadline>, reason: Refusal) -> TransferError {
+    let told = write_control(tls, REFUSE, reason.body());
+    close(tls);
+    told.map_or_else(TransferError::Io, |()| TransferError::Refused(reason))
 }
 
 /// How much of the stream is already held. Anything that cannot be its beginning is
@@ -485,6 +499,20 @@ mod tests {
         assert_eq!(files(into.path()), [format!("{}.stream", sha())]);
     }
 
+    /// The sender may lose the connection after the receiver kept the stream.
+    #[test]
+    fn a_stream_already_held_is_answered_without_sending_it_again() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        for room in [u64::MAX, 0] {
+            let (address, taken) = receiving(&pair, into.path(), room);
+            send(address, pair.client.clone(), &source(dir.path()), "Laptop").expect("sent");
+            taken.join().expect("thread").expect("received");
+            assert_eq!(files(into.path()), [format!("{}.stream", sha())]);
+        }
+    }
+
     #[test]
     fn an_interrupted_transfer_resumes_from_what_is_held() {
         let dir = tempfile::tempdir().expect("dir");
@@ -576,13 +604,14 @@ mod tests {
             Err(TransferError::Protocol("a malformed digest"))
         ));
 
+        // A later version's offer, shaped unlike this one's, is still told why.
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
         let mut tls = raw(&pair, address);
-        let newer = Offer {
-            version: VERSION + 1,
-            ..offer(1, &digest)
-        };
-        write_control(&mut tls, OFFER, newer.body()).expect("offer");
+        let newer = json!({ "version": VERSION + 1, "files": [] });
+        write_control(&mut tls, OFFER, newer).expect("offer");
+        let (kind, body) = read_frame(&mut tls).expect("answer");
+        assert_eq!(kind, REFUSE);
+        assert_eq!(Refusal::parse(&body).expect("reason"), Refusal::Version);
         assert!(matches!(
             taken.join().expect("thread"),
             Err(TransferError::Refused(Refusal::Version))

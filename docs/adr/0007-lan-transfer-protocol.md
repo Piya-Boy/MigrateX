@@ -1,6 +1,6 @@
 # ADR 0007: LAN Transfer Protocol
 
-- Status: Accepted (owner, 2026-12-22, `QUESTIONS.md` Q-019). Framing and one-stream transfer implemented 2026-12-23 in `src/infrastructure/networking/transfer.rs`.
+- Status: Accepted. Framing, port and resume rule: owner, 2026-12-22, `QUESTIONS.md` Q-019. The **Stream** paragraph is an autonomous decision (2026-12-23, `AUTONOMOUS_MODE.md` §3): Q-019 speaks of a package's one size and hash, a package is a folder, and one stream keeps the approved messages as they are. Framing and one-stream transfer implemented 2026-12-23 in `src/infrastructure/networking/transfer.rs`.
 - Date: 2026-12-23
 
 ## Context
@@ -24,11 +24,13 @@
 
 Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type, an oversized or empty data frame, or a frame out of order ends the session.
 
+**Version.** The receiver reads `version` first and refuses another one, whatever else the offer holds.
+
 **Order.** offer → accept or refuse → data… → done → result. The sender sends no data before `accept`: a TLS 1.3 client finishes its handshake before the server has checked its certificate. Only `result` with `ok` true means the transfer happened; a closed connection does not.
 
 **Stream.** The protocol moves one byte stream with one size and one SHA-256. A package is a folder, so it travels as one stream: a size-capped table of its files (path and size) followed by their contents in that order. The receiver unpacks into a staging folder in the package store, validates it, and renames it to a new `<name>.mxpkg`, never over an existing one.
 
-**Resume.** The receiver writes to `<sha256>.part`, named from the validated digest and never from the peer's name. On a repeated offer it answers with the length it holds; the whole file, those bytes included, is hashed once it is complete. A stream whose hash does not match is deleted, so a retry starts clean. It flushes to disk and renames to `<sha256>.stream` before answering `ok`.
+**Resume.** The receiver writes to `<sha256>.part`, named from the validated digest and never from the peer's name. On a repeated offer it answers with the length it holds; the whole file, those bytes included, is hashed once it is complete. A stream whose hash does not match is deleted, so a retry starts clean. It flushes to disk and renames to `<sha256>.stream` before answering `ok`. An offer of a stream already held whole, as after a lost `result`, is checked and answered without sending it again.
 
 **Time limits.** One deadline for the handshake and the offer; after that, an idle limit per read and write, since a large package takes as long as it takes. The sender's wait for the result grows with the size, because the receiver reads the whole file back first.
 
