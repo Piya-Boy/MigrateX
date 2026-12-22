@@ -192,6 +192,51 @@ mod tests {
     }
 
     #[test]
+    fn a_rollback_after_a_resume_is_partial() {
+        use crate::application::use_cases::roll_back_restore::roll_back;
+        use crate::domain::value_objects::completion_state::CompletionState;
+        use crate::migration::engine::restore::RollbackResult;
+
+        // What was recorded before the interruption, and whether a rollback can
+        // then be complete: nothing was changed for a skipped item.
+        for (recorded, complete) in [
+            (CompletionState::Completed, false),
+            (CompletionState::Failed, false),
+            (CompletionState::Skipped, true),
+        ] {
+            let mut job = fixtures::running(fixtures::plan());
+            job.record(&fixtures::id("var:path"), recorded)
+                .expect("recorded");
+            let checkpoint = job.checkpoint(UNIX_EPOCH).expect("running");
+            let mut store = Store::default();
+            let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+            let done = resume_restore(
+                &mut job,
+                ResumeInputs {
+                    checkpoint,
+                    destination: &destination(),
+                    package: &fixtures::package(),
+                    approval: &fixtures::approval(),
+                    variables: &fixtures::payloads(),
+                },
+                &mut store,
+                &mut log,
+                UNIX_EPOCH,
+            )
+            .expect("resumed");
+            let undone = roll_back(job.id(), &done.report, &mut store, &mut log, UNIX_EPOCH);
+            assert_eq!(undone.report.is_complete(), complete, "{recorded:?}");
+            let listed = undone
+                .report
+                .items
+                .iter()
+                .any(|(_, r)| *r == RollbackResult::NotUndone);
+            assert_eq!(listed, !complete, "{recorded:?}");
+            assert!(store.0.is_empty(), "what the resume wrote is undone");
+        }
+    }
+
+    #[test]
     fn a_restore_gate_refuses_with_its_own_error() {
         let (mut job, checkpoint) = interrupted();
         // The approval names another package: the restore gate, not the checkpoint.
