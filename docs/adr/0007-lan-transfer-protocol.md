@@ -28,7 +28,7 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 
 **Order.** offer → accept or refuse → data… → done → result. The sender sends no data before `accept`: a TLS 1.3 client finishes its handshake before the server has checked its certificate. Only `result` with `ok` true means the transfer happened; a closed connection does not.
 
-**Stream.** The protocol moves one byte stream with one size and one SHA-256. A package is a folder, so it travels as one stream: a size-capped table of its files (path and size) followed by their contents in that order. The receiver unpacks into a staging folder in the package store, validates it, and renames it to a new `<name>.mxpkg`, never over an existing one.
+**Stream.** The protocol moves one byte stream with one size and one SHA-256. A package is a folder, so it travels as one stream: a size-capped table of its files (path and size) followed by their contents in that order. The receiver unpacks into a staging folder in the package store, validates it, and renames it to a new `<name>.mxpkg`, never over an existing one. Built 2026-12-23 in `src/migration/packages/store/stream.rs`: the table is a 4-byte big-endian length and `[path, size]` pairs in JSON; the files are the manifest, its checksum, the salt file when there is one, then the entries. Unpacking takes every path from the verified manifest and only compares the table with it. Only what the manifest names travels. Encrypted entries are authenticated when opened with the passphrase, not on arrival.
 
 **Resume.** The receiver writes to `<sha256>.part`, named from the validated digest and never from the peer's name. On a repeated offer it answers with the length it holds; the whole file, those bytes included, is hashed once it is complete. A stream whose hash does not match is deleted, so a retry starts clean. It flushes to disk and renames to `<sha256>.stream` before answering `ok`. An offer of a stream already held whole, as after a lost `result`, is checked and answered without sending it again.
 
@@ -40,4 +40,4 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 
 - No new crate.
 - Only the sensitive entries of a package are encrypted (`SECURITY.md` §6.1). TLS protects the rest on the wire; on disk the received stream holds it as readably as the package folder on the source already does.
-- Not built yet: packing and unpacking, the listener and its control, bandwidth limit, pause.
+- Not built yet: the listener and its control, bandwidth limit, pause.

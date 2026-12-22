@@ -30,6 +30,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{PackageContents, PackageFile};
+
+// The receive listener and the transfer step use it in later slices.
+#[cfg_attr(not(test), expect(dead_code, reason = "the LAN transfer uses it next"))]
+pub mod stream;
 use crate::domain::entities::migration_item::ItemId;
 use crate::domain::entities::package_manifest::{
     EntryPath, ManifestEntry, ManifestProblem, PackageLimits, PackageManifest, Sha256Digest,
@@ -140,6 +144,8 @@ pub enum PackageReadError {
     UnsupportedCryptoMetadata(u32),
     MalformedCryptoMetadata(&'static str),
     Crypto(CryptoError),
+    /// A received stream is not a package (`stream::unpack`).
+    Stream(&'static str),
 }
 
 impl fmt::Display for PackageReadError {
@@ -206,6 +212,7 @@ impl fmt::Display for PackageReadError {
                 write!(f, "the package's salt file is malformed: {detail}")
             }
             Self::Crypto(error) => write!(f, "{error}"),
+            Self::Stream(what) => write!(f, "the received data is {what}"),
         }
     }
 }
@@ -381,15 +388,25 @@ pub fn write_into_store(
     })
 }
 
-/// Creates the first free folder for `name`. `create_dir` fails on anything already
-/// there, so the folder is new.
-fn new_folder(store: &Path, name: &str) -> Result<PathBuf, PackageWriteError> {
-    for number in 1..=MAX_SAME_NAME {
+/// The folders tried for one package name, with the extension `kind`.
+fn numbered<'a>(
+    store: &'a Path,
+    name: &'a str,
+    kind: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    (1..=MAX_SAME_NAME).map(move |number| {
         let suffix = match number {
             1 => String::new(),
             n => format!(" ({n})"),
         };
-        let dir = store.join(format!("{name}{suffix}.mxpkg"));
+        store.join(format!("{name}{suffix}.{kind}"))
+    })
+}
+
+/// Creates the first free folder for `name`. `create_dir` fails on anything already
+/// there, so the folder is new.
+fn new_folder(store: &Path, name: &str) -> Result<PathBuf, PackageWriteError> {
+    for dir in numbered(store, name, "mxpkg") {
         match fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -482,7 +499,7 @@ pub fn read_package(
     let mut files = Vec::with_capacity(manifest.entries.len());
     for entry in &manifest.entries {
         let path = entry_path(dir, &entry.path);
-        check_entry_path(dir, entry)?;
+        check_entry_path(dir, &entry.path)?;
         // An encrypted entry stores the nonce and tag on top of the declared plaintext.
         let overhead = if entry.encrypted {
             (NONCE_LEN + TAG_LEN) as u64
@@ -590,8 +607,8 @@ fn read_bounded(path: &Path, max: u64) -> io::Result<Option<Vec<u8>>> {
 
 /// Every directory on the way to the entry must be a real directory, and the entry
 /// itself a regular file; a symbolic link could escape the package folder.
-fn check_entry_path(dir: &Path, entry: &ManifestEntry) -> Result<(), PackageReadError> {
-    let components: Vec<&str> = entry.path.as_str().split('/').collect();
+fn check_entry_path(dir: &Path, name: &EntryPath) -> Result<(), PackageReadError> {
+    let components: Vec<&str> = name.as_str().split('/').collect();
     let mut current = dir.to_path_buf();
     for component in &components[..components.len() - 1] {
         current.push(component);
@@ -599,18 +616,18 @@ fn check_entry_path(dir: &Path, entry: &ManifestEntry) -> Result<(), PackageRead
             .map_err(|e| io_error("read an entry's folder", e))?
             .file_type();
         if !kind.is_dir() {
-            return Err(PackageReadError::UnsafeEntry(entry.path.clone()));
+            return Err(PackageReadError::UnsafeEntry(name.clone()));
         }
     }
     current.push(components[components.len() - 1]);
     let kind = fs::symlink_metadata(&current)
         .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => PackageReadError::EntryMissing(entry.path.clone()),
+            io::ErrorKind::NotFound => PackageReadError::EntryMissing(name.clone()),
             kind => io_error("read an entry", io::Error::from(kind)),
         })?
         .file_type();
     if !kind.is_file() {
-        return Err(PackageReadError::UnsafeEntry(entry.path.clone()));
+        return Err(PackageReadError::UnsafeEntry(name.clone()));
     }
     Ok(())
 }
@@ -879,7 +896,7 @@ mod tests {
     use crate::domain::entities::package_manifest::SUPPORTED_FORMAT_VERSION;
     use std::path::PathBuf;
 
-    fn entry(
+    pub(super) fn entry(
         path: &str,
         item: &str,
         bytes: &[u8],
@@ -901,7 +918,7 @@ mod tests {
         )
     }
 
-    fn contents(pairs: Vec<(ManifestEntry, PackageFile)>) -> PackageContents {
+    pub(super) fn contents(pairs: Vec<(ManifestEntry, PackageFile)>) -> PackageContents {
         let mut items: Vec<ItemId> = Vec::new();
         let mut entries = Vec::new();
         let mut files = Vec::new();
@@ -922,7 +939,7 @@ mod tests {
         }
     }
 
-    fn limits() -> PackageLimits {
+    pub(super) fn limits() -> PackageLimits {
         PackageLimits {
             max_entries: 10,
             max_entry_size: 4096,
@@ -930,7 +947,7 @@ mod tests {
         }
     }
 
-    fn passphrase(text: &str) -> Passphrase {
+    pub(super) fn passphrase(text: &str) -> Passphrase {
         Passphrase::new(text.to_owned()).expect("passphrase")
     }
 
