@@ -1,7 +1,9 @@
 //! Status and filter marks from `shared.css`: `.badge` (`b-ok`, `b-warn`, `b-err`,
 //! `b-info`, `b-sim`), `.dot`, `.count`, `.chip`, and `.pill`.
 
-use eframe::egui::{Color32, CornerRadius, Rect, Response, Sense, Ui, pos2, vec2};
+use eframe::egui::{
+    Color32, CornerRadius, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2,
+};
 
 use super::{BINDING, Border, Colors, DOT, Inline, Lead, PILL};
 use crate::ui::theme::colors::{self, Palette};
@@ -60,6 +62,33 @@ pub fn badge(ui: &mut Ui, tone: Tone, icon: Option<Lead>, label: &str) -> Respon
         },
         1.0,
     )
+}
+
+/// A `.badge` whose text nodes are separate flex items (`{{a}} · {{b}}`): each part
+/// sits the badge's 4px gap from the next, without the spaces between them.
+pub fn badge_parts(ui: &mut Ui, tone: Tone, parts: &[&str]) -> Response {
+    let p = theme::palette(ui);
+    let (content, fill) = tone.colors(p);
+    let spec = typography::control(12.0, 500.0);
+    let galleys: Vec<_> = parts
+        .iter()
+        .map(|part| spec.galley(ui, part, content, None))
+        .collect();
+    let text: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let gaps = 4.0 * parts.len().saturating_sub(1) as f32;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(2.0 * 8.0 + text + gaps, 20.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    let mut x = rect.left() + 8.0;
+    for g in galleys {
+        // Half a pixel goes up, as in [`badge`].
+        let y = rect.top() + ((rect.height() - g.size().y) / 2.0).floor();
+        let width = g.size().x;
+        ui.painter().galley(pos2(x, y), g, content);
+        x += width + 4.0;
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, parts.join(" ")));
+    response
 }
 
 /// `.badge.b-sim`: the dashed "Simulated" mark on fixture data.

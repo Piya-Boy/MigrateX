@@ -1,0 +1,19 @@
+# Device Details (`DeviceDetails.dc.html`)
+
+Measured 2026-12-22 with `board_probe.py DeviceDetails.dc.html 1176`, `--replace "tab: 'overview'"` per tab (the 1152px page, Light), Edge 159.0.4402.72. Test: `src/ui/pages/device_details.rs`, `device_details_matches_edge`.
+
+| Region | Result |
+|---|---|
+| Header tile and controls, badge row, tab strip | Matches |
+| Overview, Hardware, Operating system, Network cards | Matches |
+| Storage table and bars, Software table and badges, Snapshot card | Matches |
+| Narrow page (672), Dark theme | Not measured |
+| Screenshots, Light and Dark | Pending |
+
+Fixed by this measurement:
+
+- The header beside a tile had a 4px gap between title and subtitle; the mockup has none, which pushed the whole page down 4px.
+- "Storage at a glance" did not stretch to the Identity card, and its rows sat 12px apart instead of 8.
+- The snapshot card lacked the 8px `.col` gap above its button.
+- The connection badge joined its text nodes with spaces; in the mockup they are flex items 4px apart (`badge::badge_parts`).
+- The Device select is sized in whole pixels, as Edge does.
