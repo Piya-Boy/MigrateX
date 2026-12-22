@@ -79,7 +79,7 @@ fn usable(d: &DeviceSummary) -> bool {
 fn snapshot_look(d: &DeviceSummary, det: Option<&DeviceDetails>) -> (&'static str, Tone) {
     if d.snapshot.contains("stale") {
         ("Stale", Tone::Warn)
-    } else if det.is_some_and(|det| det.apps > 0) {
+    } else if det.and_then(|det| det.apps).is_some_and(|n| n > 0) {
         ("Valid", Tone::Ok)
     } else {
         ("None", Tone::Neutral)
@@ -88,7 +88,7 @@ fn snapshot_look(d: &DeviceSummary, det: Option<&DeviceDetails>) -> (&'static st
 
 /// A volume's usage-bar tone: `err` past 85% used, `warn` past 70 (`k.bar`).
 fn volume_tone(volume: &Volume) -> Tone {
-    let pct = (volume.used_gb as f32 / volume.size_gb as f32) * 100.0;
+    let pct = volume.used_pct();
     if pct > 85.0 {
         Tone::Err
     } else if pct > 70.0 {
@@ -106,7 +106,7 @@ fn software<'a>(
     items: &'a [CatalogItem],
 ) -> Vec<&'a CatalogItem> {
     match det {
-        Some(det) if d.role != DeviceRole::Storage && det.apps > 0 => {
+        Some(det) if d.role != DeviceRole::Storage && det.apps.is_some_and(|n| n > 0) => {
             let n = if d.role == DeviceRole::Destination {
                 DESTINATION_APPS
             } else {
@@ -314,7 +314,8 @@ fn overview(ui: &mut Ui, d: &DeviceSummary, det: Option<&DeviceDetails>) {
                     kv.text("Agent", &d.agent);
                     kv.text(
                         "Applications",
-                        &det.map_or_else(|| "—".to_owned(), |det| format!("{} detected", det.apps)),
+                        &det.and_then(|det| det.apps)
+                            .map_or_else(|| "—".to_owned(), |n| format!("{n} detected")),
                     );
                 });
             } else {
@@ -363,12 +364,7 @@ fn glance_card(ui: &mut Ui, det: Option<&DeviceDetails>, row_height: Option<f32>
                         vec2(ui.available_width(), BAR_HEIGHT),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            surface::bar(
-                                ui,
-                                (volume.used_gb as f32 / volume.size_gb as f32) * 100.0,
-                                volume_tone(volume),
-                                false,
-                            );
+                            surface::bar(ui, volume.used_pct(), volume_tone(volume), false);
                         },
                     );
                 });
@@ -413,12 +409,7 @@ fn volumes_card(ui: &mut Ui, det: Option<&DeviceDetails>) {
                                 vec2(ui.available_width(), BAR_HEIGHT),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    surface::bar(
-                                        ui,
-                                        (volume.used_gb as f32 / volume.size_gb as f32) * 100.0,
-                                        volume_tone(volume),
-                                        false,
-                                    );
+                                    surface::bar(ui, volume.used_pct(), volume_tone(volume), false);
                                 },
                             )
                             .response
@@ -509,7 +500,8 @@ fn snapshot_card(
                 kv.mono("Snapshot", &d.snapshot);
                 kv.text(
                     "Applications",
-                    &det.map_or_else(|| "—".to_owned(), |det| det.apps.to_string()),
+                    &det.and_then(|det| det.apps)
+                        .map_or_else(|| "—".to_owned(), |n| n.to_string()),
                 );
                 kv.text("Mode", "Read-only inventory");
             });

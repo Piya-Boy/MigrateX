@@ -434,6 +434,39 @@ mod tests {
         );
     }
 
+    /// The local workspace reads this computer. Run by hand:
+    /// `cargo test -- --ignored host_local_workspace --nocapture`. Prints counts only.
+    #[test]
+    #[ignore = "reads this computer"]
+    fn host_local_workspace_reads_this_computer() {
+        use crate::application::services::device_store::DeviceStore;
+        use crate::application::services::local_workspace::LocalWorkspace;
+        use crate::application::services::workspace::{RunStatus, Workspace};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            std::sync::Arc::new(WindowsAdapter),
+        );
+        ws.start_diagnostics("local");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while ws.state().diagnostics.status == RunStatus::Running || ws.state().details.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the read never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(ws.advance(1).is_empty(), "nothing failed");
+        }
+        let details = &ws.state().details[0];
+        println!(
+            "checks: {}, warnings: {}, volumes: {}",
+            ws.state().diagnostics.checks.len(),
+            ws.state().diagnostics.summary().warnings,
+            details.volumes.len()
+        );
+        assert!(!details.volumes.is_empty());
+        assert!(ws.state().devices[0].free_gb.is_some());
+    }
+
     /// Every host variable can be packaged in memory except a sensitive one. Nothing
     /// is written to disk and no value is printed.
     #[test]

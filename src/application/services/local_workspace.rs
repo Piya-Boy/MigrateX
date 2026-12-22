@@ -1,17 +1,23 @@
-//! The [`Workspace`] of real data (`ROADMAP.md` item 16): this computer and the devices
-//! stored on it. It never falls back to sample data: what has not been read is shown as
+//! The [`Workspace`] of real data (`ROADMAP.md` item 16): this computer, read through the
+//! platform adapter on a worker thread, and the devices stored on it. It never falls back to sample data: what has not been read is shown as
 //! unknown, and an action without a backend says so or does nothing.
+
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use super::device_registry::{ConnectionKind, DeviceRegistry, ManualDevice, RegisteredDevice};
 use super::device_store::DeviceStore;
 use super::workspace::{
-    AgentSummary, ConflictResolution, Decision, DeviceKind, DeviceRole, DeviceSummary, Diagnostics,
-    EventKind, JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice, Notification,
-    NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan, Setting,
-    SettingFlag, Settings, StartBlocker, TargetPage, Workspace, WorkspaceState,
+    AgentSummary, CheckOutcome, ConflictResolution, Decision, DeviceDetails, DeviceKind,
+    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobRun, Method, Metric,
+    Metrics, NewDevice, NewDeviceError, Notice, Notification, NotificationKind, PackageValidation,
+    PluginAction, Priority, RunStatus, Scan, Setting, SettingFlag, Settings, StartBlocker,
+    TargetPage, Volume, Workspace, WorkspaceState,
 };
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
-use crate::domain::entities::device_capabilities::Disk;
+use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
+use crate::domain::entities::scan_snapshot::Findings;
+use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
 const UNKNOWN: &str = "—";
 /// The connection choices of Add device, as the page words them.
@@ -22,7 +28,15 @@ const CONNECTIONS: [(&str, ConnectionKind); 4] = [
     ("Network Drive", ConnectionKind::NetworkDrive),
 ];
 
+/// What a read of this computer returns.
+type Read = Result<Findings<DeviceCapabilities>, PlatformError>;
+
 pub struct LocalWorkspace {
+    adapter: Arc<dyn PlatformAdapter>,
+    /// The read of this computer under way, and the diagnostics run. Dropping one
+    /// drops its result, so a run that was reset cannot report.
+    reading: Option<Receiver<Read>>,
+    diagnosing: Option<Receiver<Read>>,
     state: WorkspaceState,
     registry: DeviceRegistry,
     store: DeviceStore,
@@ -34,8 +48,9 @@ pub struct LocalWorkspace {
 }
 
 impl LocalWorkspace {
-    /// `local_name` is this computer's name.
-    pub fn new(local_name: &str, store: DeviceStore) -> Self {
+    /// `local_name` is this computer's name. What it is made of is read in the
+    /// background and shown by a later [`Workspace::advance`].
+    pub fn new(local_name: &str, store: DeviceStore, adapter: Arc<dyn PlatformAdapter>) -> Self {
         let mut registry = DeviceRegistry::new(local_name, None);
         let loaded = match store.load() {
             Ok(None) => Ok(()),
@@ -45,6 +60,9 @@ impl LocalWorkspace {
             Err(e) => Err(e.to_string()),
         };
         let mut ws = Self {
+            reading: Some(read(&adapter)),
+            diagnosing: None,
+            adapter,
             state: empty_state(),
             registry,
             store,
@@ -78,6 +96,44 @@ impl LocalWorkspace {
 
     fn show_devices(&mut self) {
         self.state.devices = self.registry.devices().iter().map(summary).collect();
+        self.state.details = self.registry.devices().iter().filter_map(details).collect();
+    }
+
+    /// Takes in a finished read of this computer.
+    fn record(&mut self, capabilities: DeviceCapabilities) {
+        let local = self.registry.devices()[0].device.id.clone();
+        if let Err(e) = self.registry.record_capabilities(&local, capabilities) {
+            self.pending.push(unread(&e.to_string()));
+        }
+        self.show_devices();
+    }
+
+    fn collect(&mut self) {
+        if let Some(result) = finished(&mut self.reading) {
+            match result {
+                Ok(findings) => self.record(findings.found),
+                Err(e) => self.pending.push(unread(&e)),
+            }
+        }
+        if let Some(result) = finished(&mut self.diagnosing) {
+            match result {
+                Ok(findings) => {
+                    let checks = checks(&findings);
+                    self.state.diagnostics = Diagnostics {
+                        device: self.registry.devices()[0].device.id.as_str().to_owned(),
+                        status: RunStatus::Done,
+                        completed: checks.len(),
+                        checks,
+                    };
+                    self.record(findings.found);
+                }
+                // Not a finished run: it would read as one with nothing wrong.
+                Err(e) => {
+                    self.reset_diagnostics();
+                    self.pending.push(unread(&e));
+                }
+            }
+        }
     }
 
     /// Stores `registry`, then shows it. Nothing changes if it cannot be stored.
@@ -92,14 +148,136 @@ impl LocalWorkspace {
     }
 }
 
+/// Reads this computer on a thread of its own: reading can take seconds, and the UI
+/// must not wait.
+fn read(adapter: &Arc<dyn PlatformAdapter>) -> Receiver<Read> {
+    let (send, receive) = mpsc::channel();
+    let adapter = Arc::clone(adapter);
+    std::thread::spawn(move || {
+        // Nobody listens any more once the run is reset.
+        let _ = send.send(adapter.collect_system_diagnostics());
+    });
+    receive
+}
+
+/// The read's result once it has one. A thread that ended without sending one failed.
+fn finished(
+    slot: &mut Option<Receiver<Read>>,
+) -> Option<Result<Findings<DeviceCapabilities>, String>> {
+    let result = match slot.as_ref()?.try_recv() {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err("the reader stopped".to_owned()),
+    };
+    *slot = None;
+    Some(result)
+}
+
+fn unread(why: &str) -> Notice {
+    Notice {
+        text: format!("This computer could not be read: {why}."),
+        kind: EventKind::Err,
+    }
+}
+
+/// The diagnostics checks, by title; the adapter only reports facts, so none passes.
+const CHECKS: [&str; 5] = [
+    "Operating system",
+    "Processor",
+    "Memory",
+    "Graphics",
+    "Disks",
+];
+
+/// What the checks read as once `findings` are in, and a warning for what could not be
+/// read.
+fn checks(findings: &Findings<DeviceCapabilities>) -> Vec<DiagnosticCheck> {
+    let c = &findings.found;
+    let os = match &c.os_build {
+        Some(build) => format!("{}, build {build}.", c.os),
+        None => format!("{}.", c.os),
+    };
+    let disks = volumes(c)
+        .iter()
+        .map(|v| format!("{} {} GB free of {} GB", v.label, v.free_gb(), v.size_gb))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let details = [
+        os,
+        or_unknown(c.cpu.clone()),
+        or_unknown(c.memory_bytes.map(memory)),
+        or_unknown(c.gpu.clone()),
+        or_unknown(Some(disks).filter(|d| !d.is_empty())),
+    ];
+    let mut checks: Vec<_> = CHECKS
+        .iter()
+        .zip(details)
+        .map(|(title, detail)| DiagnosticCheck {
+            title: (*title).to_owned(),
+            outcome: CheckOutcome::Note,
+            detail,
+        })
+        .collect();
+    if !findings.unreadable.is_empty() {
+        checks.push(DiagnosticCheck {
+            title: "Unreadable information".to_owned(),
+            outcome: CheckOutcome::Warning,
+            detail: findings.unreadable.join(", "),
+        });
+    }
+    checks
+}
+
+fn or_unknown(value: Option<String>) -> String {
+    value.unwrap_or_else(|| UNKNOWN.to_owned())
+}
+
+/// Installed memory to the nearest GB: firmware keeps some back from the total.
+fn memory(bytes: u64) -> String {
+    format!("{} GB", (bytes + (1 << 29)) >> 30)
+}
+
+fn volumes(capabilities: &DeviceCapabilities) -> Vec<Volume> {
+    capabilities
+        .disks
+        .iter()
+        .map(|d| Volume {
+            label: d.name.clone(),
+            kind: match d.kind {
+                DiskKind::Ssd => "SSD",
+                DiskKind::Hdd => "HDD",
+                DiskKind::Unknown => UNKNOWN,
+            }
+            .to_owned(),
+            size_gb: d.capacity_bytes >> 30,
+            used_gb: d.used_bytes.min(d.capacity_bytes) >> 30,
+        })
+        .collect()
+}
+
+/// The details of a device whose capabilities are known.
+fn details(stored: &RegisteredDevice) -> Option<DeviceDetails> {
+    let c = stored.capabilities.as_ref()?;
+    Some(DeviceDetails {
+        id: stored.device.id.as_str().to_owned(),
+        cpu: or_unknown(c.cpu.clone()),
+        ram: or_unknown(c.memory_bytes.map(memory)),
+        gpu: or_unknown(c.gpu.clone()),
+        volumes: volumes(c),
+        apps: None,
+        pending_restart: UNKNOWN.to_owned(),
+    })
+}
+
 /// What a remote device shows for the things that are only known once it is reached.
 fn summary(stored: &RegisteredDevice) -> DeviceSummary {
     let device = &stored.device;
     let local = stored.address.is_none();
     let known = stored.capabilities.as_ref();
+    // The system disk's: room on another disk does not help an installation.
     let free_bytes = known
-        .filter(|c| !c.disks.is_empty())
-        .map(|c| c.disks.iter().map(Disk::free_bytes).sum::<u64>());
+        .and_then(|c| c.disks.iter().find(|d| d.system))
+        .map(Disk::free_bytes);
     DeviceSummary {
         id: device.id.as_str().to_owned(),
         name: device.name.clone(),
@@ -176,6 +354,7 @@ fn empty_state() -> WorkspaceState {
         background_tasks: Vec::new(),
         destination: String::new(),
         diagnostics: Diagnostics {
+            device: String::new(),
             status: RunStatus::Idle,
             completed: 0,
             checks: Vec::new(),
@@ -229,6 +408,7 @@ impl Workspace for LocalWorkspace {
 
     fn advance(&mut self, seconds: u64) -> Vec<Notice> {
         self.state.tick += seconds;
+        self.collect();
         std::mem::take(&mut self.pending)
     }
 
@@ -369,15 +549,45 @@ impl Workspace for LocalWorkspace {
         None
     }
 
-    // Discovery, diagnostics, the scan and validation have no backend here yet: they
-    // stay not run (`ROADMAP.md` item 16).
+    fn start_diagnostics(&mut self, device: &str) {
+        if device != self.registry.devices()[0].device.id.as_str() {
+            self.pending.push(Notice {
+                text: "Diagnostics can only read this computer.".to_owned(),
+                kind: EventKind::Warn,
+            });
+            return;
+        }
+        self.state.diagnostics = Diagnostics {
+            device: device.to_owned(),
+            status: RunStatus::Running,
+            completed: 0,
+            checks: CHECKS
+                .iter()
+                .map(|title| DiagnosticCheck {
+                    title: (*title).to_owned(),
+                    outcome: CheckOutcome::Note,
+                    detail: String::new(),
+                })
+                .collect(),
+        };
+        self.diagnosing = Some(read(&self.adapter));
+    }
+
+    fn reset_diagnostics(&mut self) {
+        self.diagnosing = None;
+        self.state.diagnostics = Diagnostics {
+            device: String::new(),
+            status: RunStatus::Idle,
+            completed: 0,
+            checks: Vec::new(),
+        };
+    }
+
+    // Discovery, the scan and validation have no backend here yet: they stay not run
+    // (`ROADMAP.md` item 16).
     fn start_discovery(&mut self) {}
 
     fn ignore_found(&mut self, _id: &str) {}
-
-    fn start_diagnostics(&mut self, _device: &str) {}
-
-    fn reset_diagnostics(&mut self) {}
 
     fn grant_elevation(&mut self) -> Notice {
         unavailable("Administrator access")
@@ -484,12 +694,151 @@ impl Workspace for LocalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::device_capabilities::{DeviceCapabilities, DiskKind};
+    use crate::platform::abstraction::fixture::FixtureAdapter;
     use std::fs;
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
+    /// An adapter that reports nothing, as on an unsupported platform.
     fn open(folder: &Path) -> LocalWorkspace {
-        LocalWorkspace::new("THIS-PC", DeviceStore::new(folder))
+        open_with(folder, FixtureAdapter::default())
+    }
+
+    fn open_with(folder: &Path, adapter: FixtureAdapter) -> LocalWorkspace {
+        LocalWorkspace::new("THIS-PC", DeviceStore::new(folder), Arc::new(adapter))
+    }
+
+    fn fixture() -> FixtureAdapter {
+        let disk = Disk {
+            name: "C:".to_owned(),
+            kind: DiskKind::Ssd,
+            capacity_bytes: 500 << 30,
+            used_bytes: 200 << 30,
+            system: true,
+        };
+        FixtureAdapter {
+            diagnostics: Some(Findings {
+                found: DeviceCapabilities {
+                    os: "Windows 11 Pro".to_owned(),
+                    os_build: Some("26100".to_owned()),
+                    cpu: Some("Test CPU".to_owned()),
+                    // 16 GB less what firmware holds back.
+                    memory_bytes: Some((16 << 30) - (100 << 20)),
+                    gpu: None,
+                    disks: vec![disk],
+                    agent_version: None,
+                },
+                unreadable: vec!["graphics adapter".to_owned()],
+            }),
+            ..FixtureAdapter::default()
+        }
+    }
+
+    /// Advances until neither read is under way, and returns what was raised.
+    fn settle(ws: &mut LocalWorkspace) -> Vec<Notice> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut raised = ws.advance(1);
+        while ws.reading.is_some() || ws.diagnosing.is_some() {
+            assert!(Instant::now() < deadline, "the read never ended");
+            std::thread::yield_now();
+            raised.extend(ws.advance(1));
+        }
+        raised
+    }
+
+    #[test]
+    fn this_computer_is_read_in_the_background() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), fixture());
+        assert_eq!(ws.state().devices[0].os, "Not read yet");
+        assert!(settle(&mut ws).is_empty());
+        let this = &ws.state().devices[0];
+        assert_eq!(this.os, "Windows 11 Pro");
+        assert_eq!(this.build, "26100");
+        assert_eq!(this.free_gb, Some(300));
+        let [details] = ws.state().details.as_slice() else {
+            panic!("details: {:?}", ws.state().details);
+        };
+        assert_eq!(details.id, this.id);
+        assert_eq!(
+            (details.cpu.as_str(), details.ram.as_str()),
+            ("Test CPU", "16 GB")
+        );
+        assert_eq!((details.gpu.as_str(), details.apps), ("\u{2014}", None));
+        let [volume] = details.volumes.as_slice() else {
+            panic!("volumes: {:?}", details.volumes);
+        };
+        assert_eq!((volume.size_gb, volume.used_gb), (500, 200));
+        // Reading stores nothing.
+        assert_eq!(fs::read_dir(dir.path()).expect("list").count(), 0);
+    }
+
+    #[test]
+    fn a_computer_that_cannot_be_read_is_reported_and_stays_unknown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open(dir.path());
+        let raised = settle(&mut ws);
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].kind, EventKind::Err);
+        assert_eq!(ws.state().devices[0].os, "Not read yet");
+        assert!(ws.state().details.is_empty());
+    }
+
+    #[test]
+    fn diagnostics_report_what_was_read_and_pass_nothing_unchecked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), fixture());
+        settle(&mut ws);
+        ws.start_diagnostics("local");
+        let run = &ws.state().diagnostics;
+        assert_eq!((run.status, run.completed), (RunStatus::Running, 0));
+        assert_eq!(run.checks.len(), 5);
+        settle(&mut ws);
+        let run = &ws.state().diagnostics;
+        assert_eq!((run.status, run.completed), (RunStatus::Done, 6));
+        let summary = run.summary();
+        assert_eq!((summary.passed, summary.warnings), (0, 1));
+        let shown: Vec<_> = run.checks.iter().map(|c| c.detail.as_str()).collect();
+        assert_eq!(
+            shown,
+            [
+                "Windows 11 Pro, build 26100.",
+                "Test CPU",
+                "16 GB",
+                "\u{2014}",
+                "C: 300 GB free of 500 GB",
+                "graphics adapter",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_that_was_reset_does_not_report() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), fixture());
+        settle(&mut ws);
+        ws.start_diagnostics("local");
+        ws.reset_diagnostics();
+        settle(&mut ws);
+        // The reader may still be running: give its result time to arrive.
+        std::thread::sleep(Duration::from_millis(50));
+        ws.advance(1);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+        assert!(ws.state().diagnostics.checks.is_empty());
+    }
+
+    #[test]
+    fn diagnostics_that_cannot_run_are_not_shown_as_finished() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open(dir.path());
+        settle(&mut ws);
+        ws.start_diagnostics("local");
+        assert_eq!(settle(&mut ws)[0].kind, EventKind::Err);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
+
+        ws.start_diagnostics("manual-1");
+        assert_eq!(ws.advance(1)[0].kind, EventKind::Warn);
+        assert_eq!(ws.state().diagnostics.status, RunStatus::Idle);
     }
 
     fn entry(address: &str) -> NewDevice {
@@ -533,11 +882,12 @@ mod tests {
 
         let mut registry = ws.registry.clone();
         let id = DeviceId::new(remote.id.clone()).expect("id");
-        let disk = |used_bytes| Disk {
-            name: "C:".to_owned(),
+        let disk = |name: &str, used_bytes, system| Disk {
+            name: name.to_owned(),
             kind: DiskKind::Ssd,
             capacity_bytes: 100 << 30,
             used_bytes,
+            system,
         };
         let capabilities = DeviceCapabilities {
             os: "Windows 11 Pro".to_owned(),
@@ -545,7 +895,7 @@ mod tests {
             cpu: None,
             memory_bytes: None,
             gpu: None,
-            disks: vec![disk(40 << 30), disk(90 << 30)],
+            disks: vec![disk("D:", 10 << 30, false), disk("C:", 90 << 30, true)],
             agent_version: Some("0.1.0".to_owned()),
         };
         registry
@@ -558,7 +908,13 @@ mod tests {
         assert_eq!(remote.os, "Windows 11 Pro");
         assert_eq!(remote.build, "26100");
         assert_eq!(remote.agent, "v0.1.0");
-        assert_eq!(remote.free_gb, Some(70));
+        assert_eq!(remote.free_gb, Some(10), "the system disk's only");
+        // Its details come from the same record; this computer has none unread.
+        let [details] = ws.state().details.as_slice() else {
+            panic!("details: {:?}", ws.state().details);
+        };
+        assert_eq!(details.id, remote.id);
+        assert_eq!(details.volumes.len(), 2);
     }
 
     #[test]

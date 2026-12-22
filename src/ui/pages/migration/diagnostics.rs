@@ -52,7 +52,7 @@ pub(in crate::ui) fn show(
     ws: &WorkspaceState,
 ) -> Option<Intent> {
     let p = theme::palette(ui);
-    let run = &ws.diagnostics;
+    let run = &ws.diagnostics.of(device);
     let source = device.and_then(|id| ws.devices.iter().find(|d| d.id == id));
     let name = source.map_or("—", |d| d.name.as_str());
     let summary = run.summary();

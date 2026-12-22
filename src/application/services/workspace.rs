@@ -394,6 +394,11 @@ pub struct Volume {
 }
 
 impl Volume {
+    /// How full it is. A volume under 1 GB reads as size 0, and as empty here.
+    pub fn used_pct(&self) -> f32 {
+        self.used_gb as f32 / self.size_gb.max(1) as f32 * 100.0
+    }
+
     /// Free space in GB.
     pub fn free_gb(&self) -> u64 {
         self.size_gb.saturating_sub(self.used_gb)
@@ -411,8 +416,9 @@ pub struct DeviceDetails {
     pub gpu: String,
     /// Its volumes, primary first.
     pub volumes: Vec<Volume>,
-    /// Applications the last snapshot found; 0 for storage and unscanned devices.
-    pub apps: u32,
+    /// Applications the last snapshot found; 0 for storage and unscanned devices,
+    /// `None` when that has not been read.
+    pub apps: Option<u32>,
     /// An update waiting for a restart (`Yes (KB5034441)`), `No` when none.
     pub pending_restart: String,
 }
@@ -1200,6 +1206,8 @@ pub enum CheckState {
 /// The read-only diagnostics of the migration's source: the checks, run one a second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostics {
+    /// The device the run reads, by id: it counts for no other one.
+    pub device: String,
     pub status: RunStatus,
     /// Checks finished so far; while running or blocked, the index of the current one.
     pub completed: usize,
@@ -1217,6 +1225,20 @@ pub struct DiagnosticsSummary {
 }
 
 impl Diagnostics {
+    /// The run as it stands for `device`: not run, if it read another one. A run that
+    /// has not started has no results, so it stands for any device.
+    pub fn of(&self, device: Option<&str>) -> Diagnostics {
+        if self.status == RunStatus::Idle || device == Some(self.device.as_str()) {
+            return self.clone();
+        }
+        Diagnostics {
+            device: String::new(),
+            status: RunStatus::Idle,
+            completed: 0,
+            checks: Vec::new(),
+        }
+    }
+
     /// Each check's state: finished checks show their outcome (a permission check that
     /// has run passed), the current one runs or waits for permission, the rest wait.
     pub fn states(&self) -> Vec<CheckState> {
@@ -2367,6 +2389,7 @@ mod tests {
             detail: String::new(),
         };
         let d = Diagnostics {
+            device: "d1".to_owned(),
             status: RunStatus::Done,
             completed: 0,
             checks: vec![
@@ -2462,6 +2485,7 @@ mod tests {
             background_tasks: vec![],
             destination: String::new(),
             diagnostics: Diagnostics {
+                device: String::new(),
                 status: RunStatus::Idle,
                 completed: 0,
                 checks: vec![],

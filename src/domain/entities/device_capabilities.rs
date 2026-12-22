@@ -16,6 +16,8 @@ pub struct Disk {
     pub kind: DiskKind,
     pub capacity_bytes: u64,
     pub used_bytes: u64,
+    /// Whether the operating system is installed on it.
+    pub system: bool,
 }
 
 impl Disk {
@@ -68,6 +70,7 @@ mod tests {
             kind: DiskKind::Ssd,
             capacity_bytes: capacity,
             used_bytes: used,
+            system: false,
         }
     }
 
