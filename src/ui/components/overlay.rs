@@ -323,6 +323,15 @@ pub fn modal_footer(ui: &mut Ui, add: impl FnMut(&mut Ui)) {
 /// buttons, then the row starts that far from the right. (A right-to-left layout would
 /// put the last button first in the Tab order.)
 fn footer(ui: &mut Ui, pad_x: f32, mut add: impl FnMut(&mut Ui)) {
+    footer_split(ui, pad_x, |ui, spare| {
+        ui.add_space(spare);
+        add(ui);
+    });
+}
+
+/// [`footer`] that hands `add` the spare width, to place where the mockup's `.sp`
+/// (`flex:1`) stands; the hidden pass hands it none.
+fn footer_split(ui: &mut Ui, pad_x: f32, mut add: impl FnMut(&mut Ui, f32)) {
     let p = theme::palette(ui);
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), FOOTER_HEIGHT), Sense::hover());
@@ -351,11 +360,15 @@ fn footer(ui: &mut Ui, pad_x: f32, mut add: impl FnMut(&mut Ui)) {
             .sizing_pass()
             .invisible(),
     );
-    add(&mut measure);
+    add(&mut measure, 0.0);
     let width = measure.min_rect().width();
     let mut real = row_ui(ui, UiBuilder::new().id_salt("footer"));
-    real.add_space(row.width() - width);
-    add(&mut real);
+    add(&mut real, row.width() - width);
+}
+
+/// [`drawer_footer`] with a `.sp` in it: see [`footer_split`].
+pub fn drawer_footer_split(ui: &mut Ui, add: impl FnMut(&mut Ui, f32)) {
+    footer_split(ui, 16.0, add);
 }
 
 /// `.scrim.right` with a `.drawer`: full height at the right edge, `min(460px, 100%)` wide,
@@ -363,9 +376,19 @@ fn footer(ui: &mut Ui, pad_x: f32, mut add: impl FnMut(&mut Ui)) {
 /// [`drawer_header`], [`drawer_body`], and [`drawer_footer`]. Close it when the
 /// response's `should_close()` is true.
 pub fn drawer<R>(ctx: &Context, id: Id, add: impl FnOnce(&mut Ui) -> R) -> ModalResponse<R> {
+    drawer_sized(ctx, id, 460.0, add)
+}
+
+/// [`drawer`] at another width (`style="width:480px"`).
+pub fn drawer_sized<R>(
+    ctx: &Context,
+    id: Id,
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ModalResponse<R> {
     let p = colors::palette(ctx.theme());
     let screen = ctx.content_rect();
-    let size = vec2(460.0_f32.min(screen.width()), screen.height());
+    let size = vec2(width.min(screen.width()), screen.height());
     let area = Modal::default_area(id).anchor(Align2::RIGHT_TOP, Vec2::ZERO);
     let frame = Frame::new().fill(p.elev).shadow(p.pop);
     dialog(ctx, area, frame).show(ctx, |ui| {

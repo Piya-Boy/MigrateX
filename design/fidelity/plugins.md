@@ -1,0 +1,24 @@
+# Plugin Manager (`Plugins.dc.html`)
+
+Measured 2026-12-22 with `board_probe.py Plugins.dc.html 1176` (the 1152px page, Light), Edge 159.0.4402.72. Tests: `src/ui/pages/plugins.rs`, `*_match_edge` / `*_matches_edge`.
+
+| Region | Result |
+|---|---|
+| Header, tabs, toolbar, card grid (both tabs), empty state | Matches |
+| Details drawer, verified and unverified plugin | Matches |
+| Narrow page (672), Dark theme | Not measured |
+| Screenshots, Light and Dark | Pending |
+
+Fixed by this measurement:
+
+- The updates badge sat under the search instead of beside it.
+- A row's cards had unequal heights, and the card head was centered instead of top-aligned.
+- The drawer was 460 wide, not 480; Uninstall sat beside the other footer buttons; its description, headings, permission boxes, limit labels and history rows differed.
+- The empty state sat 19px high.
+
+Behaviour, found on the way:
+
+- The version history showed oldest first; it now shows newest first.
+- An update left the new version out of the history and listed the old one twice. The history now holds every installed version, and a rollback leaves it as it is, as the mockup does.
+- A permission box toggles from anywhere in it, as the mockup's `<label>`.
+- The enable switch, permission checkbox and drawer close button have accessible names; the card's title shows keyboard focus.

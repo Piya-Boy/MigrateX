@@ -20,11 +20,11 @@ use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::typography::{self, Face, TextSpec};
 use crate::ui::theme::{self};
 
-/// `.rowbtn` naming a row: a borderless 13px button that wraps like text, at the row's
-/// `font-weight`.
-pub fn row_button(ui: &mut Ui, label: &str, weight: f32) -> Response {
+/// `.rowbtn` naming a row: a borderless button that wraps like text, at the row's
+/// `font-size` and `font-weight`.
+pub fn row_button(ui: &mut Ui, label: &str, size: f32, weight: f32) -> Response {
     let p = theme::palette(ui);
-    let spec = TextSpec::new(13.0, 20.0, weight);
+    let spec = TextSpec::new(size, 20.0, weight);
     let g = spec.galley(ui, label, p.text, Some(ui.available_width()));
     let (rect, response) = ui.allocate_exact_size(g.size(), Sense::click());
     response

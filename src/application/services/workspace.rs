@@ -640,7 +640,7 @@ pub struct PluginSummary {
     pub cpu_limit: u32,
     /// The memory limit, 64 to 2048 MB in steps of 64 (`ram`).
     pub memory_limit_mb: u32,
-    /// Versions installed before, oldest first (`hist`).
+    /// Every version installed, the current one included, newest first (`hist`).
     pub history: Vec<String>,
     /// The tools the plugin needs, as the drawer's Dependencies row shows them.
     pub dependencies: String,
