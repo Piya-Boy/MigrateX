@@ -520,13 +520,17 @@ fn export_tab(
                 let none = options.is_empty();
                 form::field(ui, &[Run::plain("Package")], |ui| {
                     let mut picked = view.export_pkg.min(options.len().saturating_sub(1));
-                    if form::select(ui, "ex-pkg", &mut picked, &options, None, !none).changed() {
+                    if form::select(ui, "ex-pkg", "Package", &mut picked, &options, None, !none)
+                        .changed()
+                    {
                         view.export_pkg = picked;
                     }
                 });
                 form::field(ui, &[Run::plain("Export to")], |ui| {
                     let mut to = view.export_to;
-                    if form::select(ui, "ex-to", &mut to, &EXPORT_TO, None, true).changed() {
+                    if form::select(ui, "ex-to", "Export to", &mut to, &EXPORT_TO, None, true)
+                        .changed()
+                    {
                         view.export_to = to;
                     }
                 });

@@ -280,7 +280,7 @@ fn pick(
     let options = setting.options();
     let mut index = setting.index(stored);
     form::field(ui, &[Run::plain(label)], |ui| {
-        let response = form::select(ui, id, &mut index, options, None, true);
+        let response = form::select(ui, id, label, &mut index, options, None, true);
         if response.changed()
             && let Some(picked) = options.get(index)
         {
@@ -408,7 +408,15 @@ fn appearance(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         // Density: the mockup's only option, disabled.
         form::field(ui, &[Run::plain("Density")], |ui| {
             let mut index = 0;
-            form::select(ui, "st-den", &mut index, &["Comfortable"], None, false);
+            form::select(
+                ui,
+                "st-den",
+                "Density",
+                &mut index,
+                &["Comfortable"],
+                None,
+                false,
+            );
             help(
                 ui,
                 "Comfortable is the only density in this version.",

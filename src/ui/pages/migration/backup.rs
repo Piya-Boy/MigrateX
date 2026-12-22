@@ -317,7 +317,15 @@ fn retention_card(ui: &mut Ui, form: &mut BackupForm) {
             Layout::top_down(Align::Min),
             |ui| {
                 form::field(ui, &[Run::plain("Keep backups for")], |ui| {
-                    form::select(ui, "bk-keep", &mut form.keep, &RETENTION, None, true);
+                    form::select(
+                        ui,
+                        "bk-keep",
+                        "Keep backups for",
+                        &mut form.keep,
+                        &RETENTION,
+                        None,
+                        true,
+                    );
                     help(ui, KEEP_HELP, false);
                 });
             },

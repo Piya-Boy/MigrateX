@@ -7,8 +7,8 @@
 
 use eframe::egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Key, Layout, Margin, Popup,
-    PopupCloseBehavior, Rect, Response, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, Vec2, pos2, vec2,
+    PopupCloseBehavior, Rect, Response, Role, Sense, Shadow, Shape, Stroke, StrokeKind, TextEdit,
+    Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use super::{BORDER, focus_ring, overlay};
@@ -225,6 +225,7 @@ pub fn select_width(ui: &Ui, options: &[&str]) -> f32 {
 pub fn select(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
+    name: &str,
     selected: &mut usize,
     options: &[&str],
     width: Option<f32>,
@@ -287,6 +288,12 @@ pub fn select(
             *selected = i;
             response.mark_changed();
         }
+        // A screen reader says the name and the option picked, this frame's pick included.
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, name);
+            info.current_text_value = options.get(*selected).map(|o| (*o).to_owned());
+            info
+        });
         response
     })
 }
@@ -1073,7 +1080,7 @@ mod tests {
         let mut out = ctx.run_ui(RawInput::default(), |ui| {
             let mut picked = 0;
             let long = ["Export / import configuration (recommended)"];
-            select(ui, "long", &mut picked, &long, Some(120.0), true);
+            select(ui, "long", "Keep", &mut picked, &long, Some(120.0), true);
         });
         out.textures_delta.clear();
         let left = out.shapes.iter().find_map(|c| match &c.shape {
@@ -1202,7 +1209,7 @@ mod tests {
         assert_eq!(search.left(), 31.0, ".search .input padding-left 30px");
         let mut i = 0;
         let sel = rect_of(&ctx, &mut |ui| {
-            select(ui, "s", &mut i, &["30 days"], None, true)
+            select(ui, "s", "Keep", &mut i, &["30 days"], None, true)
         });
         assert_eq!(sel.size(), vec2(WIDTH, 32.0));
         let mut on = true;
@@ -1364,19 +1371,19 @@ mod tests {
         let mut selected = 0;
         let mut id = None;
         frame(&ctx, vec![], &mut |ui| {
-            id = Some(select(ui, "keep", &mut selected, &options, None, true).id);
+            id = Some(select(ui, "keep", "Keep", &mut selected, &options, None, true).id);
         });
         ctx.memory_mut(|m| m.request_focus(id.expect("id")));
         let mut changed = false;
         frame(&ctx, vec![key(Key::ArrowDown)], &mut |ui| {
-            changed = select(ui, "keep", &mut selected, &options, None, true).changed();
+            changed = select(ui, "keep", "Keep", &mut selected, &options, None, true).changed();
         });
         assert_eq!(selected, 1);
         assert!(changed);
         // One step per frame: `key_pressed` does not count repeats within a frame.
         for _ in 0..2 {
             frame(&ctx, vec![key(Key::ArrowUp)], &mut |ui| {
-                select(ui, "keep", &mut selected, &options, None, true);
+                select(ui, "keep", "Keep", &mut selected, &options, None, true);
             });
         }
         assert_eq!(selected, 0, "clamped at the first option, no wrap");
@@ -1491,7 +1498,7 @@ mod tests {
         let mut selected = 0;
         let mut changed = false;
         let mut add = |ui: &mut Ui| {
-            changed |= select(ui, "keep", &mut selected, &options, None, true).changed();
+            changed |= select(ui, "keep", "Keep", &mut selected, &options, None, true).changed();
         };
         click(&ctx, pos2(50.0, 16.0), &mut add);
         // The menu opens 4px below: border 1, padding 4, then 32px rows.
@@ -1510,11 +1517,11 @@ mod tests {
         let mut selected = 0;
         let mut id = None;
         frame(&ctx, vec![], &mut |ui| {
-            id = Some(select(ui, "none", &mut selected, &[], None, true).id);
+            id = Some(select(ui, "none", "Keep", &mut selected, &[], None, true).id);
         });
         ctx.memory_mut(|m| m.request_focus(id.expect("id")));
         frame(&ctx, vec![key(Key::ArrowDown)], &mut |ui| {
-            select(ui, "none", &mut selected, &[], None, true);
+            select(ui, "none", "Keep", &mut selected, &[], None, true);
         });
         assert_eq!(selected, 0);
     }
@@ -1737,5 +1744,34 @@ mod tests {
             .collect();
         assert!(fills.contains(&LIGHT.surface2), "{fills:?}");
         assert!(!fills.contains(&LIGHT.text), "{fills:?}");
+    }
+
+    /// A select is named, and says which option is picked.
+    #[test]
+    fn a_select_says_its_name_and_value() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        ctx.enable_accesskit();
+        let mut picked = 1;
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            select(
+                ui,
+                "n",
+                "Keep",
+                &mut picked,
+                &["7 days", "30 days"],
+                None,
+                true,
+            );
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let said: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::ComboBox)
+            .map(|(_, n)| (n.label(), n.value()))
+            .collect();
+        assert_eq!(said, [(Some("Keep"), Some("30 days"))]);
     }
 }

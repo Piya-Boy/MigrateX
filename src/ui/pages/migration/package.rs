@@ -357,13 +357,29 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm) {
             if i == 0 {
                 form::field(ui, &[Run::plain("Structure")], |ui| {
                     let labels = STRUCTURES.map(|s| s.1);
-                    form::select(ui, "pk-struct", &mut structure, &labels, None, true);
+                    form::select(
+                        ui,
+                        "pk-struct",
+                        "Structure",
+                        &mut structure,
+                        &labels,
+                        None,
+                        true,
+                    );
                     help(ui, STRUCTURES[structure].2, false);
                 });
             } else {
                 form::field(ui, &[Run::plain("Compression")], |ui| {
                     let labels = COMPRESSIONS.map(|c| c.1);
-                    form::select(ui, "pk-comp", &mut compression, &labels, None, true);
+                    form::select(
+                        ui,
+                        "pk-comp",
+                        "Compression",
+                        &mut compression,
+                        &labels,
+                        None,
+                        true,
+                    );
                     help(
                         ui,
                         "Files that are already compressed are stored as they are.",

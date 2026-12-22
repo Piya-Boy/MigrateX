@@ -593,6 +593,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
                         form::select(
                             ui,
                             "devices-add-conn",
+                            "Connection",
                             &mut view.add_connection,
                             &CONNECTIONS,
                             None,
@@ -605,6 +606,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
                 form::select(
                     ui,
                     "devices-add-role",
+                    "Role",
                     &mut view.add_role,
                     &ROLE_OPTIONS,
                     None,

@@ -157,7 +157,16 @@ fn table_card(ui: &mut Ui, rows: &[&CatalogItem]) -> Option<Intent> {
                             .and_then(|m| item.methods.iter().position(|&x| x == m))
                             .map_or(0, |i| i + 1);
                         let salt = ("method", item.id.as_str());
-                        if form::select(ui, salt, &mut picked, &labels, Some(width), true).changed()
+                        if form::select(
+                            ui,
+                            salt,
+                            &format!("Method for {}", item.name),
+                            &mut picked,
+                            &labels,
+                            Some(width),
+                            true,
+                        )
+                        .changed()
                         {
                             let method = picked.checked_sub(1).map(|i| item.methods[i]);
                             intent = Some(Intent::SetMethod(item.id.clone(), method));
