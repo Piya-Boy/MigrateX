@@ -5,7 +5,8 @@
 use eframe::egui::{Align, CornerRadius, Id, Layout, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::application::services::workspace::{
-    DISCOVERY_STEPS, FoundDevice, PairingRequest, RunStatus, WorkspaceState, shown_found,
+    DISCOVERY_STEPS, DeviceSummary, FoundDevice, PairingRequest, RunStatus, WorkspaceState,
+    shown_found,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -140,7 +141,7 @@ pub fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
     }
     let shown = shown_found(ws);
     if !shown.is_empty() {
-        found_cards(ui, &shown, &mut intent);
+        found_cards(ui, &shown, &ws.devices, &mut intent);
     }
     if status == RunStatus::Done && ws.found.is_empty() {
         // The mockup's empty `.g2` is still a child of `.page`, with its own gap.
@@ -210,7 +211,12 @@ fn status_card(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
 }
 
 /// The hosts the scan shows so far, in a `.g2` grid.
-fn found_cards(ui: &mut Ui, shown: &[&FoundDevice], intent: &mut Option<Intent>) {
+fn found_cards(
+    ui: &mut Ui,
+    shown: &[&FoundDevice],
+    devices: &[DeviceSummary],
+    intent: &mut Option<Intent>,
+) {
     let p = theme::palette(ui);
     surface::auto_fit(
         ui,
@@ -256,6 +262,9 @@ fn found_cards(ui: &mut Ui, shown: &[&FoundDevice], intent: &mut Option<Intent>)
                         kv.text("Connection", &d.connection);
                         kv.text("Agent", &d.agent);
                     });
+                    if let Some(hint) = known_at(devices, &d.address) {
+                        text::text(ui, typography::T_CAP, p.text3, &hint);
+                    }
                     let why_not = match d.compatible {
                         Some(true) => None,
                         Some(false) => Some(BLOCKED),
@@ -288,6 +297,19 @@ fn found_cards(ui: &mut Ui, shown: &[&FoundDevice], intent: &mut Option<Intent>)
             });
         },
     );
+}
+
+/// Which of the user's devices is kept at `address`. A hint only: anyone on the network
+/// can announce any address and name, so it changes nothing about either (`SECURITY.md`
+/// §5.2).
+fn known_at(devices: &[DeviceSummary], address: &str) -> Option<String> {
+    // The first is this computer.
+    let known = devices.iter().skip(1).find(|d| d.address == address)?;
+    Some(format!(
+        "Same address as {} in your devices. An announcement is not proof that it is \
+         that PC.",
+        known.name
+    ))
 }
 
 /// The centered code on a `surface2` box (12px padding, radius 10), and the note under it.
@@ -653,6 +675,34 @@ mod tests {
         let row = body_buttons(&state);
         let intent = click(&state, row[0].center());
         assert_eq!(intent, Some(Intent::StartPairing("f1".to_owned())));
+    }
+
+    /// A host at a stored device's address says so, and stays a host to pair: an
+    /// announcement proves nothing.
+    #[test]
+    fn a_host_at_a_known_address_is_only_hinted_at() {
+        let done = scanned(ws());
+        let mut state = done.state().clone();
+        state.found.truncate(1);
+        state.found[0].compatible = None;
+        let hinted = |state: &WorkspaceState| {
+            texts_of(state, PAGE)
+                .into_iter()
+                .find(|t| t.starts_with("Same address as "))
+        };
+        assert_eq!(hinted(&state), None, "nothing stored there");
+
+        state.found[0].address = state.devices[0].address.clone();
+        assert_eq!(hinted(&state), None, "this computer is no device to match");
+
+        state.found[0].address = state.devices[1].address.clone();
+        let hint = hinted(&state).expect("a hint");
+        assert!(hint.contains(&state.devices[1].name), "{hint}");
+        let row = body_buttons(&state);
+        assert_eq!(
+            click(&state, row[0].center()),
+            Some(Intent::StartPairing("f1".to_owned()))
+        );
     }
 
     #[test]
