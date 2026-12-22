@@ -48,11 +48,13 @@ pub enum Refused {
     Target(String),
     /// The caller could not keep the file's present state.
     Backup(String),
+    /// A file holds other bytes, and replacing was not allowed.
+    Differs(String),
 }
 
 /// What happened to each file. The restore is complete only when `failed` and
 /// `not_read` are empty.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Written {
     pub created: Vec<String>,
     pub replaced: Vec<String>,
@@ -63,25 +65,34 @@ pub struct Written {
     pub not_read: Vec<String>,
 }
 
+/// Refuses a set of paths that must not be written, before anything is read.
+pub fn check_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<(), Refused> {
+    let mut seen = HashSet::new();
+    for path in paths {
+        // Windows names ignore case, beyond ASCII too, as the manifest's check does.
+        let name = path.to_lowercase();
+        if name.ends_with(PARTIAL) || !git::restorable(path) || !seen.insert(name) {
+            return Err(Refused::Path(path.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 /// Writes `files` under `profile`. `keep` records each file's state before any of
-/// them changes.
+/// them changes. A file that holds other bytes is replaced only when `replace` is
+/// set (the user's Overwrite resolution); otherwise nothing is kept or written. A
+/// file that changes after it was read is left as it is and counted as failed.
 pub fn write(
     profile: &Path,
     files: &[Incoming<'_>],
+    replace: bool,
     mut keep: impl FnMut(Original<'_>) -> Result<(), ()>,
 ) -> Result<Written, Refused> {
     // Folders are made below it, never it.
     if !profile.is_dir() {
         return Err(Refused::NoProfile);
     }
-    let mut seen = HashSet::new();
-    for file in files {
-        // Windows names ignore case, beyond ASCII too, as the manifest's check does.
-        let name = file.path.to_lowercase();
-        if name.ends_with(PARTIAL) || !git::restorable(file.path) || !seen.insert(name) {
-            return Err(Refused::Path(file.path.to_owned()));
-        }
-    }
+    check_paths(files.iter().map(|file| file.path))?;
     let incoming: Vec<(&str, &[u8])> = files.iter().map(|f| (f.path, f.bytes)).collect();
     let read = git::read_by_git(&incoming, profile);
     let mut written = Written::default();
@@ -93,6 +104,9 @@ pub fn write(
         }
         let current =
             current(profile, file.path).map_err(|()| Refused::Target(file.path.to_owned()))?;
+        if !replace && current.as_deref().is_some_and(|held| held != file.bytes) {
+            return Err(Refused::Differs(file.path.to_owned()));
+        }
         found.push((file, current));
     }
     for (file, current) in &found {
@@ -111,7 +125,7 @@ pub fn write(
         let path = file.path.to_owned();
         if current.as_deref() == Some(file.bytes) {
             written.unchanged.push(path);
-        } else if put(profile, file).is_err() {
+        } else if put(profile, file, current.as_deref()).is_err() {
             written.failed.push(path);
         } else if current.is_some() {
             written.replaced.push(path);
@@ -142,8 +156,9 @@ fn current(profile: &Path, path: &str) -> Result<Option<Vec<u8>>, ()> {
     fs::read(&at).map(Some).map_err(|_| ())
 }
 
-/// Writes one file beside its place and renames it over.
-fn put(profile: &Path, file: &Incoming<'_>) -> io::Result<()> {
+/// Writes one file beside its place and renames it over, unless what is there is no
+/// longer `expected`.
+fn put(profile: &Path, file: &Incoming<'_>, expected: Option<&[u8]>) -> io::Result<()> {
     let target: PathBuf = file
         .path
         .split('/')
@@ -163,7 +178,10 @@ fn put(profile: &Path, file: &Incoming<'_>) -> io::Result<()> {
             out.write_all(file.bytes)?;
             out.sync_all()
         })
-        .and_then(|()| fs::rename(&partial, &target));
+        .and_then(|()| match current(profile, file.path) {
+            Ok(held) if held.as_deref() == expected => fs::rename(&partial, &target),
+            _ => Err(io::Error::other("changed while restoring")),
+        });
     if result.is_err() {
         let _ = fs::remove_file(&partial);
     }

@@ -67,6 +67,22 @@ pub(super) fn restore_label(result: &RestoreResult) -> String {
         RestoreResult::WriteFailed(message) => format!("Write failed: {message}"),
         RestoreResult::Waiting(method) => format!("Waiting: {}", method_label(*method)),
         RestoreResult::AlreadyRestored => "Restored before the interruption".to_owned(),
+        RestoreResult::Files {
+            written,
+            unchanged,
+            failed,
+            not_read,
+        } => [
+            ("Written", written),
+            ("Already present", unchanged),
+            ("Not written", failed),
+            ("Not read by Git", not_read),
+        ]
+        .into_iter()
+        .filter(|(_, paths)| !paths.is_empty())
+        .map(|(what, paths)| format!("{what}: {}", paths.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; "),
     }
 }
 
@@ -217,6 +233,15 @@ mod tests {
                 "Destination value differs",
             ),
             (RestoreResult::NotText, "Not a text value"),
+            (
+                RestoreResult::Files {
+                    written: vec!["a".to_owned(), "b".to_owned()],
+                    unchanged: Vec::new(),
+                    failed: vec!["c".to_owned()],
+                    not_read: vec!["d".to_owned()],
+                },
+                "Written: a, b; Not written: c; Not read by Git: d",
+            ),
             (RestoreResult::ReadFailed("r".to_owned()), "Read failed: r"),
             (
                 RestoreResult::WriteFailed("w".to_owned()),

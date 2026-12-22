@@ -23,7 +23,7 @@ fn run(profile: &Path, files: &[(&str, &str)]) -> (Result<Written, Refused>, Kep
         })
         .collect();
     let mut kept = Kept::new();
-    let result = write(profile, &files, |original| {
+    let result = write(profile, &files, true, |original| {
         kept.push((
             original.path.to_owned(),
             original.bytes.map(<[u8]>::to_vec),
@@ -130,7 +130,7 @@ fn nothing_is_written_when_an_original_cannot_be_kept() {
             bytes: b"new",
         },
     ];
-    let result = write(home.path(), &files, |original| match original.path {
+    let result = write(home.path(), &files, true, |original| match original.path {
         ".gitconfig" => Err(()),
         _ => Ok(()),
     });
@@ -293,4 +293,55 @@ fn a_profile_folder_that_is_not_there_is_not_made() {
     let (result, _) = run(&gone, &[(".gitconfig", "x")]);
     assert_eq!(result, Err(Refused::NoProfile));
     assert!(!gone.exists());
+}
+
+#[test]
+fn a_file_that_differs_is_replaced_only_when_allowed() {
+    let home = tempfile::tempdir().expect("profile");
+    put_file(home.path(), ".gitconfig", "old\n");
+    let files = [
+        Incoming {
+            path: ".config/git/ignore",
+            bytes: b"new",
+        },
+        Incoming {
+            path: ".gitconfig",
+            bytes: b"new",
+        },
+    ];
+    let result = write(home.path(), &files, false, |_| panic!("nothing is kept"));
+    assert_eq!(result, Err(Refused::Differs(".gitconfig".to_owned())));
+    assert_eq!(read(home.path(), ".config/git/ignore"), None);
+    // Without a difference there is nothing to allow.
+    put_file(home.path(), ".gitconfig", "new");
+    let written = write(home.path(), &files, false, |_| Ok(())).expect("written");
+    assert_eq!(written.created, names(&[".config/git/ignore"]));
+    assert_eq!(written.unchanged, names(&[".gitconfig"]));
+}
+
+#[test]
+fn a_file_changed_after_it_was_kept_is_not_written_over() {
+    let home = tempfile::tempdir().expect("profile");
+    put_file(home.path(), ".gitconfig", "old");
+    let files = [
+        Incoming {
+            path: ".gitconfig",
+            bytes: b"new",
+        },
+        Incoming {
+            path: ".config/git/ignore",
+            bytes: b"new",
+        },
+    ];
+    let written = write(home.path(), &files, true, |original| {
+        // Someone saves both while the originals are being kept.
+        put_file(home.path(), original.path, "theirs");
+        Ok(())
+    })
+    .expect("ran");
+    assert_eq!(written.failed, names(&[".gitconfig", ".config/git/ignore"]));
+    for path in [".gitconfig", ".config/git/ignore"] {
+        assert_eq!(read(home.path(), path).as_deref(), Some("theirs"), "{path}");
+        assert_eq!(read(home.path(), &format!("{path}{PARTIAL}")), None);
+    }
 }
