@@ -358,7 +358,8 @@ pub struct DeviceSummary {
     /// The last snapshot of its software (`SNAP-0412 · today 13:48`), or `—`.
     pub snapshot: String,
     /// Free space on its first disk, in GB.
-    pub free_gb: u64,
+    /// `None` when it has not been read.
+    pub free_gb: Option<u64>,
     /// When it was last reachable: `Now`, `Just now`, `Yesterday 18:40`.
     pub seen: String,
     /// Paired with this computer. Only a trusted device can take part in a migration
@@ -460,6 +461,8 @@ pub enum NewDeviceError {
     DuplicateAddress,
     /// Storage cannot be added by hand.
     UnsupportedRole,
+    /// The entry was valid but could not be stored; the reason, for the user.
+    NotSaved(String),
 }
 
 /// A package's last integrity check.
@@ -521,6 +524,18 @@ pub struct Storage {
     pub backups_mb: u64,
     pub other_mb: u64,
     pub free_mb: u64,
+}
+
+impl Storage {
+    /// The capacity or the free space as shown: a dash while the store's capacity has
+    /// not been read, not zero.
+    pub fn room(&self, mb: u64) -> String {
+        if self.capacity_mb == 0 {
+            "\u{2014}".to_owned()
+        } else {
+            format_size(mb)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1682,6 +1697,8 @@ pub enum StartBlocker {
     /// The migration the wizard started was interrupted: starting again would throw
     /// away the checkpoint Recovery resumes from.
     NeedsRecovery,
+    /// This workspace cannot run migrations yet.
+    Unavailable,
 }
 
 impl StartBlocker {
@@ -1695,6 +1712,7 @@ impl StartBlocker {
                 "Package validation failed. Fix the failed check and validate again."
             }
             StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
+            StartBlocker::Unavailable => "Migrations cannot be started yet.",
             StartBlocker::NeedsRecovery => {
                 "This migration was interrupted. Recover it from its checkpoint first."
             }
@@ -1993,6 +2011,66 @@ impl WorkspaceState {
             backups_mb: self.backups_mb,
             other_mb: self.other_mb,
             free_mb: self.storage_capacity_mb.saturating_sub(used),
+        }
+    }
+}
+
+/// The edits to preferences and notifications, the same in every [`Workspace`].
+impl WorkspaceState {
+    pub(super) fn set_setting(&mut self, setting: Setting, label: &str) -> bool {
+        if setting == Setting::Parallel {
+            self.parallel_jobs = Settings::parallel_slots(label);
+        }
+        self.settings.set(setting, label)
+    }
+
+    /// The Job Center offers 1 to 3 jobs at once.
+    pub(super) fn set_parallel(&mut self, jobs: u8) {
+        if (1..=3).contains(&jobs) {
+            self.parallel_jobs = jobs;
+        }
+    }
+
+    pub(super) fn reset_settings(&mut self) {
+        self.settings.reset_to_defaults();
+        self.parallel_jobs = 2;
+    }
+
+    pub(super) fn restore_settings(&mut self, settings: Settings) {
+        self.parallel_jobs = Settings::parallel_slots(&settings.parallel);
+        self.settings = settings;
+    }
+
+    pub(super) fn set_notification_read(&mut self, id: &str, unread: bool) {
+        let Some(notification) = self.notifications.iter_mut().find(|n| n.id == id) else {
+            return;
+        };
+        if unread && !notification.unread {
+            self.unread_notifications += 1;
+        } else if !unread && notification.unread {
+            self.unread_notifications = self.unread_notifications.saturating_sub(1);
+        }
+        notification.unread = unread;
+    }
+
+    pub(super) fn mark_all_notifications_read(&mut self) {
+        for n in &mut self.notifications {
+            n.unread = false;
+        }
+        self.unread_notifications = 0;
+    }
+
+    pub(super) fn toggle_notification_pin(&mut self, id: &str) {
+        if let Some(n) = self.notifications.iter_mut().find(|n| n.id == id) {
+            n.pinned = !n.pinned;
+        }
+    }
+
+    pub(super) fn delete_notification(&mut self, id: &str) {
+        if let Some(position) = self.notifications.iter().position(|n| n.id == id)
+            && self.notifications.remove(position).unread
+        {
+            self.unread_notifications = self.unread_notifications.saturating_sub(1);
         }
     }
 }

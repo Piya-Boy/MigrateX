@@ -222,7 +222,7 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
                 kv.text("Install date", "14 Mar 2022");
                 kv.text(
                     "Pending restart",
-                    det.map_or("No", |det| det.pending_restart.as_str()),
+                    det.map_or("\u{2014}", |det| det.pending_restart.as_str()),
                 );
                 kv.text("Language", "English (US), Thai (Thailand)");
                 kv.text("Time zone", "(UTC+07:00) Bangkok");
@@ -314,7 +314,7 @@ fn overview(ui: &mut Ui, d: &DeviceSummary, det: Option<&DeviceDetails>) {
                     kv.text("Agent", &d.agent);
                     kv.text(
                         "Applications",
-                        &format!("{} detected", det.map_or(0, |det| det.apps)),
+                        &det.map_or_else(|| "—".to_owned(), |det| format!("{} detected", det.apps)),
                     );
                 });
             } else {
@@ -507,7 +507,10 @@ fn snapshot_card(
             ui.spacing_mut().item_spacing = vec2(0.0, COL_GAP);
             surface::kv(ui, KV_LABEL, |kv| {
                 kv.mono("Snapshot", &d.snapshot);
-                kv.text("Applications", &det.map_or(0, |det| det.apps).to_string());
+                kv.text(
+                    "Applications",
+                    &det.map_or_else(|| "—".to_owned(), |det| det.apps.to_string()),
+                );
                 kv.text("Mode", "Read-only inventory");
             });
             surface::row(ui, 28.0, 8.0, |ui| {

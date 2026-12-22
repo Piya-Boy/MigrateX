@@ -184,7 +184,7 @@ fn option(ui: &mut Ui, d: &DeviceSummary, on: bool, role: DeviceRole) {
         let sub = format!("{} · {} · {}", d.os, d.connection, d.address);
         wrapped(ui, typography::T_SUB, p.text2, &sub);
         let cap = match role {
-            DeviceRole::Destination => format!("Agent: {} · Free: {} GB", d.agent, d.free_gb),
+            DeviceRole::Destination => format!("Agent: {} · Free: {}", d.agent, free_space(d)),
             _ => format!("Agent: {} · Snapshot: {}", d.agent, d.snapshot),
         };
         wrapped(ui, typography::T_CAP, p.text3, &cap);
@@ -197,6 +197,12 @@ fn option(ui: &mut Ui, d: &DeviceSummary, on: bool, role: DeviceRole) {
             );
         }
     });
+}
+
+/// The free space as read, or a dash: an unread size is not zero.
+fn free_space(d: &DeviceSummary) -> String {
+    d.free_gb
+        .map_or_else(|| "—".to_owned(), |gb| format!("{gb} GB"))
 }
 
 /// The Route check card; returns whether "Review and approve" was clicked.
@@ -244,8 +250,8 @@ fn route_check(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> bool {
         (
             "Destination storage",
             format!(
-                "{} GB free on {}. The exact need is calculated after you select items.",
-                dst.map_or(0, |d| d.free_gb),
+                "{} free on {}. The exact need is calculated after you select items.",
+                dst.map_or_else(|| "—".to_owned(), free_space),
                 name(dst, "destination")
             ),
             checks.storage,
@@ -313,4 +319,21 @@ fn route_check(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> bool {
         });
     });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::Workspace;
+
+    #[test]
+    fn free_space_that_was_not_read_is_a_dash_not_zero() {
+        let ws = SimulatedWorkspace::new(1);
+        let mut device = ws.state().devices[0].clone();
+        device.free_gb = Some(0);
+        assert_eq!(free_space(&device), "0 GB");
+        device.free_gb = None;
+        assert_eq!(free_space(&device), "\u{2014}");
+    }
 }

@@ -571,7 +571,7 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, STORE_PATH);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let cap = format!("Capacity {}", format_size(storage.capacity_mb));
+                let cap = format!("Capacity {}", storage.room(storage.capacity_mb));
                 text::text(ui, typography::T_CAP, p.text3, &cap);
             });
         });
@@ -598,7 +598,12 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(DOT), Sense::hover());
                     ui.painter().circle_filled(rect.center(), DOT / 2.0, color);
                     text::text(ui, typography::T_CAP, p.text3, label);
-                    text::text(ui, typography::T_CAP, p.text3, &format_size(size));
+                    let size = if i == 3 {
+                        storage.room(size)
+                    } else {
+                        format_size(size)
+                    };
+                    text::text(ui, typography::T_CAP, p.text3, &size);
                 });
             });
         });

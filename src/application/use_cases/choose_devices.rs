@@ -49,7 +49,7 @@ pub fn route_checks(src: Option<&DeviceSummary>, dst: Option<&DeviceSummary>) ->
         } else {
             CheckStatus::Passed
         },
-        storage: status(dst.is_some_and(|d| d.free_gb > MIN_FREE_GB)),
+        storage: status(dst.is_some_and(|d| d.free_gb.is_some_and(|gb| gb > MIN_FREE_GB))),
     }
 }
 
@@ -125,7 +125,7 @@ mod tests {
             build: String::new(),
             agent: String::new(),
             snapshot: String::new(),
-            free_gb,
+            free_gb: Some(free_gb),
             seen: "Now".into(),
             trusted: true,
         }

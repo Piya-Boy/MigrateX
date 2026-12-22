@@ -476,7 +476,7 @@ fn packages(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     let figures = [
         ("Total packages", ws.packages.len().to_string()),
         ("Storage used", format_size(s.capacity_mb - s.free_mb)),
-        ("Available", format_size(s.free_mb)),
+        ("Available", s.room(s.free_mb)),
     ];
     let cells = auto_fit(ui.available_width(), FIGURE_MIN, SPACE_2_5, figures.len());
     stretch_row(ui, "figures", &cells, |i, ui, _| {
@@ -494,7 +494,14 @@ fn packages(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     ];
     stack_with_legend(
         ui,
-        &segments.map(|(l, mb, color)| (pct(mb), (color, l, format_size(mb)))),
+        &segments.map(|(l, mb, color)| {
+            let size = if l == "Available" {
+                s.room(mb)
+            } else {
+                format_size(mb)
+            };
+            (pct(mb), (color, l, size))
+        }),
     );
     ui.add_space(SPACE_3_5);
     let rows: Vec<_> = ws.packages.iter().take(PACKAGE_ROWS).collect();
@@ -568,13 +575,21 @@ fn activity(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
 fn system(ui: &mut Ui, ws: &WorkspaceState) {
     let p = theme::palette(ui);
     let m = &ws.metrics;
-    let pct = |metric: &Metric| format!("{}%", metric.current().round());
+    // A metric with no sample has not been read: it is not zero.
+    let shown = |metric: &Metric, text: String| {
+        if metric.samples.is_empty() {
+            "Unavailable".to_owned()
+        } else {
+            text
+        }
+    };
+    let pct = |metric: &Metric| shown(metric, format!("{}%", metric.current().round()));
     let rows = [
         ("CPU", Icon::Cpu, pct(&m.cpu), &m.cpu, colors::INFO),
         (
             "RAM",
             Icon::Ram,
-            format!("{} of {} GB", pct(&m.ram), m.ram_total_gb),
+            shown(&m.ram, format!("{} of {} GB", pct(&m.ram), m.ram_total_gb)),
             &m.ram,
             p.primary,
         ),
@@ -588,7 +603,7 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
         (
             "Network",
             Icon::Wifi,
-            format!("{} Mbps", m.network.current().round()),
+            shown(&m.network, format!("{} Mbps", m.network.current().round())),
             &m.network,
             colors::SUCCESS,
         ),
@@ -624,12 +639,16 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
     surface::hr(ui);
     let tasks = &ws.background_tasks;
     let agent = &ws.agent;
-    let agent_line = format!(
-        "{} · v{} · started {}",
-        if agent.running { "Running" } else { "Stopped" },
-        agent.version,
-        agent.started
-    );
+    let agent_line = if agent.version.is_empty() {
+        "Not installed".to_owned()
+    } else {
+        format!(
+            "{} · v{} · started {}",
+            if agent.running { "Running" } else { "Stopped" },
+            agent.version,
+            agent.started
+        )
+    };
     let tasks_line = tasks.join(", ");
     let items = [
         (
@@ -680,8 +699,13 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
         "1 s ago"
     };
     // `…updated {{w.fresh}}.`: the binding and the period are items of their own.
-    let note = format!("GPU temperature: {gpu}. Simulated metrics · updated");
-    icon_caption(ui, Icon::Info, NOTE_ICON, &[&note, fresh, "."]);
+    if m.cpu.samples.is_empty() {
+        let note = format!("GPU temperature: {gpu}.");
+        icon_caption(ui, Icon::Info, NOTE_ICON, &[&note]);
+    } else {
+        let note = format!("GPU temperature: {gpu}. Simulated metrics · updated");
+        icon_caption(ui, Icon::Info, NOTE_ICON, &[&note, fresh, "."]);
+    }
 }
 
 /// `svg.spark`: the samples on the 120×32 view box stretched to `rect`, 2px in from its

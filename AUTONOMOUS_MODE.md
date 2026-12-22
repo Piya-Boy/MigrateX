@@ -260,3 +260,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 16 UI integration: reports folder; Q-020 raised (first application strategy) | Completed slice | merge of feature/reports-folder
 2026-12-22 | 16 UI integration: local time behind the platform adapter | Completed slice | merge of feature/local-time
 2026-12-22 | 16 UI integration: empty states for Reports and Results | Completed slice | merge of feature/empty-workspace
+2026-12-22 | 16 UI integration: local workspace with this computer and stored devices | Completed slice | merge of feature/local-workspace

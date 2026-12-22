@@ -1,0 +1,669 @@
+//! The [`Workspace`] of real data (`ROADMAP.md` item 16): this computer and the devices
+//! stored on it. It never falls back to sample data: what has not been read is shown as
+//! unknown, and an action without a backend says so or does nothing.
+
+use super::device_registry::{ConnectionKind, DeviceRegistry, ManualDevice, RegisteredDevice};
+use super::device_store::DeviceStore;
+use super::workspace::{
+    AgentSummary, ConflictResolution, Decision, DeviceKind, DeviceRole, DeviceSummary, Diagnostics,
+    EventKind, JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice, Notification,
+    NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan, Setting,
+    SettingFlag, Settings, StartBlocker, TargetPage, Workspace, WorkspaceState,
+};
+use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
+use crate::domain::entities::device_capabilities::Disk;
+
+const UNKNOWN: &str = "—";
+/// The connection choices of Add device, as the page words them.
+const CONNECTIONS: [(&str, ConnectionKind); 4] = [
+    ("LAN", ConnectionKind::Lan),
+    ("Wi-Fi", ConnectionKind::WiFi),
+    ("Direct", ConnectionKind::Direct),
+    ("Network Drive", ConnectionKind::NetworkDrive),
+];
+
+pub struct LocalWorkspace {
+    state: WorkspaceState,
+    registry: DeviceRegistry,
+    store: DeviceStore,
+    /// Why the stored devices could not be read. While set, nothing is saved: a save
+    /// would replace the file, and the devices in it, with the ones shown.
+    unreadable: Option<String>,
+    /// Raised by the next [`Workspace::advance`].
+    pending: Vec<Notice>,
+}
+
+impl LocalWorkspace {
+    /// `local_name` is this computer's name.
+    pub fn new(local_name: &str, store: DeviceStore) -> Self {
+        let mut registry = DeviceRegistry::new(local_name, None);
+        let loaded = match store.load() {
+            Ok(None) => Ok(()),
+            Ok(Some(stored)) => registry
+                .load_stored(stored.devices, stored.next_manual)
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let mut ws = Self {
+            state: empty_state(),
+            registry,
+            store,
+            unreadable: loaded.err(),
+            pending: Vec::new(),
+        };
+        if let Some(why) = &ws.unreadable {
+            let text =
+                format!("Stored devices could not be read, and the file is left unchanged: {why}.");
+            ws.state.notifications.push(Notification {
+                id: "devices-unreadable".to_owned(),
+                kind: NotificationKind::System,
+                priority: Priority::High,
+                title: "Stored devices could not be read".to_owned(),
+                body: text.clone(),
+                time: "Now".to_owned(),
+                unread: true,
+                pinned: true,
+                target: (TargetPage::Devices, "manager"),
+            });
+            ws.state.unread_notifications = 1;
+            ws.pending.push(Notice {
+                text,
+                kind: EventKind::Err,
+            });
+        }
+        ws.state.selected_device = ws.registry.devices()[0].device.id.as_str().to_owned();
+        ws.show_devices();
+        ws
+    }
+
+    fn show_devices(&mut self) {
+        self.state.devices = self.registry.devices().iter().map(summary).collect();
+    }
+
+    /// Stores `registry`, then shows it. Nothing changes if it cannot be stored.
+    fn commit(&mut self, registry: DeviceRegistry) -> Result<(), String> {
+        if self.unreadable.is_some() {
+            return Err("the stored devices could not be read".to_owned());
+        }
+        self.store.save(&registry).map_err(|e| e.to_string())?;
+        self.registry = registry;
+        self.show_devices();
+        Ok(())
+    }
+}
+
+/// What a remote device shows for the things that are only known once it is reached.
+fn summary(stored: &RegisteredDevice) -> DeviceSummary {
+    let device = &stored.device;
+    let local = stored.address.is_none();
+    let known = stored.capabilities.as_ref();
+    let free_bytes = known
+        .filter(|c| !c.disks.is_empty())
+        .map(|c| c.disks.iter().map(Disk::free_bytes).sum::<u64>());
+    DeviceSummary {
+        id: device.id.as_str().to_owned(),
+        name: device.name.clone(),
+        kind: DeviceKind::Desktop,
+        role: match device.role {
+            Role::Source => DeviceRole::Source,
+            Role::Destination => DeviceRole::Destination,
+            Role::Storage => DeviceRole::Storage,
+        },
+        address: stored
+            .address
+            .map_or_else(|| UNKNOWN.to_owned(), |a| a.to_string()),
+        connection: match stored.connection {
+            Some(kind) => CONNECTIONS
+                .iter()
+                .find(|(_, k)| *k == kind)
+                .map_or(UNKNOWN, |(label, _)| label),
+            None => "This PC",
+        }
+        .to_owned(),
+        online: device.status == ConnectionStatus::Online,
+        os: known.map_or_else(|| "Not read yet".to_owned(), |c| c.os.clone()),
+        build: known
+            .and_then(|c| c.os_build.clone())
+            .unwrap_or_else(|| UNKNOWN.to_owned()),
+        // Nothing runs on this computer; a device not reached could run one.
+        agent: match known.and_then(|c| c.agent_version.as_deref()) {
+            Some(version) => format!("v{version}"),
+            None if local => "Not installed".to_owned(),
+            None => UNKNOWN.to_owned(),
+        },
+        snapshot: "No snapshot yet".to_owned(),
+        free_gb: free_bytes.map(|bytes| bytes >> 30),
+        seen: if local { "Now" } else { UNKNOWN }.to_owned(),
+        trusted: device.trust == TrustState::Trusted,
+    }
+}
+
+fn empty_state() -> WorkspaceState {
+    let unread = || Metric {
+        samples: Vec::new(),
+        max: 100.0,
+    };
+    let settings = Settings::default();
+    WorkspaceState {
+        jobs: Vec::new(),
+        devices: Vec::new(),
+        packages: Vec::new(),
+        importable: Vec::new(),
+        exports: Vec::new(),
+        backups: Vec::new(),
+        storage_capacity_mb: 0,
+        backups_mb: 0,
+        other_mb: 0,
+        activity: Vec::new(),
+        plugin_updates: Vec::new(),
+        unread_notifications: 0,
+        notifications: Vec::new(),
+        do_not_disturb: false,
+        plugins: Vec::new(),
+        metrics: Metrics {
+            cpu: unread(),
+            ram: unread(),
+            disk: unread(),
+            network: unread(),
+            ram_total_gb: 0,
+            gpu_temperature_c: None,
+        },
+        agent: AgentSummary {
+            running: false,
+            version: String::new(),
+            started: String::new(),
+        },
+        background_tasks: Vec::new(),
+        destination: String::new(),
+        diagnostics: Diagnostics {
+            status: RunStatus::Idle,
+            completed: 0,
+            checks: Vec::new(),
+        },
+        elevated: false,
+        scan: Scan {
+            status: RunStatus::Idle,
+            completed: 0,
+            stale: false,
+            categories: Vec::new(),
+            snapshot: String::new(),
+            taken: String::new(),
+        },
+        validation: PackageValidation {
+            status: RunStatus::Idle,
+            completed: 0,
+            checks: Vec::new(),
+            destination: None,
+        },
+        items: Vec::new(),
+        dependencies: Vec::new(),
+        conflicts: Vec::new(),
+        conflicts_destination: None,
+        wizard_job: None,
+        focus_job: String::new(),
+        speed: 1,
+        parallel_jobs: Settings::parallel_slots(&settings.parallel),
+        selected_device: String::new(),
+        settings,
+        details: Vec::new(),
+        discovery: JobRun::default(),
+        found: Vec::new(),
+        checkpoint_validation: JobRun::default(),
+        verification: JobRun::default(),
+        retried: Vec::new(),
+        tick: 0,
+    }
+}
+
+fn unavailable(what: &str) -> Notice {
+    Notice {
+        text: format!("{what} is not available yet."),
+        kind: EventKind::Warn,
+    }
+}
+
+impl Workspace for LocalWorkspace {
+    fn state(&self) -> &WorkspaceState {
+        &self.state
+    }
+
+    fn advance(&mut self, seconds: u64) -> Vec<Notice> {
+        self.state.tick += seconds;
+        std::mem::take(&mut self.pending)
+    }
+
+    fn select_device(&mut self, id: &str) {
+        if self.state.devices.iter().any(|d| d.id == id) {
+            self.state.selected_device = id.to_owned();
+        }
+    }
+
+    fn add_device(&mut self, entry: NewDevice) -> Result<Notice, NewDeviceError> {
+        let role = match entry.role {
+            DeviceRole::Source => Role::Source,
+            DeviceRole::Destination => Role::Destination,
+            DeviceRole::Storage => return Err(NewDeviceError::UnsupportedRole),
+        };
+        let Some((_, connection)) = CONNECTIONS.iter().find(|(l, _)| *l == entry.connection) else {
+            return Err(NewDeviceError::NotSaved(format!(
+                "unknown connection {:?}",
+                entry.connection
+            )));
+        };
+        let name = entry.name.trim().to_owned();
+        let mut registry = self.registry.clone();
+        registry
+            .add_manual(ManualDevice {
+                name: name.clone(),
+                address: entry.address,
+                connection: *connection,
+                role,
+            })
+            .map_err(|e| {
+                use super::device_registry::DeviceRegistryError as E;
+                match e {
+                    E::BlankName => NewDeviceError::BlankName,
+                    E::InvalidAddress => NewDeviceError::InvalidAddress,
+                    E::DuplicateAddress(_) => NewDeviceError::DuplicateAddress,
+                    E::UnsupportedRole(_) => NewDeviceError::UnsupportedRole,
+                    other => NewDeviceError::NotSaved(other.to_string()),
+                }
+            })?;
+        self.commit(registry).map_err(NewDeviceError::NotSaved)?;
+        Ok(Notice {
+            text: format!("{name} added. It stays untrusted until it is paired."),
+            kind: EventKind::Info,
+        })
+    }
+
+    fn untrust_device(&mut self, id: &str) -> Option<Notice> {
+        let id = DeviceId::new(id)?;
+        let mut registry = self.registry.clone();
+        let removed = registry
+            .remove(&id)
+            .map_err(|e| e.to_string())
+            .and_then(|_| self.commit(registry));
+        if removed.is_ok() && self.state.selected_device == id.as_str() {
+            self.state.selected_device = self.registry.devices()[0].device.id.as_str().to_owned();
+        }
+        Some(match removed {
+            Ok(()) => Notice {
+                text: "Device removed from trusted devices.".to_owned(),
+                kind: EventKind::Info,
+            },
+            Err(why) => Notice {
+                text: format!("The device was not removed: {why}."),
+                kind: EventKind::Err,
+            },
+        })
+    }
+
+    fn toggle_device(&mut self, _id: &str) -> Option<Notice> {
+        Some(unavailable("Connecting to a device"))
+    }
+
+    fn pair_device(&mut self, _id: &str) -> Option<Notice> {
+        Some(unavailable("Pairing"))
+    }
+
+    // There are no jobs, so these have nothing to act on.
+    fn set_paused(&mut self, _job_id: &str, _paused: bool) -> Option<Notice> {
+        None
+    }
+
+    fn interrupt_job(&mut self, _job_id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn cancel_job(&mut self, _job_id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn validate_checkpoint(&mut self, _id: &str) {}
+
+    fn reset_checkpoint_validation(&mut self) {}
+
+    fn verify_job(&mut self, _id: &str) {}
+
+    fn start_queued(&mut self, _id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn retry_job(&mut self, _id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn move_queued(&mut self, _id: &str, _later: bool) {}
+
+    fn retry_item(&mut self, _job: &str, _item: &str) -> Option<Notice> {
+        None
+    }
+
+    fn resume_from(&mut self, _id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn focus_job(&mut self, _id: &str) {}
+
+    fn set_parallel(&mut self, jobs: u8) {
+        self.state.set_parallel(jobs);
+    }
+
+    // Only simulated time has a speed.
+    fn set_speed(&mut self, _speed: u32) {}
+
+    // There are no packages.
+    fn validate_package(&mut self, _id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn delete_package(&mut self, _id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn import_package(&mut self, _id: &str) -> Option<Notice> {
+        None
+    }
+
+    fn export_package(&mut self, _id: &str, _to: &str, _verify: bool) -> Option<Notice> {
+        None
+    }
+
+    // Discovery, diagnostics, the scan and validation have no backend here yet: they
+    // stay not run (`ROADMAP.md` item 16).
+    fn start_discovery(&mut self) {}
+
+    fn ignore_found(&mut self, _id: &str) {}
+
+    fn start_diagnostics(&mut self, _device: &str) {}
+
+    fn reset_diagnostics(&mut self) {}
+
+    fn grant_elevation(&mut self) -> Notice {
+        unavailable("Administrator access")
+    }
+
+    fn start_scan(&mut self, _device: &str) {}
+
+    fn reset_scan(&mut self) {}
+
+    fn mark_source_changed(&mut self) {}
+
+    fn revalidate_scan(&mut self) -> Notice {
+        unavailable("Scanning")
+    }
+
+    // There are no scanned items, so no selection, dependencies or conflicts.
+    fn toggle_item(&mut self, _id: &str) {}
+
+    fn set_selected(&mut self, _ids: &[String], _on: bool) {}
+
+    fn select_recommended(&mut self) -> Notice {
+        unavailable("Scanning")
+    }
+
+    fn clear_selection(&mut self) {}
+
+    fn set_dependency(&mut self, _id: &str, _decision: Decision) {}
+
+    fn approve_dependencies(&mut self, _ids: &[String]) {}
+
+    fn reset_dependencies(&mut self) {}
+
+    fn set_conflict(&mut self, _id: &str, _choice: ConflictResolution, _to: Option<&str>) {}
+
+    fn resolve_safest(&mut self, _destination: Option<&str>) {}
+
+    fn reset_conflicts(&mut self) {}
+
+    fn start_job(
+        &mut self,
+        _source: &str,
+        _destination: &str,
+        _transfer: &str,
+    ) -> Result<Notice, StartBlocker> {
+        Err(StartBlocker::Unavailable)
+    }
+
+    fn set_method(&mut self, _id: &str, _method: Option<Method>) {}
+
+    fn apply_recommended_methods(&mut self) -> Notice {
+        unavailable("Scanning")
+    }
+
+    fn start_validation(&mut self, _destination: Option<&str>) {}
+
+    fn reset_validation(&mut self) {}
+
+    // Preferences and notifications.
+    fn set_do_not_disturb(&mut self, on: bool) {
+        self.state.do_not_disturb = on;
+    }
+
+    fn set_setting(&mut self, setting: Setting, label: &str) -> bool {
+        self.state.set_setting(setting, label)
+    }
+
+    fn set_flag(&mut self, flag: SettingFlag, on: bool) {
+        self.state.settings.set_flag(flag, on);
+    }
+
+    fn set_store_path(&mut self, path: String) {
+        self.state.settings.store_path = path;
+    }
+
+    fn reset_settings(&mut self) {
+        self.state.reset_settings();
+    }
+
+    fn restore_settings(&mut self, settings: Settings) {
+        self.state.restore_settings(settings);
+    }
+
+    fn set_notification_read(&mut self, id: &str, unread: bool) {
+        self.state.set_notification_read(id, unread);
+    }
+
+    fn mark_all_notifications_read(&mut self) {
+        self.state.mark_all_notifications_read();
+    }
+
+    fn toggle_notification_pin(&mut self, id: &str) {
+        self.state.toggle_notification_pin(id);
+    }
+
+    fn delete_notification(&mut self, id: &str) {
+        self.state.delete_notification(id);
+    }
+
+    fn apply_plugin_action(&mut self, _id: &str, _action: &PluginAction) -> Option<Notice> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::entities::device_capabilities::{DeviceCapabilities, DiskKind};
+    use std::fs;
+    use std::path::Path;
+
+    fn open(folder: &Path) -> LocalWorkspace {
+        LocalWorkspace::new("THIS-PC", DeviceStore::new(folder))
+    }
+
+    fn entry(address: &str) -> NewDevice {
+        NewDevice {
+            name: " Laptop ".to_owned(),
+            address: address.to_owned(),
+            connection: "Wi-Fi".to_owned(),
+            role: DeviceRole::Destination,
+        }
+    }
+
+    #[test]
+    fn a_new_installation_shows_only_this_computer_and_nothing_made_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ws = open(dir.path());
+        let state = ws.state();
+        let [this] = state.devices.as_slice() else {
+            panic!("one device: {:?}", state.devices);
+        };
+        assert_eq!(this.name, "THIS-PC");
+        assert_eq!(state.selected_device, this.id);
+        assert!(this.online && this.trusted);
+        assert_eq!(this.free_gb, None);
+        assert!(state.jobs.is_empty() && state.packages.is_empty() && state.items.is_empty());
+        assert!(state.notifications.is_empty() && state.metrics.cpu.samples.is_empty());
+        // Looking writes nothing.
+        assert_eq!(fs::read_dir(dir.path()).expect("list").count(), 0);
+    }
+
+    #[test]
+    fn what_is_stored_about_a_device_is_shown_and_the_rest_is_unknown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open(dir.path());
+        ws.add_device(entry("192.168.1.30")).expect("added");
+        let remote = &ws.state().devices[1];
+        assert_eq!(
+            (remote.agent.as_str(), remote.build.as_str()),
+            ("\u{2014}", "\u{2014}")
+        );
+        assert_eq!(remote.free_gb, None);
+
+        let mut registry = ws.registry.clone();
+        let id = DeviceId::new(remote.id.clone()).expect("id");
+        let disk = |used_bytes| Disk {
+            name: "C:".to_owned(),
+            kind: DiskKind::Ssd,
+            capacity_bytes: 100 << 30,
+            used_bytes,
+        };
+        let capabilities = DeviceCapabilities {
+            os: "Windows 11 Pro".to_owned(),
+            os_build: Some("26100".to_owned()),
+            cpu: None,
+            memory_bytes: None,
+            gpu: None,
+            disks: vec![disk(40 << 30), disk(90 << 30)],
+            agent_version: Some("0.1.0".to_owned()),
+        };
+        registry
+            .record_capabilities(&id, capabilities)
+            .expect("recorded");
+        ws.commit(registry).expect("stored");
+
+        let ws = open(dir.path());
+        let remote = &ws.state().devices[1];
+        assert_eq!(remote.os, "Windows 11 Pro");
+        assert_eq!(remote.build, "26100");
+        assert_eq!(remote.agent, "v0.1.0");
+        assert_eq!(remote.free_gb, Some(70));
+    }
+
+    #[test]
+    fn an_added_device_is_stored_untrusted_and_offline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        open(dir.path())
+            .add_device(entry("192.168.1.30"))
+            .expect("added");
+        let ws = open(dir.path());
+        let added = &ws.state().devices[1];
+        assert_eq!(added.name, "Laptop");
+        assert_eq!(added.address, "192.168.1.30");
+        assert_eq!(added.connection, "Wi-Fi");
+        assert_eq!(added.role, DeviceRole::Destination);
+        assert!(!added.online && !added.trusted);
+    }
+
+    #[test]
+    fn a_refused_entry_says_why_and_adds_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open(dir.path());
+        ws.add_device(entry("192.168.1.30")).expect("added");
+        assert_eq!(
+            ws.add_device(entry("192.168.1.30")),
+            Err(NewDeviceError::DuplicateAddress)
+        );
+        assert_eq!(
+            ws.add_device(entry("127.0.0.1")),
+            Err(NewDeviceError::InvalidAddress)
+        );
+        let storage = NewDevice {
+            role: DeviceRole::Storage,
+            ..entry("192.168.1.31")
+        };
+        assert_eq!(ws.add_device(storage), Err(NewDeviceError::UnsupportedRole));
+        let unknown = NewDevice {
+            connection: "Pigeon".to_owned(),
+            ..entry("192.168.1.31")
+        };
+        assert!(matches!(
+            ws.add_device(unknown),
+            Err(NewDeviceError::NotSaved(_))
+        ));
+        assert_eq!(ws.state().devices.len(), 2);
+    }
+
+    #[test]
+    fn removing_a_device_is_stored_and_this_computer_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open(dir.path());
+        ws.add_device(entry("192.168.1.30")).expect("added");
+        let added = ws.state().devices[1].id.clone();
+        let this = ws.state().devices[0].id.clone();
+        ws.select_device(&added);
+        let notice = ws.untrust_device(&added).expect("notice");
+        assert_eq!(notice.kind, EventKind::Info);
+        assert_eq!(ws.state().selected_device, this);
+        assert_eq!(open(dir.path()).state().devices.len(), 1);
+        let refused = ws.untrust_device(&this).expect("notice");
+        assert_eq!(refused.kind, EventKind::Err);
+        assert_eq!(ws.state().devices.len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_device_file_is_reported_and_never_replaced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = DeviceStore::new(dir.path()).path().to_owned();
+        fs::write(&file, b"not json").expect("write");
+        let mut ws = open(dir.path());
+        assert_eq!(ws.state().unread_notifications, 1);
+        assert_eq!(ws.state().notifications[0].priority, Priority::High);
+        let raised = ws.advance(1);
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].kind, EventKind::Err);
+        assert!(ws.advance(1).is_empty(), "reported once");
+        assert_eq!(ws.state().tick, 2);
+        assert!(matches!(
+            ws.add_device(entry("192.168.1.30")),
+            Err(NewDeviceError::NotSaved(_))
+        ));
+        assert_eq!(ws.state().devices.len(), 1);
+        assert_eq!(fs::read(&file).expect("read"), b"not json");
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_stored_is_not_shown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("later-a-file");
+        let mut ws = open(&folder);
+        fs::write(&folder, b"").expect("write");
+        assert!(matches!(
+            ws.add_device(entry("192.168.1.30")),
+            Err(NewDeviceError::NotSaved(_))
+        ));
+        assert_eq!(ws.state().devices.len(), 1);
+    }
+
+    #[test]
+    fn a_migration_cannot_be_started() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open(dir.path());
+        assert_eq!(
+            ws.start_job("local", "manual-1", "LAN"),
+            Err(StartBlocker::Unavailable)
+        );
+        assert!(ws.state().jobs.is_empty());
+    }
+}
