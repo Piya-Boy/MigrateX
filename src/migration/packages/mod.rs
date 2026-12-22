@@ -335,7 +335,12 @@ mod tests {
             ScanResults {
                 configuration: AreaScan::Scanned(Findings::complete(found)),
                 applications: AreaScan::Scanned(Findings::complete(Vec::new())),
-                environment: AreaScan::Scanned(Findings::complete(Vec::new())),
+                // A variable beside them, to show that only Git's item takes its files.
+                environment: AreaScan::Scanned(Findings::complete(vec![variable(
+                    "EDITOR",
+                    ComponentValue::Text("code".to_owned()),
+                    false,
+                )])),
                 capabilities: AreaScan::Unsupported,
                 fingerprints: Vec::new(),
             },
@@ -417,7 +422,7 @@ mod tests {
             Some(MethodChoice::Migrate(copy)),
         )]);
         assert_eq!(
-            build_package(&other, &snapshot()),
+            build_package(&other, &git_snapshot(&GIT_FILES, &[])),
             Err(PackageBuildError::UnsupportedMethod(id("var:editor")))
         );
         let nothing = git_snapshot(&[], &[Left::OutsideFolder]);
