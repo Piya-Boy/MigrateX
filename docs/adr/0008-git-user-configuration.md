@@ -22,7 +22,8 @@ The first file-based strategy (Q-015) is Git for Windows' user configuration: `%
 ## Consequences
 
 - A secret under a key none of the rules know is not detected. Detection is where technically possible (`SECURITY.md` §7.2).
-- Not built yet: the scan area (under the scan screen's development tools row), packaging, restore. `FileBased` is not offered until an executor exists.
+- The scan shows it under the development tools row. A variable set only in another program's environment is not seen: MigrateX reads its own.
+- Not built yet: items offered from the files, packaging, restore. `FileBased` is not offered until an executor exists.
 - Restore (later) takes target paths from the strategy, never from the package, backs up before overwriting, shows settings that run programs (`alias.* = !…`, `core.sshCommand`, `core.hooksPath`, `credential.helper`) in the approval, and reports absolute paths from the old PC without rewriting them.
 
 ## Sources (read 2026-12-23)

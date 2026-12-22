@@ -9,11 +9,6 @@
 //! destination is not checked here; that needs the destination's capabilities, which
 //! wait on pairing (Q-003).
 
-// Git for Windows' user configuration: the scan area that runs it is the next slice.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the configuration scan area calls it next")
-)]
 pub mod git;
 
 use crate::domain::entities::inventory::{ApplicationInfo, ComponentKind, EnvironmentComponent};
@@ -132,6 +127,7 @@ mod tests {
         ScanSnapshot::first(
             DeviceId::new("local").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(vec![app("b"), app("a")])),
                 environment: AreaScan::Scanned(Findings::complete(vec![
                     component(ComponentKind::EnvironmentVariable, "Path"),

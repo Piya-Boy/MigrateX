@@ -72,12 +72,13 @@ pub fn candidates(snapshot: &ScanSnapshot) -> Candidates {
         items: applications.chain(components).collect(),
         gaps: ITEM_AREAS
             .into_iter()
-            .filter_map(|area| gap(snapshot, area).map(|gap| (area, gap)))
+            .filter_map(|area| area_gap(snapshot, area).map(|gap| (area, gap)))
             .collect(),
     }
 }
 
-fn gap(snapshot: &ScanSnapshot, area: ScanArea) -> Option<AreaGap> {
+/// Why what was read of `area` may not be everything, if it may not.
+pub fn area_gap(snapshot: &ScanSnapshot, area: ScanArea) -> Option<AreaGap> {
     if snapshot.unsupported().contains(&area) {
         return Some(AreaGap::Unsupported);
     }
@@ -119,6 +120,7 @@ pub(crate) fn snapshot_of_apps(device: &str, keys: &[&str]) -> ScanSnapshot {
     ScanSnapshot::first(
         DeviceId::new(device).expect("valid id"),
         ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings::complete(apps)),
             environment: AreaScan::Scanned(Findings::complete(Vec::new())),
             capabilities: AreaScan::Unsupported,
@@ -169,6 +171,7 @@ mod tests {
         environment: AreaScan<Vec<EnvironmentComponent>>,
     ) -> ScanResults {
         ScanResults {
+            configuration: AreaScan::Skipped,
             applications,
             environment,
             capabilities: AreaScan::Unsupported,

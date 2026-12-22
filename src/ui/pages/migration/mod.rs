@@ -1471,6 +1471,26 @@ mod tests {
         assert_eq!(click_scan(ws.state(), pos2(1097.0, 102.0)), None);
     }
 
+    /// A caption of several lines takes its own room: the next row starts below it.
+    #[test]
+    fn a_long_category_caption_pushes_the_next_row_down() {
+        let ws = scanned(RunStatus::Done, false);
+        let mut state = ws.state().clone();
+        let long = "Not collected: .config/git/something (not a settings file). ".repeat(8);
+        state.scan.categories[0].detail = long.trim_end().to_owned();
+        let below = state.scan.categories[1].title.clone();
+        let ctx = ctx();
+        let mut page = MigrationPage::default();
+        run_on(&ctx, route("scan"), &mut page, 672.0, vec![], &state);
+        let (out, _) = run_on(&ctx, route("scan"), &mut page, 672.0, vec![], &state);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let caption = text(&s, &state.scan.categories[0].detail);
+        let title = text(&s, &below);
+        assert!(caption.height() > 60.0, "wrapped: {caption:?}");
+        assert!(caption.max.x <= 672.0, "inside the page: {caption:?}");
+        assert!(title.min.y > caption.max.y, "{caption:?} {title:?}");
+    }
+
     /// The badge, bar, and tiles follow the scan; changed categories turn warn.
     #[test]
     fn scanner_tones_follow_the_scan() {

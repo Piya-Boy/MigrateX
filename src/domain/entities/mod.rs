@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod checkpoint;
+pub mod configuration;
 pub mod conflict;
 pub mod dependency;
 pub mod device;

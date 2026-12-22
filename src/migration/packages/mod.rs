@@ -208,6 +208,7 @@ mod tests {
         ScanSnapshot::first(
             DeviceId::new("old").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(Vec::new())),
                 environment: AreaScan::Scanned(Findings::complete(vec![
                     variable("EDITOR", ComponentValue::Text("code".to_owned()), false),
@@ -400,6 +401,7 @@ mod tests {
         let raw = ScanSnapshot::first(
             DeviceId::new("old").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(Vec::new())),
                 environment: AreaScan::Scanned(Findings::complete(vec![variable(
                     "BLOB",

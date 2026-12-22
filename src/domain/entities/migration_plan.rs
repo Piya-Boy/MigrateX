@@ -326,6 +326,7 @@ mod tests {
     /// after a partial rescan.
     fn unverified_snapshot() -> ScanSnapshot {
         snapshot().refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings {
                 found: Vec::new(),
                 unreadable: vec!["an entry".to_owned()],
@@ -351,6 +352,7 @@ mod tests {
         ScanSnapshot::first(
             DeviceId::new("old-pc").expect("id"),
             ScanResults {
+                configuration: AreaScan::Skipped,
                 applications: AreaScan::Scanned(Findings::complete(Vec::new())),
                 environment: AreaScan::Scanned(Findings::complete(vec![
                     variable("EDITOR", false),
@@ -440,6 +442,7 @@ mod tests {
 
         // A refresh that still cannot read the editor asks again.
         let refreshed = snap.refresh(ScanResults {
+            configuration: AreaScan::Skipped,
             applications: AreaScan::Scanned(Findings {
                 found: Vec::new(),
                 unreadable: vec!["an entry".to_owned()],

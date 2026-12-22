@@ -287,3 +287,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | LAN transfer: package folder to one stream and back (item 11 slice) | Completed | merge of feature/package-stream
 2026-12-23 | LAN transfer: the receive listener, without its control (item 11 slice) | Completed | merge of feature/transfer-listener
 2026-12-23 | Git user configuration: ADR 0008 and read-only collection (item 13 slice) | Completed | merge of feature/git-config-strategy
+2026-12-23 | Git user configuration in the scan, under the development tools row (item 13 slice) | Completed | merge of feature/git-config-scan

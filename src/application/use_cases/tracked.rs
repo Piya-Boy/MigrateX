@@ -6,7 +6,9 @@ use crate::application::use_cases::scan_device::capability;
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent, Freshness};
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
-use crate::platform::abstraction::{PlatformAdapter, PlatformCapability, PlatformError};
+use crate::platform::abstraction::{
+    PlatformAdapter, PlatformCapability, PlatformError, UserProfile,
+};
 
 pub(crate) fn app(name: &str) -> ApplicationInfo {
     ApplicationInfo {
@@ -65,6 +67,7 @@ impl PlatformAdapter for Tracked {
             | PlatformCapability::MeasureFreeSpace
             | PlatformCapability::LocateDocumentsFolder
             | PlatformCapability::LocalTime
+            | PlatformCapability::LocateProfileFolder
             | PlatformCapability::LocateDataFolder => false,
         }
     }
@@ -74,7 +77,7 @@ impl PlatformAdapter for Tracked {
         let stored = match area {
             ScanArea::Applications => &device.apps_fingerprint,
             ScanArea::Environment => &device.env_fingerprint,
-            ScanArea::SystemCapabilities => &None,
+            ScanArea::SystemCapabilities | ScanArea::Configuration => &None,
         };
         match stored {
             None => Ok(None),
@@ -84,6 +87,12 @@ impl PlatformAdapter for Tracked {
                 message: "fingerprint".to_owned(),
             }),
         }
+    }
+
+    fn user_profile(&self) -> Result<UserProfile, PlatformError> {
+        Err(PlatformError::Unsupported(
+            PlatformCapability::LocateProfileFolder,
+        ))
     }
 
     fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {

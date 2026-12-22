@@ -82,6 +82,7 @@ mod tests {
     use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
     use crate::domain::entities::scan_snapshot::Findings;
     use crate::platform::abstraction::PlatformCapability;
+    use crate::platform::abstraction::UserProfile;
 
     /// An adapter that names a folder the test chose, or none at all.
     #[derive(Clone, Debug)]
@@ -90,6 +91,12 @@ mod tests {
     impl PlatformAdapter for Named {
         fn supports(&self, capability: PlatformCapability) -> bool {
             capability == PlatformCapability::LocateDataFolder && self.0.is_some()
+        }
+
+        fn user_profile(&self) -> Result<UserProfile, PlatformError> {
+            Err(PlatformError::Unsupported(
+                PlatformCapability::LocateProfileFolder,
+            ))
         }
 
         fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {

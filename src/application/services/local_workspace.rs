@@ -25,11 +25,12 @@ use super::workspace::{
 };
 use crate::application::use_cases::plan_migration::{Selection, plan_migration};
 use crate::application::use_cases::scan_device::scan_snapshot;
+use crate::domain::entities::configuration::{Configuration, Left, Skipped};
 use crate::domain::entities::device::DestinationBlocker;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
 use crate::domain::entities::inventory::{ComponentKind, Freshness};
-use crate::domain::entities::migration_candidate::{AreaGap, candidates};
+use crate::domain::entities::migration_candidate::{AreaGap, area_gap};
 use crate::domain::entities::migration_item::{ItemId, MethodChoice};
 use crate::domain::entities::migration_item::{MigrationMethod, SupportLevel};
 use crate::domain::entities::migration_plan::PlanBlocker;
@@ -222,11 +223,18 @@ impl LocalWorkspace {
         self.scanning = None;
         let categories = categories(&snapshot);
         let read = categories.iter().filter(|c| c.count.is_some()).count();
-        // Not a finished scan: it would read as one that found nothing to migrate.
-        if read == 0 {
+        // The areas items are offered from. With neither read it is not a finished
+        // scan: it would read as one that found nothing to migrate.
+        let offers = |c: &ScanCategory| {
+            matches!(
+                c.kind,
+                CategoryKind::Applications | CategoryKind::Environment
+            )
+        };
+        if !categories.iter().any(|c| offers(c) && c.count.is_some()) {
             let why: Vec<_> = categories
                 .iter()
-                .filter(|c| c.kind != CategoryKind::DevTools)
+                .filter(|c| offers(c))
                 .map(|c| format!("{}: {}", c.title, c.detail))
                 .collect();
             self.reset_scan();
@@ -1097,23 +1105,16 @@ fn read_count(
     found: impl FnOnce() -> usize,
 ) -> Option<u32> {
     let found = u32::try_from(found()).unwrap_or(u32::MAX);
-    match gap(snapshot, area) {
+    match area_gap(snapshot, area) {
         // What an earlier scan found is not what is there now.
         Some(AreaGap::Unsupported | AreaGap::Failed) => None,
         Some(AreaGap::Incomplete) | None => Some(found),
     }
 }
 
-fn gap(snapshot: &ScanSnapshot, area: ScanArea) -> Option<AreaGap> {
-    candidates(snapshot)
-        .gaps
-        .into_iter()
-        .find_map(|(a, gap)| (a == area).then_some(gap))
-}
-
 /// What a category's row says under its title: what was read, and what is missing.
 fn detail(snapshot: &ScanSnapshot, area: ScanArea, read: &str) -> String {
-    match gap(snapshot, area) {
+    match area_gap(snapshot, area) {
         None => read.to_owned(),
         Some(AreaGap::Unsupported) => "Not supported on this computer".to_owned(),
         Some(AreaGap::Failed) => {
@@ -1165,14 +1166,91 @@ fn categories(snapshot: &ScanSnapshot) -> Vec<ScanCategory> {
             read_count(snapshot, ScanArea::Environment, variables),
             detail(snapshot, ScanArea::Environment, "Variables of this user"),
         ),
-        // Said, so that its absence does not read as nothing to migrate.
         category(
             CategoryKind::DevTools,
+            "Development tools and runtimes",
+            read_count(snapshot, ScanArea::Configuration, || {
+                snapshot.configuration().map_or(0, |c| c.files.len())
+            }),
+            detail(
+                snapshot,
+                ScanArea::Configuration,
+                &git_settings(snapshot.configuration()),
+            ),
+        ),
+        // Said, so that its absence does not read as nothing to migrate.
+        category(
+            CategoryKind::UserFolders,
             "Everything else",
             None,
-            "Not scanned by this version: development tools, settings and user files".to_owned(),
+            "Not scanned by this version: other development tools, settings and user files"
+                .to_owned(),
         ),
     ]
+}
+
+/// Entries left out that a row names; the rest are counted.
+const NAMED_LEFT_OUT: usize = 3;
+
+/// Characters of a left-out path that a row shows.
+const SHOWN_PATH: usize = 60;
+
+/// What the tools row says: which tool was read, what may hold a secret, what was left
+/// out and why, and what would make Git read other files. The names are the source's
+/// own text, so they are cleaned before they are shown.
+fn git_settings(found: Option<&Configuration>) -> String {
+    let mut parts = vec!["Git user settings only".to_owned()];
+    let Some(found) = found else {
+        return parts.remove(0);
+    };
+    let secret = found.files.iter().filter(|f| f.sensitive).count();
+    if secret > 0 {
+        parts.push(format!("Files that may hold a secret: {secret}"));
+    }
+    if !found.redirected.is_empty() {
+        parts.push(format!(
+            "Set on this computer, so Git may use other files: {}",
+            found.redirected.join(", ")
+        ));
+    }
+    if !found.skipped.is_empty() {
+        // What the user may have expected to move is named first.
+        let mut left: Vec<&Skipped> = found.skipped.iter().collect();
+        left.sort_by_key(|s| matches!(s.why, Left::Credentials | Left::NotListed));
+        let mut named: Vec<String> = left
+            .into_iter()
+            .take(NAMED_LEFT_OUT)
+            .map(|skipped| {
+                let path = readable(&skipped.path).map_or_else(
+                    || UNKNOWN.to_owned(),
+                    |path| match path.char_indices().nth(SHOWN_PATH) {
+                        Some((end, _)) => format!("{}…", &path[..end]),
+                        None => path,
+                    },
+                );
+                format!("{path} ({})", left_out(skipped.why))
+            })
+            .collect();
+        let more = found.skipped.len().saturating_sub(NAMED_LEFT_OUT);
+        if more > 0 {
+            named.push(format!("{more} more"));
+        }
+        parts.push(format!("Not collected: {}", named.join(", ")));
+    }
+    parts.join(". ")
+}
+
+fn left_out(why: Left) -> &'static str {
+    match why {
+        Left::Credentials => "credential store, never opened",
+        Left::NotListed => "not a settings file",
+        Left::OutsideFolder => "included from elsewhere",
+        Left::Link => "a link",
+        Left::TooLarge => "too large",
+        Left::Unreadable => "could not be read",
+        Left::Missing => "included but not there",
+        Left::TooManyIncludes => "too many includes",
+    }
 }
 
 /// The diagnostics checks, by title; the adapter only reports facts, so none passes.
@@ -1939,14 +2017,17 @@ impl Workspace for LocalWorkspace {
 mod tests {
     use super::*;
     use crate::application::services::workspace::start_blocker;
+    use crate::domain::entities::configuration::ConfigFile;
     use crate::domain::entities::inventory::{
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
+    use crate::domain::entities::package_manifest::EntryPath;
     use crate::infrastructure::networking::discovery::Discovery;
     use crate::infrastructure::networking::presence::probe;
     use crate::infrastructure::networking::secure_channel::client_config;
     use crate::infrastructure::security::pairing::PairingCode;
     use crate::platform::abstraction::PlatformCapability;
+    use crate::platform::abstraction::UserProfile;
     use crate::platform::abstraction::fixture::FixtureAdapter;
     use std::fs;
     use std::path::Path;
@@ -2320,6 +2401,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_tools_row_names_what_git_settings_were_left_and_why() {
+        assert_eq!(git_settings(None), "Git user settings only");
+        assert_eq!(
+            git_settings(Some(&Configuration::default())),
+            "Git user settings only"
+        );
+        let skipped = |path: &str, why| Skipped {
+            path: path.to_owned(),
+            why,
+        };
+        let file = |name: &str, sensitive| ConfigFile {
+            path: EntryPath::new(name).expect("path"),
+            bytes: b"s3cret".to_vec(),
+            sensitive,
+        };
+        let found = Configuration {
+            files: vec![file("a", true), file("b", false)],
+            skipped: vec![
+                skipped("one\u{202e}\n", Left::Credentials),
+                skipped("two", Left::NotListed),
+                skipped("\u{200b}", Left::OutsideFolder),
+                skipped("four", Left::Link),
+                skipped("five", Left::Missing),
+            ],
+            redirected: vec!["HOME".to_owned(), "XDG_CONFIG_HOME".to_owned()],
+        };
+        assert_eq!(
+            git_settings(Some(&found)),
+            format!(
+                "Git user settings only. Files that may hold a secret: 1. Set on this \
+                 computer, so Git may use other files: HOME, XDG_CONFIG_HOME. Not \
+                 collected: {UNKNOWN} (included from elsewhere), four (a link), five \
+                 (included but not there), 2 more"
+            )
+        );
+        let long = Configuration {
+            skipped: vec![skipped(&"é".repeat(SHOWN_PATH + 1), Left::Missing)],
+            ..Configuration::default()
+        };
+        assert!(git_settings(Some(&long)).contains(&format!("{}… (", "é".repeat(SHOWN_PATH))));
+        let three = Configuration {
+            skipped: found.skipped[..3].to_vec(),
+            ..Configuration::default()
+        };
+        assert!(!git_settings(Some(&three)).contains("more"));
+    }
+
+    #[test]
+    fn a_scan_counts_the_git_files_it_read() {
+        let home = tempfile::tempdir().expect("profile");
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[github]\n token = s3cret-value\n",
+        )
+        .expect("file");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = FixtureAdapter {
+            profile: Some(UserProfile {
+                folder: home.path().to_owned(),
+                variables: Vec::new(),
+            }),
+            ..scannable()
+        };
+        let mut ws = open_with(dir.path(), adapter);
+        settle(&mut ws);
+        ws.start_scan("local");
+        assert!(settle(&mut ws).is_empty());
+        let scan = &ws.state().scan;
+        assert_eq!(scan.completed, 3);
+        let row = &scan.categories[2];
+        assert_eq!(
+            (row.title.as_str(), row.count, row.detail.as_str()),
+            (
+                "Development tools and runtimes",
+                Some(1),
+                "Git user settings only. Files that may hold a secret: 1"
+            )
+        );
+        assert!(!format!("{:?}", ws.state().scan).contains("s3cret-value"));
+    }
+
     fn rows(ws: &LocalWorkspace) -> Vec<(Option<u32>, &str)> {
         ws.state()
             .scan
@@ -2407,6 +2570,10 @@ mod tests {
     impl PlatformAdapter for Failing {
         fn supports(&self, capability: PlatformCapability) -> bool {
             self.inner.supports(capability)
+        }
+
+        fn user_profile(&self) -> Result<UserProfile, PlatformError> {
+            self.inner.user_profile()
         }
 
         fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
@@ -2502,6 +2669,21 @@ mod tests {
         adapter.environment.store(false, Ordering::SeqCst);
         scan(&mut ws);
         assert_eq!(ws.state().scan.snapshot, "SNAP-1");
+
+        // Nor is one that read only the settings files.
+        let home = tempfile::tempdir().expect("profile");
+        let only_settings = FixtureAdapter {
+            profile: Some(UserProfile {
+                folder: home.path().to_owned(),
+                variables: Vec::new(),
+            }),
+            ..fixture()
+        };
+        let mut other = open_with(dir.path(), only_settings);
+        settle(&mut other);
+        other.start_scan("local");
+        assert_eq!(settle(&mut other).len(), 1);
+        assert_eq!(other.state().scan.status, RunStatus::Idle);
 
         // Nor is a platform that supports neither.
         let mut ws = open_with(dir.path(), fixture());
