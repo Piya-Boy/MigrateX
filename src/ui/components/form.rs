@@ -609,9 +609,9 @@ impl<'a> Item<'a> {
 
 /// `.seg button{height:26px}`.
 const SEG_BUTTON_HEIGHT: f32 = 26.0;
-/// `.seg button{padding:0 10px}`; a leading icon is 14 wide, 6 from the label.
+/// `.seg button{padding:0 10px}`; a leading icon is 13 wide, 6 from the label.
 const SEG_PAD_X: f32 = 10.0;
-const SEG_ICON: f32 = 14.0;
+const SEG_ICON: f32 = 13.0;
 const SEG_ICON_GAP: f32 = 6.0;
 /// `.seg{padding:2px;gap:2px}`.
 const SEG_INSET: f32 = 2.0;
@@ -1101,7 +1101,7 @@ mod tests {
         });
         out.textures_delta.clear();
     }
-    /// Edge sizes the Dependencies decision 191.38 wide; an icon adds 20 to a button.
+    /// Edge sizes the Dependencies decision 191.38 wide; an icon adds 19 to a button.
     #[test]
     fn seg_width_matches_edge() {
         let ctx = Context::default();
@@ -1113,7 +1113,7 @@ mod tests {
             let one = seg_width(ui, &items[1..]);
             assert!((one - 50.91).abs() <= 0.01, "{one}");
             let iconed = seg_width(ui, &[Item::new("Skip").icon(Icon::Check)]);
-            assert!((iconed - one - 20.0).abs() <= 0.01, "{iconed}");
+            assert!((iconed - one - 19.0).abs() <= 0.01, "{iconed}");
         });
         out.textures_delta.clear();
     }
@@ -1476,7 +1476,7 @@ mod tests {
         let with_icon = rect_of(&ctx, &mut |ui| {
             seg(ui, &mut s, &[Item::new("Skip").icon(Icon::Check)])
         });
-        assert_eq!(with_icon.width() - plain.width(), 14.0 + 6.0);
+        assert_eq!(with_icon.width() - plain.width(), 13.0 + 6.0);
     }
 
     #[test]

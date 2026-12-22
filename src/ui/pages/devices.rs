@@ -12,13 +12,13 @@ use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
 use crate::ui::components::form::{self, Input, Item};
 use crate::ui::components::table::{self, Col, Table};
-use crate::ui::components::{overlay, surface, text};
+use crate::ui::components::{DOT, overlay, surface, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::{Confirmation, Intent, device_icon, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::PAGE_GAP;
-use crate::ui::theme::typography::{self, Face, Run, TextSpec};
+use crate::ui::theme::typography::{self, Run, TextSpec};
 
 const TITLE: &str = "Device Manager";
 const SUBTITLE: &str = "PCs and storage MigrateX knows about. Only trusted devices can take \
@@ -39,8 +39,6 @@ const BUTTON_ICON: f32 = 14.0;
 const TILE: f32 = 28.0;
 const TILE_ICON: f32 = 15.0;
 const ICON: f32 = 15.0;
-/// A space between inline buttons at 13px: the whitespace the markup leaves.
-const INLINE_GAP: f32 = 3.65;
 /// A `.btn-s` sits 5px under the top of a 32px icon button on the same line (baseline
 /// alignment), so the line is 33px high.
 const BTN_DROP: f32 = 5.0;
@@ -58,6 +56,7 @@ const CARD_GAP: f32 = 16.0;
 /// The card's `.col` children, 10 apart.
 const CARD_BODY_GAP: f32 = 10.0;
 const CARD_ICO: f32 = 32.0;
+const CARD_BORDER: f32 = 1.0;
 const CARD_ICON: f32 = 16.0;
 /// The card's `.kv`: `grid-template-columns:90px minmax(0,1fr)`.
 const KV_LABEL: f32 = 90.0;
@@ -75,11 +74,6 @@ const COLUMNS: [Col; 8] = [
 const ROW_TITLE: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 /// The card's name: 14px, 600.
 const CARD_NAME: TextSpec = TextSpec::new(14.0, 20.0, 600.0);
-/// `.t-mono` at the body's 13px size.
-const BODY_MONO: TextSpec = TextSpec {
-    face: Face::Mono,
-    ..typography::T_BODY13
-};
 
 /// The Add device form's connections and roles (`add.setConn`, `add.setRole`).
 const CONNECTIONS: [&str; 4] = ["LAN", "Wi-Fi", "Direct", "Network Drive"];
@@ -411,9 +405,9 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                             _ => {
                                 ui.allocate_ui_with_layout(
                                     vec2(ui.available_width(), ACTIONS_LINE),
-                                    Layout::left_to_right(Align::Center),
+                                    Layout::left_to_right(Align::Min),
                                     |ui| {
-                                        ui.spacing_mut().item_spacing.x = INLINE_GAP;
+                                        ui.spacing_mut().item_spacing.x = 0.0;
                                         if small_ghost(ui, toggle_label(d.online)).clicked() {
                                             intent = Some(Intent::ToggleDevice(d.id.clone()));
                                         }
@@ -490,31 +484,49 @@ fn cards(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> Option
         list.len(),
         CARD_MIN,
         CARD_GAP,
-        |i, ui, _| {
+        |i, ui, row_height| {
             let d = list[i];
             surface::card(ui, |ui| {
+                // A grid row is as tall as its tallest card.
+                if let Some(h) = row_height {
+                    ui.set_min_height(h - 2.0 * CARD_BORDER);
+                }
                 surface::card_body(ui, false, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, CARD_BODY_GAP);
-                    surface::row(ui, CARD_ICO, DEVICE_GAP, |ui| {
+                    // `.col.grow`: what the tile and the status leave; its text wraps.
+                    let status = status_label(d.online);
+                    let status_width =
+                        typography::T_CAP.galley(ui, status, p.text, None).size().x + DOT + DOT_GAP;
+                    let name_width =
+                        ui.available_width() - CARD_ICO - status_width - 2.0 * DEVICE_GAP;
+                    let sub = format!("{} \u{b7} {}", d.role.label(), d.os);
+                    let height = CARD_NAME
+                        .galley(ui, &d.name, p.text, Some(name_width))
+                        .size()
+                        .y
+                        + typography::T_CAP
+                            .galley(ui, &sub, p.text3, Some(name_width))
+                            .size()
+                            .y;
+                    surface::row(ui, height.max(CARD_ICO), DEVICE_GAP, |ui| {
                         surface::ico(ui, Tone::Neutral, device_icon(d.kind), CARD_ICO, CARD_ICON);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.set_width(name_width);
                             text::text(ui, CARD_NAME, p.text, &d.name);
-                            let sub = format!("{} \u{b7} {}", d.role.label(), d.os);
                             text::text(ui, typography::T_CAP, p.text3, &sub);
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = DOT_GAP;
                             badge::dot(ui, status_tone(d.online));
-                            text::text(ui, typography::T_CAP, p.text, status_label(d.online));
+                            text::text(ui, typography::T_CAP, p.text, status);
                         });
                     });
                     surface::kv(ui, KV_LABEL, |kv| {
                         kv.row("Connection", |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
                             let line = format!("{} \u{b7} ", d.connection);
-                            text::text(ui, typography::T_BODY13, p.text, &line);
-                            text::text(ui, BODY_MONO, p.text, &d.address);
+                            let runs = [Run::plain(&line), Run::mono(&d.address)];
+                            text::rich(ui, typography::T_BODY13, p.text, &runs);
                         });
                         kv.text("Agent", &d.agent);
                         kv.text("Last seen", &d.seen);
@@ -573,7 +585,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
     let response = overlay::modal(ui.ctx(), Id::unique("devices-add"), false, |ui| {
         overlay::modal_header(ui, Tone::Neutral, Icon::Plus, "Add device manually");
         overlay::modal_body(ui, |ui| {
-            form::field(ui, &[Run::plain("Device name")], |ui| {
+            form::field_on(ui, 19.0, &[Run::plain("Device name")], |ui| {
                 Input::new(&mut view.add_name)
                     .placeholder("e.g. OFFICE-PC-07")
                     .width(ui.available_width())
@@ -581,7 +593,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
             });
             surface::columns(ui, 2, 12.0, |i, ui| match i {
                 0 => {
-                    form::field(ui, &[Run::plain("Address")], |ui| {
+                    form::field_on(ui, 19.0, &[Run::plain("Address")], |ui| {
                         Input::new(&mut view.add_address)
                             .placeholder("192.168.1.50")
                             .width(ui.available_width())
@@ -589,11 +601,14 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
                             .show(ui);
                         if ip_bad {
                             help(ui, "Enter a valid IPv4 address.", true);
+                        } else {
+                            // The empty `.help` span: no height, but its field gap.
+                            ui.allocate_space(Vec2::ZERO);
                         }
                     });
                 }
                 _ => {
-                    form::field(ui, &[Run::plain("Connection")], |ui| {
+                    form::field_on(ui, 19.0, &[Run::plain("Connection")], |ui| {
                         form::select(
                             ui,
                             "devices-add-conn",
@@ -605,7 +620,7 @@ fn add_modal(ui: &mut Ui, view: &mut DevicesView) -> Option<Intent> {
                     });
                 }
             });
-            form::field(ui, &[Run::plain("Role")], |ui| {
+            form::field_on(ui, 19.0, &[Run::plain("Role")], |ui| {
                 form::select(
                     ui,
                     "devices-add-role",
@@ -761,6 +776,138 @@ mod tests {
         rs.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         rs.dedup();
         rs
+    }
+
+    // ---- edge boxes --------------------------------------------------------
+
+    /// `rect` is painted, to 0.1 (glyph widths drift up to 0.04 a column).
+    fn has(shapes: &[Shape], rect: [f32; 4]) -> bool {
+        crate::ui::pages::test_support::rects(shapes)
+            .into_iter()
+            .any(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(rect)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            })
+    }
+
+    fn assert_has(shapes: &[Shape], rects: &[[f32; 4]]) {
+        for &rect in rects {
+            assert!(has(shapes, rect), "no rect {rect:?}");
+        }
+    }
+
+    /// Edge on the table view (`board_probe.py Devices.dc.html 1176`): the header's
+    /// buttons, the toolbar row, the table card and the first and last rows.
+    #[test]
+    fn devices_table_matches_edge() {
+        let ws = ws();
+        let s = shapes(&mut DevicesView::default(), ws.state(), PAGE);
+        assert_has(
+            &s,
+            &[
+                [927.38, 0.0, 100.66, 32.0],
+                [1036.03, 0.0, 115.97, 32.0],
+                [0.0, 74.0, 260.0, 32.0],
+                [268.0, 77.0, 49.98, 26.0],
+                [1000.83, 74.0, 151.17, 32.0],
+                [1003.83, 77.0, 70.27, 26.0],
+                [1076.09, 77.0, 72.91, 26.0],
+                [0.0, 126.0, 1152.0, 381.0],
+                // Row 1: the tile, the Connection badge, Connect and the two icons.
+                [13.0, 179.0, 28.0, 28.0],
+                [325.95, 183.5, 46.70, 20.0],
+                [1000.41, 181.5, 74.59, 28.0],
+                [1075.0, 176.5, 32.0, 32.0],
+                [1107.0, 176.5, 32.0, 32.0],
+                // Row 6.
+                [13.0, 464.0, 28.0, 28.0],
+                [325.95, 468.5, 40.38, 20.0],
+                [982.78, 466.5, 92.22, 28.0],
+            ],
+        );
+        // Column starts: the cell's left edge plus its 12px padding.
+        for (label, x) in [
+            ("Role", 226.11),
+            ("Connection", 325.95),
+            ("Address", 457.11),
+            ("Status", 575.53),
+            ("Agent", 660.81),
+            ("Last seen", 838.38),
+        ] {
+            let at = crate::ui::pages::test_support::text(&s, label).min.x;
+            assert!((at - x).abs() <= 0.1, "{label} at {at}, not {x}");
+        }
+    }
+
+    /// Edge on the cards view (the same probe with `--replace "view: 'table'"
+    /// "view: 'cards'"`): four across, a row as tall as its tallest card, the header
+    /// and the connection line wrapping.
+    #[test]
+    fn devices_cards_match_edge() {
+        let ws = ws();
+        let view = &mut DevicesView {
+            cards: true,
+            ..DevicesView::default()
+        };
+        let s = shapes(view, ws.state(), PAGE);
+        assert_has(
+            &s,
+            &[
+                [0.0, 126.0, 276.0, 261.0],
+                [292.0, 126.0, 276.0, 261.0],
+                [584.0, 126.0, 276.0, 261.0],
+                [876.0, 126.0, 276.0, 261.0],
+                [0.0, 403.0, 276.0, 281.0],
+                [292.0, 403.0, 276.0, 281.0],
+                // Tiles center on a header of one (36px) or two wrapped lines.
+                [17.0, 153.0, 32.0, 32.0],
+                [601.0, 145.0, 32.0, 32.0],
+                [17.0, 440.0, 32.0, 32.0],
+                // Footers follow each card's own content.
+                [17.0, 320.0, 64.45, 28.0],
+                [309.0, 340.0, 64.45, 28.0],
+                [601.0, 325.0, 64.45, 28.0],
+                [227.0, 318.0, 32.0, 32.0],
+                [1103.0, 318.0, 32.0, 32.0],
+                [17.0, 637.0, 64.45, 28.0],
+                [309.0, 597.0, 64.45, 28.0],
+            ],
+        );
+    }
+
+    /// Edge with the form open (`--replace "add: false" "add: true" --root body`): the
+    /// 480x410 card and its controls, from the card's corner. The scrim centres it in
+    /// the window, so the corner itself follows the window.
+    #[test]
+    fn devices_add_modal_matches_edge() {
+        let ws = ws();
+        let view = &mut DevicesView {
+            add_open: true,
+            ..DevicesView::default()
+        };
+        let s = shapes(view, ws.state(), PAGE);
+        let all = rects(&s);
+        let card = all
+            .iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.width() - 480.0).abs() <= 0.1 && (r.height() - 410.0).abs() <= 0.1)
+            // The card's shadow is the same size, 12px lower.
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .expect("no 480x410 card");
+        for [x, y, w, h] in [
+            [21.0, 86.0, 438.0, 32.0],
+            [21.0, 155.0, 213.0, 32.0],
+            [246.0, 155.0, 213.0, 32.0],
+            [21.0, 230.0, 438.0, 32.0],
+            [21.0, 274.0, 438.0, 62.0],
+            [285.88, 365.0, 69.16, 32.0],
+            [363.03, 365.0, 95.97, 32.0],
+        ] {
+            assert_has(&s, &[[card.min.x + x, card.min.y + y, w, h]]);
+        }
     }
 
     // ---- behavior ----------------------------------------------------------
@@ -930,8 +1077,7 @@ mod tests {
         for label in [
             "WORKSTATION-NEW",
             "Destination \u{b7} Windows 11 Pro 23H2",
-            "LAN \u{b7} ",
-            "192.168.1.41",
+            "LAN \u{b7} 192.168.1.41",
             "Agent",
             "Last seen",
             "Details",
