@@ -2739,7 +2739,7 @@ impl Workspace for SimulatedWorkspace {
         }
     }
 
-    fn start_validation(&mut self, destination: Option<&str>) {
+    fn start_validation(&mut self, destination: Option<&str>, _include_secrets: bool) {
         let device = destination.and_then(|id| self.state.devices.iter().find(|d| d.id == id));
         self.state.validation = PackageValidation {
             status: RunStatus::Running,
@@ -3256,7 +3256,7 @@ mod tests {
         assert_eq!(ws.state().validation.checks.len(), 8, "titles before a run");
         ws.set_selected(&["docker".to_owned(), "vscode".to_owned()], true);
         ws.apply_recommended_methods();
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         let v = &ws.state().validation;
         assert_eq!(v.states()[0], ValidationState::Running);
         assert_eq!(v.states()[1], ValidationState::Pending);
@@ -3276,15 +3276,15 @@ mod tests {
         // An item set to Skip takes no room.
         let room = ws.state().validation.checks[4].detail.clone();
         ws.set_method("vscode", Some(Method::Skip));
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         assert_ne!(ws.state().validation.checks[4].detail, room);
         ws.set_method("vscode", None);
         ws.apply_recommended_methods();
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         assert_eq!(ws.state().validation.checks[4].detail, room);
         // Skipping a needed dependency turns its check into a warning on the next run.
         ws.set_dependency("wsl2", Decision::Skip);
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         let v = &ws.state().validation;
         assert_eq!(v.checks[6].outcome, ValidationOutcome::Warning);
         assert_eq!(
@@ -3292,7 +3292,7 @@ mod tests {
             "1 dependency was skipped by you. Dependent items may run with limits."
         );
         // No destination: no free space, so the check fails.
-        ws.start_validation(None);
+        ws.start_validation(None, false);
         let v = &ws.state().validation;
         assert_eq!(v.checks[4].outcome, ValidationOutcome::Failed);
         assert!(v.checks[4].detail.starts_with("Only 0 MB free; about "));
@@ -3331,7 +3331,7 @@ mod tests {
             let mut ws = SimulatedWorkspace::new(1);
             ws.set_selected(&["docker".to_owned()], true);
             ws.apply_recommended_methods();
-            ws.start_validation(Some("d3"));
+            ws.start_validation(Some("d3"), false);
             ws.advance(8);
             assert_eq!(ws.state().validation.status, RunStatus::Done, "{name}");
             change(&mut ws);
@@ -3464,7 +3464,7 @@ mod tests {
             .map(|(d, _)| d.id.clone())
             .collect();
         ws.approve_dependencies(&needed);
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         ws.advance(8);
         ws
     }
@@ -3491,7 +3491,7 @@ mod tests {
         assert_eq!(start_blocker(ws.state(), d3), None);
         // A run made with no destination counts for none.
         let mut none = ready_but_conflicts();
-        none.start_validation(None);
+        none.start_validation(None, false);
         none.advance(8);
         none.resolve_safest(None);
         assert_eq!(start_blocker(none.state(), None), Some(NotValidated));

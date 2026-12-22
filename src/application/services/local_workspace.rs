@@ -283,7 +283,11 @@ impl LocalWorkspace {
         self.state.items = items;
     }
 
-    fn validation_checks(&self, destination: Option<&str>) -> Vec<ValidationCheck> {
+    fn validation_checks(
+        &self,
+        destination: Option<&str>,
+        include_secrets: bool,
+    ) -> Vec<ValidationCheck> {
         use ValidationOutcome::{Failed, Passed, Warning};
         let fail = |title, detail: &str| vec![check(title, Failed, detail.to_owned())];
         let registered = |id: &str| DeviceId::new(id).and_then(|id| self.registry.get(&id));
@@ -322,6 +326,12 @@ impl LocalWorkspace {
                 let (source, destination) = (source.device.clone(), destination.device.clone());
                 plan_migration(source, destination, &offered, &selection).map_err(|e| e.to_string())
             });
+        // Secrets need both the run's authorization and the app-wide permission.
+        let allowed = self.state.settings.export_secrets;
+        let plan = plan.map(|mut plan| {
+            plan.include_secrets = include_secrets && allowed;
+            plan
+        });
         let plan = match plan {
             Ok(plan) => plan,
             Err(why) => return fail(CONTENTS, &why),
@@ -330,11 +340,21 @@ impl LocalWorkspace {
         let package = match build_package(&plan, snapshot) {
             Ok(package) => package,
             Err(e) => {
-                let why = self.build_problem(&e);
+                let why = self.build_problem(&e, include_secrets);
                 return vec![check(CONTENTS, Failed, why), devices];
             }
         };
         let bytes: u64 = package.manifest.entries.iter().map(|e| e.size).sum();
+        let secrets = match package
+            .manifest
+            .entries
+            .iter()
+            .filter(|e| e.encrypted)
+            .count()
+        {
+            0 => String::new(),
+            n => format!(" Secrets included, to be encrypted: {n}."),
+        };
         let free_gb = self
             .state
             .devices
@@ -346,7 +366,7 @@ impl LocalWorkspace {
                 CONTENTS,
                 Passed,
                 format!(
-                    "Items: {}. Files to package: {}. Manual steps are a checklist only.",
+                    "Items: {}. Files to package: {}. Manual steps are a checklist only.{secrets}",
                     package.manifest.items.len(),
                     package.manifest.entries.len()
                 ),
@@ -367,7 +387,7 @@ impl LocalWorkspace {
     }
 
     /// Why the package could not be built, naming the items.
-    fn build_problem(&self, error: &PackageBuildError) -> String {
+    fn build_problem(&self, error: &PackageBuildError, include_secrets: bool) -> String {
         let name = |id: &ItemId| {
             let item = self.state.items.iter().find(|i| i.id == id.as_str());
             item.map_or(id.as_str(), |i| i.name.as_str()).to_owned()
@@ -380,8 +400,14 @@ impl LocalWorkspace {
                         PlanBlocker::Freshness(id, _) => {
                             ("Kept from an earlier scan, so scan again or deselect", id)
                         }
+                        PlanBlocker::SecretNotAuthorized(id) if include_secrets => (
+                            "May hold a secret, and \"Allow exporting secrets\" is off in \
+                             Settings, so turn it on or deselect",
+                            id,
+                        ),
                         PlanBlocker::SecretNotAuthorized(id) => (
-                            "May hold a secret, which cannot be packaged yet, so deselect",
+                            "May hold a secret, and private keys and saved credentials are \
+                             not included in this package, so include them or deselect",
                             id,
                         ),
                         PlanBlocker::NotInSnapshot(id) => ("Not found by the last scan", id),
@@ -1334,8 +1360,8 @@ impl Workspace for LocalWorkspace {
 
     /// Builds the package in memory and reports what that shows. Nothing is written, so
     /// what only a written package could show is a warning, not a pass.
-    fn start_validation(&mut self, destination: Option<&str>) {
-        let checks = self.validation_checks(destination);
+    fn start_validation(&mut self, destination: Option<&str>, include_secrets: bool) {
+        let checks = self.validation_checks(destination, include_secrets);
         self.state.validation = PackageValidation {
             status: RunStatus::Done,
             completed: checks.len(),
@@ -1359,6 +1385,10 @@ impl Workspace for LocalWorkspace {
     }
 
     fn set_flag(&mut self, flag: SettingFlag, on: bool) {
+        // The run was made under the old permission.
+        if flag == SettingFlag::ExportSecrets {
+            self.reset_validation();
+        }
         self.state.settings.set_flag(flag, on);
     }
 
@@ -1367,6 +1397,7 @@ impl Workspace for LocalWorkspace {
     }
 
     fn reset_settings(&mut self) {
+        self.reset_validation();
         self.state.reset_settings();
     }
 
@@ -2327,7 +2358,15 @@ mod tests {
     }
 
     fn validate(ws: &mut LocalWorkspace, destination: &str) -> Vec<(ValidationOutcome, String)> {
-        ws.start_validation(Some(destination));
+        validate_with(ws, destination, false)
+    }
+
+    fn validate_with(
+        ws: &mut LocalWorkspace,
+        destination: &str,
+        include_secrets: bool,
+    ) -> Vec<(ValidationOutcome, String)> {
+        ws.start_validation(Some(destination), include_secrets);
         let run = &ws.state().validation;
         assert_eq!(run.status, RunStatus::Done);
         assert_eq!(run.completed, run.checks.len());
@@ -2382,6 +2421,45 @@ mod tests {
         let own = validate(&mut ws, &this)[1].clone();
         assert_eq!(own.0, ValidationOutcome::Failed);
         assert!(own.1.contains("cannot be its own destination"), "{}", own.1);
+    }
+
+    /// A secret is packaged only with both the run's authorization and the app-wide
+    /// permission, and its value reaches no check.
+    #[test]
+    fn a_secret_needs_both_authorizations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        let contents = |ws: &mut LocalWorkspace, include| {
+            let checks = validate_with(ws, &destination, include);
+            assert!(!format!("{checks:?}").contains("s3cret-value"));
+            checks[0].clone()
+        };
+
+        let (outcome, why) = contents(&mut ws, true);
+        assert_eq!(outcome, ValidationOutcome::Failed);
+        assert!(why.contains("is off in Settings"), "{why}");
+
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        let (outcome, why) = contents(&mut ws, false);
+        assert_eq!(outcome, ValidationOutcome::Failed);
+        assert!(why.contains("not included in this package"), "{why}");
+
+        let (outcome, detail) = contents(&mut ws, true);
+        assert_eq!(outcome, ValidationOutcome::Passed);
+        assert!(
+            detail.ends_with("Secrets included, to be encrypted: 1."),
+            "{detail}"
+        );
+
+        // Withdrawing the permission ends the run made under it.
+        ws.set_flag(SettingFlag::ExportSecrets, false);
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        contents(&mut ws, true);
+        ws.reset_settings();
+        assert_eq!(ws.state().validation.status, RunStatus::Idle);
     }
 
     #[test]
@@ -2441,7 +2519,8 @@ mod tests {
         pick(&mut ws, "EDITOR", Method::Export);
         assert_eq!(
             why(&mut ws, &destination),
-            "May hold a secret, which cannot be packaged yet, so deselect: EDITOR."
+            "May hold a secret, and private keys and saved credentials are not included \
+             in this package, so include them or deselect: EDITOR."
         );
 
         ws.clear_selection();

@@ -480,6 +480,7 @@ fn secrets_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
                 return Some(Intent::Confirm(Confirmation::IncludeSecrets));
             }
             form.secrets = false;
+            return Some(Intent::ResetValidation);
         }
         None
     })

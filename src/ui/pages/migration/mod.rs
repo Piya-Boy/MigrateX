@@ -1829,7 +1829,7 @@ mod tests {
         ws.set_method("pg", None);
         ws.apply_recommended_methods();
         if done {
-            ws.start_validation(Some("d3"));
+            ws.start_validation(Some("d3"), false);
             ws.advance(8);
         }
         ws
@@ -2187,7 +2187,7 @@ mod tests {
         use crate::application::services::workspace::Decision;
         let mut ws = conflicts_ws();
         ws.set_dependency("wsl2", Decision::Install);
-        ws.start_validation(Some("d3"));
+        ws.start_validation(Some("d3"), false);
         ws.advance(8);
         ws.resolve_safest(Some("d3"));
         ws
@@ -4199,9 +4199,16 @@ mod tests {
         };
         assert_eq!(
             click(&mut page, ws.state(), pos2(1075.0, 102.0)),
-            Some(Intent::StartValidation(Some("d3".to_owned())))
+            Some(Intent::StartValidation(Some("d3".to_owned()), false))
         );
-        ws.start_validation(Some("d3"));
+        // The run carries the Package step's authorization.
+        page.package.secrets = true;
+        assert_eq!(
+            click(&mut page, ws.state(), pos2(1075.0, 102.0)),
+            Some(Intent::StartValidation(Some("d3".to_owned()), true))
+        );
+        page.package.secrets = false;
+        ws.start_validation(Some("d3"), false);
         assert_eq!(
             blocked("validate", &page, ws.state()).as_deref(),
             Some(validate::GATE_RUNNING)
@@ -4232,7 +4239,7 @@ mod tests {
         assert_eq!(blocked("validate", &page, ws.state()), None);
         assert_eq!(
             click(&mut page, ws.state(), pos2(1085.0, 102.0)),
-            Some(Intent::StartValidation(Some("d3".to_owned())))
+            Some(Intent::StartValidation(Some("d3".to_owned()), false))
         );
         page.max_step = 9;
         let continue_on = |page: &mut MigrationPage, state: &WorkspaceState| {
@@ -4268,7 +4275,7 @@ mod tests {
         // Validated for the source's 194 GB: the free space check fails. As in the
         // mockup, the step goes on (Q-011); the result says to fix it first.
         let mut small = validate_ws(false);
-        small.start_validation(Some("d1"));
+        small.start_validation(Some("d1"), false);
         small.advance(8);
         page.choice.destination = Some("d1".into());
         assert_eq!(blocked("validate", &page, small.state()), None);
@@ -4992,10 +4999,17 @@ mod tests {
         page.package.secrets = true;
         let s = package_shapes(&mut page, PAGE);
         text(&s, "Included, encrypted");
+        let mut turned_off = false;
         for events in press(pos2(25.0, 706.0)) {
             let (_, asked) = run_on(&ctx, route("package"), &mut page, PAGE, events, ws.state());
-            assert_eq!(asked, None);
+            // Only the release asks: turning it off ends the validation run.
+            assert!(
+                matches!(asked, None | Some(Intent::ResetValidation)),
+                "{asked:?}"
+            );
+            turned_off |= asked == Some(Intent::ResetValidation);
         }
+        assert!(turned_off);
         assert!(!page.package.secrets);
         // The selects pick a structure and a compression.
         for at in [pos2(200.0, 347.0), pos2(200.0, 415.0)] {
