@@ -20,6 +20,19 @@ use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::typography::{self, Face, TextSpec};
 use crate::ui::theme::{self};
 
+/// `.rowbtn` naming a row: a borderless 13px 600 button that wraps like text.
+pub fn row_button(ui: &mut Ui, label: &str) -> Response {
+    let p = theme::palette(ui);
+    let spec = TextSpec::new(13.0, 20.0, 600.0);
+    let g = spec.galley(ui, label, p.text, Some(ui.available_width()));
+    let (rect, response) = ui.allocate_exact_size(g.size(), Sense::click());
+    ui.painter().galley(rect.min, g, p.text);
+    if response.has_focus() {
+        super::focus_ring(ui.painter(), rect, 0);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// `.tbl th{padding:8px 12px}`.
 const TH_PAD_Y: f32 = 8.0;
 /// `.tbl td{padding:10px 12px}`.

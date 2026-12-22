@@ -246,6 +246,15 @@ impl<'a> Button<'a> {
     }
 }
 
+/// [`icon_button`] named for screen readers, with the mockup's `title` as a tip below.
+pub fn named_icon_button(ui: &mut Ui, icon: Icon, size: f32, name: &str, title: &str) -> Response {
+    use eframe::egui::{Role, WidgetInfo};
+    let response = icon_button(ui, icon, size);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    super::overlay::tip(ui, &response, title, super::overlay::TipSide::Below);
+    response
+}
+
 /// `.icon-btn`: a borderless 32px square showing `icon` in `text`, `surface2` on hover.
 ///
 /// `.icon-btn` declares `text2`, but `color:inherit` on buttons outranks it.

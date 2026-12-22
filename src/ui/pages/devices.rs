@@ -2,7 +2,7 @@
 //! by role, as a table or as cards, with connect, diagnostics and remove-trust actions
 //! and the Add device form.
 
-use eframe::egui::{Align, CursorIcon, Id, Layout, ScrollArea, Sense, Ui, Vec2, vec2};
+use eframe::egui::{Align, Id, Layout, ScrollArea, Ui, Vec2, vec2};
 
 use crate::application::services::device_registry::parse_manual_address;
 use crate::application::services::workspace::{
@@ -70,8 +70,6 @@ const COLUMNS: [Col; 8] = [
     Col::AUTO,
     Col::AUTO.right(),
 ];
-/// The row button's text: 13px on the cell's 20px line, 600.
-const ROW_TITLE: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 /// The card's name: 14px, 600.
 const CARD_NAME: TextSpec = TextSpec::new(14.0, 20.0, 600.0);
 
@@ -272,27 +270,6 @@ fn toolbar(ui: &mut Ui, view: &mut DevicesView, ws: &WorkspaceState) {
     });
 }
 
-/// `.rowbtn` with the device's name: a borderless button that wraps like text.
-fn row_button(ui: &mut Ui, label: &str) -> eframe::egui::Response {
-    let p = theme::palette(ui);
-    let g = ROW_TITLE.galley(ui, label, p.text, Some(ui.available_width()));
-    let (rect, response) = ui.allocate_exact_size(g.size(), Sense::click());
-    ui.painter().galley(rect.min, g, p.text);
-    if response.has_focus() {
-        crate::ui::components::focus_ring(ui.painter(), rect, 0);
-    }
-    response.on_hover_cursor(CursorIcon::PointingHand)
-}
-
-/// A 32px `.icon-btn` named for screen readers, with the mockup's `title` as a tip below.
-fn icon(ui: &mut Ui, icon: Icon, name: &str, title: &str) -> eframe::egui::Response {
-    use eframe::egui::{Role, WidgetInfo};
-    let response = button::icon_button(ui, icon, ICON);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    overlay::tip(ui, &response, title, overlay::TipSide::Below);
-    response
-}
-
 /// A `.btn-s.btn-g`, dropped to the baseline it shares with the icon buttons.
 fn small_ghost(ui: &mut Ui, label: &str) -> eframe::egui::Response {
     ui.vertical(|ui| {
@@ -363,7 +340,7 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                                         );
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                            if row_button(ui, &d.name).clicked() {
+                                            if table::row_button(ui, &d.name).clicked() {
                                                 intent = Some(Intent::OpenDevice(d.id.clone()));
                                             }
                                             text::text(ui, typography::T_CAP, p.text3, &d.os);
@@ -411,9 +388,10 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                                         if small_ghost(ui, toggle_label(d.online)).clicked() {
                                             intent = Some(Intent::ToggleDevice(d.id.clone()));
                                         }
-                                        if icon(
+                                        if button::named_icon_button(
                                             ui,
                                             Icon::Activity,
+                                            ICON,
                                             &format!("Diagnostics for {}", d.name),
                                             "Diagnostics",
                                         )
@@ -421,9 +399,10 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                                         {
                                             intent = Some(Intent::OpenDiagnostics(d.id.clone()));
                                         }
-                                        if icon(
+                                        if button::named_icon_button(
                                             ui,
                                             Icon::Trash,
+                                            ICON,
                                             &format!("Remove trust for {}", d.name),
                                             "Remove trust",
                                         )
@@ -543,9 +522,10 @@ fn cards(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> Option
                             intent = Some(Intent::ToggleDevice(d.id.clone()));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon(
+                            if button::named_icon_button(
                                 ui,
                                 Icon::Trash,
+                                ICON,
                                 &format!("Remove trust for {}", d.name),
                                 "Remove trust",
                             )

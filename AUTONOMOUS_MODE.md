@@ -242,3 +242,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-15 | 15 Plugin runtime: JSON-RPC 2.0 message layer | Completed slice | merge of feature/plugin-rpc-codec; one message per line, validated into request/notification/success/failure with the specification's codes, 1 MiB frame bound both ways; 915 unit tests plus 5 architecture and 2 dependency tests, all five checks pass
 2026-12-22 | 1 UI shell: Device Manager Edge box-match | Completed slice; screenshots pending | merge of feature/devices-edge-fidelity
 2026-12-22 | 1 UI shell: Device Details Edge box-match | Completed slice; screenshots pending | merge of feature/device-details-edge-fidelity
+2026-12-22 | 1 UI shell: Package Manager Edge box-match | Completed slice; screenshots pending | merge of feature/packages-edge-fidelity
