@@ -1,5 +1,5 @@
-//! System information through `windows-sys`: physical memory, fixed drives, and
-//! display adapters. One of the files allowed to contain `unsafe` code (ADR 0003,
+//! System information through `windows-sys`: physical memory, fixed drives, display
+//! adapters, and the documents folder. One of the files allowed to contain `unsafe` code (ADR 0003,
 //! amended). Every call here only queries (`SPEC.md` §6), except the one broadcast
 //! that tells running programs the environment changed after a restore (ADR 0005).
 #![expect(
@@ -7,16 +7,19 @@
     reason = "Win32 system information calls through windows-sys (ADR 0003)"
 )]
 
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::ptr;
 
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
 };
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
@@ -32,6 +35,26 @@ pub fn total_memory_bytes() -> Option<u64> {
     // its size, as the API requires.
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
     (ok != 0).then_some(status.ullTotalPhys)
+}
+
+/// The current user's documents folder (`SHGetKnownFolderPath`), which may be
+/// redirected, for example to OneDrive. `None` if Windows does not name one.
+pub fn documents_folder() -> Option<PathBuf> {
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: the id is a constant, a null token means the current user, and `text` is
+    // writable.
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, ptr::null_mut(), &mut text) };
+    let folder = (result >= 0 && !text.is_null()).then(|| {
+        // SAFETY: on success `text` is a NUL-terminated string.
+        let length = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+        // SAFETY: the `length` units before the NUL were just read.
+        let units = unsafe { std::slice::from_raw_parts(text, length) };
+        PathBuf::from(OsString::from_wide(units))
+    });
+    // SAFETY: the API says to free `text` whether or not it succeeded; null is allowed.
+    unsafe { CoTaskMemFree(text.cast()) };
+    folder
 }
 
 /// The bitmask of available drive letters (`GetLogicalDrives`). `None` if the call

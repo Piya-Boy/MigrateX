@@ -79,3 +79,8 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 - A test in `sandbox.rs` compiles a small probe that declares `RegOpenKeyExW` itself, to check that a plugin cannot read the registry.
 - One `unsafe impl Send`: the container owns the memory its SID pointer refers to.
 - Added `windows-sys` features: `Win32_Security_Authorization`, `Win32_Security_Isolation`.
+
+## Amendment (2026-12-22): documents folder
+
+- `system.rs` also calls `SHGetKnownFolderPath` for the documents folder and frees the result with `CoTaskMemFree`. It is query-only.
+- Added `windows-sys` features: `Win32_UI_Shell`, `Win32_System_Com`.

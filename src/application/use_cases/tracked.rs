@@ -63,6 +63,7 @@ impl PlatformAdapter for Tracked {
             }
             PlatformCapability::CollectDiagnostics
             | PlatformCapability::MeasureFreeSpace
+            | PlatformCapability::LocateDocumentsFolder
             | PlatformCapability::LocateDataFolder => false,
         }
     }

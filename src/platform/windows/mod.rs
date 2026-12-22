@@ -32,7 +32,8 @@ impl PlatformAdapter for WindowsAdapter {
             | PlatformCapability::InspectEnvironment
             | PlatformCapability::CollectDiagnostics
             | PlatformCapability::MeasureFreeSpace
-            | PlatformCapability::LocateDataFolder => true,
+            | PlatformCapability::LocateDataFolder
+            | PlatformCapability::LocateDocumentsFolder => true,
         }
     }
 
@@ -75,6 +76,13 @@ impl PlatformAdapter for WindowsAdapter {
     /// state belong to this computer, and a roaming profile would copy them to others.
     fn data_folder(&self) -> Result<PathBuf, PlatformError> {
         data_folder_in(std::env::var_os("LOCALAPPDATA"))
+    }
+
+    fn documents_folder(&self) -> Result<PathBuf, PlatformError> {
+        system::documents_folder().ok_or_else(|| PlatformError::Failed {
+            capability: PlatformCapability::LocateDocumentsFolder,
+            message: "Windows did not name a documents folder".to_owned(),
+        })
     }
 }
 
@@ -160,6 +168,14 @@ fn describe(error: RegistryError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads the host's known folders, so it runs only when asked for.
+    #[test]
+    #[ignore = "reads the host's documents folder"]
+    fn host_names_a_documents_folder() {
+        let folder = WindowsAdapter.documents_folder().expect("documents");
+        assert!(folder.is_absolute() && folder.is_dir(), "not a folder");
+    }
 
     fn encode(build: impl FnOnce(&mut FingerprintBytes)) -> Fingerprint {
         let mut bytes = FingerprintBytes::default();
