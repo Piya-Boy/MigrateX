@@ -4136,6 +4136,31 @@ mod tests {
         );
     }
 
+    /// A run that checked no package file does not call the package intact, even with
+    /// every check passed.
+    #[test]
+    fn a_validation_without_a_package_does_not_call_it_intact() {
+        use crate::application::services::workspace::ValidationOutcome;
+        let ws = validate_ws(true);
+        let mut state = ws.state().clone();
+        state.validation.written = false;
+        for all_passed in [false, true] {
+            if all_passed {
+                for check in &mut state.validation.checks {
+                    check.outcome = ValidationOutcome::Passed;
+                }
+            }
+            let s = validate_shapes(&state, PAGE);
+            text(&s, "Passed with warnings");
+            assert!(
+                texts(&s)
+                    .iter()
+                    .any(|t| t.0.starts_with("No package is written yet"))
+            );
+            assert!(texts(&s).iter().all(|t| !t.0.starts_with("The package is")));
+        }
+    }
+
     /// Edge at 984: the stats wrap three and one, the card follows.
     #[test]
     fn validate_matches_edge_at_672() {

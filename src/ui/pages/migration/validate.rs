@@ -27,6 +27,8 @@ pub(super) const FAILED: &str = "Validation failed. Fix the failed check before 
 const VALID: &str = "The package is valid and ready for preview.";
 pub(super) const VALID_WITH_WARNINGS: &str =
     "The package is intact. Warnings do not block the migration, but review them in the Preview.";
+const NOT_WRITTEN: &str = "No package is written yet: only what it would hold was checked. \
+     Review the warnings.";
 const EMPTY_TITLE: &str = "Not validated yet";
 const EMPTY_TEXT: &str = "Validation is required before you can preview the migration.";
 const BUTTON_ICON: f32 = 14.0;
@@ -90,17 +92,25 @@ struct Verdict {
     callout: Option<(Tone, Icon, &'static str)>,
 }
 
-fn verdict(status: RunStatus, summary: ValidationSummary) -> Verdict {
+fn verdict(status: RunStatus, summary: ValidationSummary, written: bool) -> Verdict {
     let (label, tone, callout) = match status {
         RunStatus::Idle | RunStatus::Blocked => ("Not run", Tone::Neutral, None),
         RunStatus::Running => ("Running", Tone::Info, None),
         RunStatus::Done if summary.failed > 0 => {
             ("Failed", Tone::Err, Some((Tone::Err, Icon::Xc, FAILED)))
         }
-        RunStatus::Done if summary.warnings > 0 => (
+        RunStatus::Done if summary.warnings > 0 || !written => (
             "Passed with warnings",
             Tone::Warn,
-            Some((Tone::Warn, Icon::Alert, VALID_WITH_WARNINGS)),
+            Some((
+                Tone::Warn,
+                Icon::Alert,
+                if written {
+                    VALID_WITH_WARNINGS
+                } else {
+                    NOT_WRITTEN
+                },
+            )),
         ),
         RunStatus::Done => ("Passed", Tone::Ok, Some((Tone::Ok, Icon::Checkc, VALID))),
     };
@@ -121,7 +131,7 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
     let p = theme::palette(ui);
     let run = current(page, ws);
     let summary = run.summary();
-    let verdict = verdict(run.status, summary);
+    let verdict = verdict(run.status, summary, run.written);
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |ui| {
