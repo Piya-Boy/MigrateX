@@ -20,7 +20,7 @@ fn held(store: &Originals, path: &str) -> Vec<Option<Vec<u8>>> {
         .records(path)
         .expect("records")
         .into_iter()
-        .map(|record| record.map(|bytes| bytes.to_vec()))
+        .map(|record| record.expect("readable").bytes().map(<[u8]>::to_vec))
         .collect()
 }
 
@@ -110,7 +110,13 @@ fn a_secret_is_sealed_under_a_key_of_its_own_kept_apart() {
         temp.path().join("keys/.gitconfig.1.key"),
     )
     .expect("copy");
-    assert_eq!(store.records(path), Err(Unreadable));
+    let records = store.records(path).expect("records");
+    assert_eq!(records[0], Err(Unreadable));
+    assert!(records[1].is_ok());
+    // A record never prints what it holds.
+    let shown = format!("{records:?}");
+    assert!(shown.contains("Record(18 bytes)"), "{shown}");
+    assert!(!shown.contains("115, 51"), "{shown}");
 }
 
 #[test]
@@ -120,7 +126,10 @@ fn an_unreadable_record_is_left_and_the_content_kept_again() {
     let secret = || original(".gitconfig", Some(&b"token = a"[..]), true);
     store.keep(secret()).expect("kept");
     fs::remove_file(temp.path().join("keys/.gitconfig.1.key")).expect("lose the key");
-    assert_eq!(store.records(".gitconfig"), Err(Unreadable));
+    assert_eq!(
+        store.records(".gitconfig").expect("records"),
+        [Err(Unreadable)]
+    );
     assert!(!temp.path().join("keys/.gitconfig.1.key").exists());
 
     store.keep(secret()).expect("kept");
@@ -128,6 +137,33 @@ fn an_unreadable_record_is_left_and_the_content_kept_again() {
         files(&temp.path().join("records")),
         [".gitconfig.1.sealed", ".gitconfig.2.sealed"]
     );
+    let records = store.records(".gitconfig").expect("records");
+    let good = records[1].as_ref().expect("the second record opens");
+    assert_eq!(good.bytes(), Some(&b"token = a"[..]));
+}
+
+#[test]
+fn one_files_records_never_sit_where_anothers_would() {
+    let temp = tempfile::tempdir().expect("temp");
+    let store = originals(temp.path());
+    let paths = [
+        ".config/git/a.1.orig/b",
+        ".config/git/a",
+        ".config/git/a%2Fb",
+        ".config/git/a/b",
+    ];
+    for path in paths {
+        store
+            .keep(original(path, Some(path.as_bytes()), false))
+            .expect("kept");
+    }
+    for path in paths {
+        assert_eq!(
+            held(&store, path),
+            [Some(path.as_bytes().to_vec())],
+            "{path}"
+        );
+    }
 }
 
 #[test]
