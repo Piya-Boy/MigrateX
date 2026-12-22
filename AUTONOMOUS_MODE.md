@@ -296,3 +296,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Q-026 raised: no approved screen restores a package on the receiving computer | Blocked on Q-026 | merge of docs/question-q026
 2026-12-23 | Restore engine writes Git's settings (item 13 slice); Q-024 and Q-025 moved back under Open, where they had been misfiled | Completed | merge of feature/git-restore-engine
 2026-12-23 | A sealed store that saved before loading would have repeated a nonce (backup, job state, identity) | Completed | merge of bugfix/state-nonce-reuse
+2026-12-23 | A rollback after a resumed restore reported itself complete while earlier changes remained | Completed | merge of bugfix/rollback-after-resume

@@ -516,8 +516,9 @@ pub enum RollbackResult {
     Removed,
     /// The destination already holds what it held before the restore.
     AlreadyAsBefore,
-    /// Files were written, and nothing puts them back yet; what they replaced is
-    /// kept.
+    /// The restore may have changed something for this item that nothing here can
+    /// put back: files, or an item finished before the restore was resumed, whose
+    /// earlier values this report does not hold.
     NotUndone,
     /// The value changed after the restore. It is left as it is: a later change is
     /// never overwritten (`SPEC.md` §12).
@@ -571,6 +572,10 @@ pub fn roll_back(report: &RestoreReport, store: &mut dyn VariableStore) -> Rollb
                     && files.replaced.is_empty()
                     && files.unchanged.is_empty()) =>
             {
+                Some((item.item.clone(), RollbackResult::NotUndone))
+            }
+            // A failed item too: some of its files may have been written.
+            ItemResult::AlreadyRestored if item.outcome != Some(CompletionState::Skipped) => {
                 Some((item.item.clone(), RollbackResult::NotUndone))
             }
             _ => None,
