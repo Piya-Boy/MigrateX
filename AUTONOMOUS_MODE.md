@@ -291,3 +291,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Git user settings listed as an unsupported item (item 13 slice) | Completed | merge of feature/git-config-item
 2026-12-23 | Git settings in the package builder (item 13 slice) | Completed | merge of feature/git-config-package. Correction: 24db2ef says the item-guard mutant failed a test; it passed until db9293d.
 2026-12-23 | Git settings destination writer (item 13 slice) | Completed | merge of feature/git-config-restore. 137ead1 omits that no test fails without the link check: a junction is caught by the folder rule, and a file symbolic link needs a privilege.
+2026-12-23 | Git settings: keeping the originals, sealed when sensitive (item 13 slice) | Completed | merge of feature/git-config-originals
