@@ -13,6 +13,7 @@ use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
 use crate::ui::components::form::{self, Input, Item};
 use crate::ui::components::{surface, text};
+use crate::ui::pages::dashboard::layout::WidgetId;
 use crate::ui::pages::{Confirmation, Intent, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::{self, Icon};
@@ -37,11 +38,12 @@ const SECTIONS_GAP: f32 = 2.0;
 const CARDS_GAP: f32 = 16.0;
 /// `.card-b`'s children sit 14 apart.
 const CARD_GAP: f32 = 14.0;
-/// A switch row: the bold 13px title, 2px, its `.t-cap`; switch and text 10 apart.
+/// A switch row: the bold 13px title over its `.t-cap`; switch and text 10 apart.
 const ROW_TITLE: TextSpec = typography::T_BODY13;
-const NOTE_GAP: f32 = 2.0;
 const ROW_GAP: f32 = 10.0;
 const SWITCH: f32 = 36.0;
+/// `border-top:1px solid var(--border)` of a widget row.
+const BORDER: f32 = 1.0;
 /// A widget row: `padding:10px 0;border-top:1px solid var(--border);gap:12px`.
 const WIDGET_PAD: f32 = 10.0;
 const WIDGET_GAP: f32 = 12.0;
@@ -49,7 +51,10 @@ const WIDGET_GAP: f32 = 12.0;
 const BRAND_SIZE: f32 = 56.0;
 const BRAND_TEXT: TextSpec = TextSpec::new(16.0, 20.0, 600.0);
 /// The About card's `.kv` label column: the mockup's `minmax(110px,160px)` at rest.
-const KV_LABEL: f32 = 110.0;
+const KV_LABEL: f32 = 160.0;
+/// The About card's `gap:12px`, and its name (20) over its line (18).
+const ABOUT_GAP: f32 = 12.0;
+const BRAND_LINES: f32 = 38.0;
 /// The row `.opt` radios of the Destination agent card sit 8 apart.
 const OPT_GAP: f32 = 8.0;
 
@@ -146,7 +151,7 @@ pub fn show(
         }
     });
     // `.split` with `grid-template-columns:220px minmax(0,1fr)`, 16 between.
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = CARDS_GAP;
         sections(ui, view);
         cards(ui, view, ws, layout, &mut intent);
@@ -287,32 +292,40 @@ fn pick(
     });
 }
 
-/// A switch row (`label.row` `gap:10px`): the switch, then the bold 13px title and
-/// its `.t-cap`, the switch centered. `on` starts at the setting; a flip returns the
-/// new value.
+/// A switch row (`label.row` `gap:10px`): the switch, then the bold 13px title over its
+/// `.t-cap`, the switch centered. The mockup's row is a `<label>`, so a click anywhere
+/// on it flips the switch. `on` starts at the setting; a flip returns the new value.
 fn switch_row(ui: &mut Ui, title: &str, note: &str, aria: &str, on: &mut bool) -> Option<bool> {
     let p = theme::palette(ui);
     let width = ui.available_width();
     let wrap = Some(width - ROW_GAP - SWITCH);
     let head = ROW_TITLE.rich(ui, &[Run::bold(title)], p.text, wrap);
     let body = typography::T_CAP.rich(ui, &[Run::plain(note)], p.text3, wrap);
-    let text_height = head.size().y.max(20.0).max(body.size().y + NOTE_GAP);
     let head_y = head.size().y;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, text_height), Sense::hover());
-    ui.painter().galley(rect.min, head, p.text);
-    ui.painter().galley(
-        pos2(rect.left(), rect.top() + head_y + NOTE_GAP),
-        body,
-        p.text3,
-    );
+    let height = head_y + body.size().y;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    // Registered before the switch, which sits above it and keeps its own click.
+    let id = ui.scope_id().with(("switch-row", aria));
+    // `CLICK` alone: the switch is the row's only Tab stop.
+    let words = ui.interact(rect, id, Sense::CLICK);
+    let x = rect.left() + SWITCH + ROW_GAP;
+    ui.painter().galley(pos2(x, rect.top()), head, p.text);
+    ui.painter()
+        .galley(pos2(x, rect.top() + head_y), body, p.text3);
     let slot = Rect::from_min_size(
-        pos2(rect.right() - SWITCH, rect.center().y - 10.0),
+        pos2(rect.left(), rect.center().y - 10.0),
         vec2(SWITCH, 20.0),
     );
     // A child that does not allocate: the row already holds the switch's place.
     let mut child = ui.new_child(UiBuilder::new().max_rect(slot));
-    let switched = form::switch(&mut child, on, aria).changed();
-    switched.then_some(*on)
+    if form::switch(&mut child, on, aria).changed() {
+        Some(*on)
+    } else if words.clicked() {
+        *on = !*on;
+        Some(*on)
+    } else {
+        None
+    }
 }
 
 /// General (`t.general`).
@@ -379,7 +392,7 @@ fn appearance(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 .iter()
                 .map(|(_, label, icon)| Item::new(label).icon(*icon))
                 .collect();
-            let response = form::seg(ui, &mut picked, &items);
+            let response = form::seg_stretched(ui, &mut picked, &items);
             if response.changed()
                 && let Some((choice, _, _)) = THEMES.get(picked)
             {
@@ -522,7 +535,7 @@ fn agent(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 if form::opt(ui, on, true, label, |ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        text::text(ui, ROW_TITLE, p.text, label);
+                        text::rich(ui, ROW_TITLE, p.text, &[Run::bold(label)]);
                         text::text(ui, typography::T_CAP, p.text3, note);
                     });
                 })
@@ -752,20 +765,11 @@ fn diagnostics(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 *intent = Some(Intent::ClearScanCache);
             }
             let p = theme::palette(ui);
-            let g = typography::T_CAP.galley(
+            text::text(
                 ui,
+                typography::T_CAP,
+                p.text3,
                 "Removes cached snapshots. Packages and backups are not touched.",
-                p.text3,
-                None,
-            );
-            ui.add_space(6.0);
-            ui.painter().galley(
-                pos2(
-                    ui.cursor().left(),
-                    ui.cursor().center().y - g.size().y / 2.0,
-                ),
-                g,
-                p.text3,
             );
         });
     });
@@ -779,9 +783,8 @@ fn dashboard(
     layout: &crate::ui::pages::dashboard::layout::Layout,
     intent: &mut Option<Intent>,
 ) {
-    let slots = crate::ui::pages::dashboard::layout::WidgetId::ALL;
     surface::card(ui, |ui| {
-        surface::card_header(ui, 20.0, |ui| {
+        surface::card_header(ui, button::HEIGHT_SMALL, |ui| {
             surface::card_title(ui, "Dashboard");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if Button::new("Reset layout")
@@ -805,30 +808,54 @@ fn dashboard(
                  Customize on the Dashboard itself.",
             );
             ui.add_space(10.0);
-            for (id, (title, note)) in slots.iter().zip(WIDGETS) {
-                widget_row(ui, *id, title, note, layout, intent);
+            for (id, title, note) in WIDGETS {
+                widget_row(ui, id, title, note, layout, intent);
             }
         });
     });
 }
 
-/// Each Dashboard widget's settings row (`WN`): title and caption, in the layout's
-/// order. The card lists hidden and removed widgets too.
-const WIDGETS: [(&str, &str); 8] = [
+/// Each Dashboard widget's settings row (`WN`): the widget, its title and caption, in
+/// the mockup's order, which is not [`WidgetId::ALL`]'s. The card lists hidden and
+/// removed widgets too.
+const WIDGETS: [(WidgetId, &str, &str); 8] = [
     (
+        WidgetId::Overview,
         "Migration Overview",
         "Status of active, queued and finished jobs.",
     ),
     (
+        WidgetId::Devices,
         "Connected Devices",
         "Sources, destinations and storage that are online.",
     ),
-    ("Packages and Storage", "Package library and space used."),
-    ("Quick Actions", "Shortcuts to common tasks."),
-    ("Migration Activity", "Timeline of recent events."),
-    ("System Status", "CPU, memory, network and disk of this PC."),
-    ("Active Job", "Live progress of the job in focus."),
     (
+        WidgetId::Packages,
+        "Packages and Storage",
+        "Package library and space used.",
+    ),
+    (
+        WidgetId::Quick,
+        "Quick Actions",
+        "Shortcuts to common tasks.",
+    ),
+    (
+        WidgetId::Activity,
+        "Migration Activity",
+        "Timeline of recent events.",
+    ),
+    (
+        WidgetId::System,
+        "System Status",
+        "CPU, memory, network and disk of this PC.",
+    ),
+    (
+        WidgetId::ActiveJob,
+        "Active Job",
+        "Live progress of the job in focus.",
+    ),
+    (
+        WidgetId::Attention,
         "Needs Attention",
         "Failed, interrupted and unverified items.",
     ),
@@ -839,7 +866,7 @@ const WIDGETS: [(&str, &str); 8] = [
 /// asks the shell to flip it between shown and hidden.
 fn widget_row(
     ui: &mut Ui,
-    id: crate::ui::pages::dashboard::layout::WidgetId,
+    id: WidgetId,
     title: &str,
     note: &str,
     layout: &crate::ui::pages::dashboard::layout::Layout,
@@ -861,8 +888,8 @@ fn widget_row(
     let text_width = width - SWITCH - WIDGET_GAP - badge_width - WIDGET_GAP;
     let head = ROW_TITLE.rich(ui, &[Run::bold(title)], p.text, None);
     let body = typography::T_CAP.rich(ui, &[Run::plain(note)], p.text3, Some(text_width));
-    let inner = head.size().y.max(20.0).max(body.size().y + NOTE_GAP);
-    let height = WIDGET_PAD + inner + WIDGET_PAD;
+    let inner = head.size().y + body.size().y;
+    let height = BORDER + WIDGET_PAD + inner + WIDGET_PAD;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
@@ -872,7 +899,7 @@ fn widget_row(
     let mut row = ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(
-                pos2(rect.left(), rect.top() + WIDGET_PAD),
+                pos2(rect.left(), rect.top() + BORDER + WIDGET_PAD),
                 pos2(rect.right(), rect.bottom() - WIDGET_PAD),
             ))
             .layout(Layout::left_to_right(Align::Center)),
@@ -889,7 +916,7 @@ fn widget_row(
     let head_y = head.size().y;
     // The text column paints its own galleys: the placeholder keeps the row's size.
     let origin = row.cursor().min;
-    let text_height = head_y.max(20.0).max(body.size().y + NOTE_GAP);
+    let text_height = inner;
     let _ = row.allocate_ui_with_layout(
         vec2(text_width, text_height),
         Layout::top_down(Align::Min),
@@ -899,7 +926,7 @@ fn widget_row(
     );
     row.painter().galley(origin, head, p.text);
     row.painter()
-        .galley(pos2(origin.x, origin.y + head_y + NOTE_GAP), body, p.text3);
+        .galley(pos2(origin.x, origin.y + head_y), body, p.text3);
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         badge::badge(ui, Tone::Neutral, None, size);
     });
@@ -909,12 +936,14 @@ fn widget_row(
 fn about(ui: &mut Ui) {
     titled(ui, "About", |ui| {
         let p = theme::palette(ui);
+        ui.spacing_mut().item_spacing.y = ABOUT_GAP;
         surface::row(ui, BRAND_SIZE, 12.0, |ui| {
             let tile = Rect::from_min_size(ui.cursor().min, vec2(BRAND_SIZE, BRAND_SIZE));
             ui.allocate_rect(tile, Sense::hover());
             crate::ui::navigation::paint_logo(ui, tile);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space((BRAND_SIZE - BRAND_LINES) / 2.0);
                 text::text(ui, BRAND_TEXT, p.text, "MigrateX");
                 text::text(
                     ui,
@@ -958,7 +987,6 @@ mod tests {
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::{Setting, Workspace};
-    use crate::ui::pages::dashboard::layout::WidgetId;
     use crate::ui::pages::test_support::{rects, texts};
 
     /// The 1152px page at the 1440 window (`Settings.dc.html`).
@@ -1305,5 +1333,187 @@ mod tests {
             crate::application::services::workspace::Settings::default()
         );
         assert_eq!(w.state().parallel_jobs, 2);
+    }
+
+    /// Each Dashboard row's switch asks for the widget the row names.
+    #[test]
+    fn a_widget_rows_switch_asks_for_that_widget() {
+        let ws = ws();
+        let rows = [
+            WidgetId::Overview,
+            WidgetId::Devices,
+            WidgetId::Packages,
+            WidgetId::Quick,
+            WidgetId::Activity,
+            WidgetId::System,
+        ];
+        for (row, want) in rows.into_iter().enumerate() {
+            let view = &mut SettingsView { section: 2 };
+            let at = pos2(271.0, 190.0 + 57.0 * row as f32);
+            let intent = click(view, ws.state(), at);
+            assert!(
+                matches!(intent, Some(Intent::SetWidgetVisibility { widget, .. }) if widget == want),
+                "row {row}: {intent:?}"
+            );
+        }
+    }
+
+    /// A switch row is a `<label>`: its words flip the switch too.
+    #[test]
+    fn a_switch_rows_words_flip_it() {
+        let ws = ws();
+        let view = &mut SettingsView::default();
+        let s = shapes(view, ws.state());
+        let words = crate::ui::pages::test_support::text(&s, "Save migration wizard progress");
+        let intent = click(view, ws.state(), words.center());
+        assert_eq!(
+            intent,
+            Some(Intent::SetSettingFlag(SettingFlag::Autosave, false))
+        );
+    }
+
+    fn assert_boxes(what: &str, shapes: &[Shape], boxes: &[[f32; 4]]) {
+        let painted = rects(shapes);
+        for &want in boxes {
+            let found = painted.iter().any(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(want)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            });
+            assert!(found, "{what}: no rect {want:?}");
+        }
+    }
+
+    /// Edge (`board_probe.py Settings.dc.html 1176`, one `ui.setTab` per section):
+    /// boxes to 0.1.
+    #[test]
+    fn settings_sections_match_edge() {
+        let ws = ws();
+        let cases: [(usize, &[[f32; 4]]); 11] = [
+            (
+                0,
+                &[
+                    [236.0, 74.0, 916.0, 364.0],
+                    // The switch at the row's left.
+                    [253.0, 299.0, 36.0, 20.0],
+                    [253.0, 151.0, 882.0, 32.0],
+                    [253.0, 367.0, 882.0, 32.0],
+                    // The picked section, from the column's top, and Restore defaults.
+                    [0.0, 74.0, 220.0, 34.0],
+                    [1004.72, 0.0, 147.28, 32.0],
+                ],
+            ),
+            // The theme `.seg` as wide as the card's column.
+            (1, &[[253.0, 147.0, 882.0, 32.0]]),
+            (3, &[[236.0, 74.0, 916.0, 204.0]]),
+            (5, &[[236.0, 74.0, 916.0, 330.0]]),
+            (6, &[[236.0, 74.0, 916.0, 270.0]]),
+            (7, &[[236.0, 74.0, 916.0, 198.0]]),
+            (8, &[[236.0, 74.0, 916.0, 338.0]]),
+            (
+                2,
+                &[
+                    [236.0, 74.0, 916.0, 560.0],
+                    [1017.8, 89.0, 117.2, 28.0],
+                    [253.0, 180.0, 36.0, 20.0],
+                    [253.0, 237.0, 36.0, 20.0],
+                    [1072.67, 180.0, 62.33, 20.0],
+                    // Quick Actions is the Small one, fourth.
+                    [1087.72, 351.0, 47.28, 20.0],
+                ],
+            ),
+            (
+                4,
+                &[
+                    [236.0, 74.0, 916.0, 430.0],
+                    [236.0, 520.0, 916.0, 308.0],
+                    [253.0, 165.0, 36.0, 20.0],
+                    [253.0, 603.0, 882.0, 64.0],
+                    [253.0, 747.0, 882.0, 64.0],
+                ],
+            ),
+            (
+                9,
+                &[
+                    [236.0, 74.0, 916.0, 244.0],
+                    [253.0, 227.0, 36.0, 20.0],
+                    [253.0, 269.0, 133.73, 32.0],
+                ],
+            ),
+            (
+                10,
+                &[[236.0, 74.0, 916.0, 310.0], [253.0, 335.0, 154.97, 32.0]],
+            ),
+        ];
+        for (section, boxes) in cases {
+            let s = shapes(&mut SettingsView { section }, ws.state());
+            assert_boxes(SECTIONS[section].1, &s, boxes);
+            // Rects miss the text beside them.
+            let find = |label: &str| crate::ui::pages::test_support::text(&s, label);
+            match section {
+                0 => {
+                    let second = find("Appearance");
+                    assert!((second.min.x - 35.0).abs() <= 0.1, "{second:?}");
+                    assert!((second.center().y - 127.0).abs() <= 1.0, "{second:?}");
+                }
+                9 => {
+                    let at =
+                        find("Removes cached snapshots. Packages and backups are not touched.");
+                    assert!((at.min.x - 394.73).abs() <= 0.1, "{at:?}");
+                }
+                10 => {
+                    let name = find("MigrateX").min;
+                    assert!((name.x - 321.0).abs() <= 0.1, "{name:?}");
+                    assert!((name.y - 134.0).abs() <= 0.1, "{name:?}");
+                    let stack = find("Stack").min;
+                    assert!((stack.y - 234.0).abs() <= 0.1, "{stack:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The words of a risky switch ask the same confirmation as the switch.
+    #[test]
+    fn a_risky_rows_words_ask_before_setting() {
+        let ws = ws();
+        let view = &mut SettingsView { section: 5 };
+        let s = shapes(view, ws.state());
+        let words =
+            crate::ui::pages::test_support::text(&s, "Allow exporting secrets and private keys");
+        assert_eq!(
+            click(view, ws.state(), words.center()),
+            Some(Intent::Confirm(Confirmation::AllowExportingSecrets))
+        );
+    }
+
+    /// A switch row takes clicks but no focus: Tab goes from switch to switch.
+    #[test]
+    fn tab_stops_on_no_switch_row() {
+        use eframe::egui::{Event, Key, Modifiers};
+        let ws = ws();
+        let ctx = ctx();
+        let view = &mut SettingsView { section: 3 };
+        run(&ctx, view, ws.state(), vec![]);
+        let tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut switches = 0;
+        // The header button, the eleven sections and the three switches.
+        for _ in 0..15 {
+            run(&ctx, view, ws.state(), vec![tab.clone()]);
+            run(&ctx, view, ws.state(), vec![]);
+            let focused = ctx.memory(|m| m.focused()).expect("Tab focuses something");
+            let size = ctx.read_response(focused).expect("drawn").rect.size();
+            assert!(size.x < 800.0, "a row took focus: {size:?}");
+            switches += u32::from(size == vec2(SWITCH, 20.0));
+        }
+        assert_eq!(switches, 3);
     }
 }

@@ -95,7 +95,7 @@ pub fn show(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) -> O
         let switched = form::switch(ui, &mut shown, "Do not disturb").changed();
         // The mockup wraps both in a `<label>`: the words flip the switch too.
         let words = text::text(ui, typography::T_BODY13, p.text, "Do not disturb");
-        let words = words.interact(Sense::click());
+        let words = words.interact(Sense::CLICK);
         if switched {
             intent = Some(Intent::SetDoNotDisturb(shown));
         } else if words.clicked() {

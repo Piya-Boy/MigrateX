@@ -524,9 +524,7 @@ fn perm_row(
     // above this and keeps its own click, so one click asks once.
     if plugin.installed {
         let id = ui.scope_id().with(("permission", &perm.id));
-        toggled |= ui
-            .interact(boxed.response.rect, id, Sense::click())
-            .clicked();
+        toggled |= ui.interact(boxed.response.rect, id, Sense::CLICK).clicked();
     }
     if toggled {
         *confirmed = Some(Intent::PluginAction {
