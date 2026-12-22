@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 use std::time::SystemTime;
 
+use super::connection_monitor::FINGERPRINT_LEN;
 use super::device_registry::{ConnectionKind, DeviceRegistry, ManualDevice, RegisteredDevice};
 use super::device_store::DeviceStore;
 use super::discovery_service::{DeviceScan, DiscoveryService, DiscoveryServiceError};
@@ -39,6 +40,8 @@ use crate::infrastructure::networking::discovery::FoundDevice as Announcement;
 use crate::infrastructure::networking::pairing_session::{
     PAIRING_PORT, PAIRING_TIMEOUT, PairingListener, PairingOffer, pair_as_client, readable,
 };
+use crate::infrastructure::networking::presence::{PRESENCE_PORT, PRESENCE_TIMEOUT, Responder};
+use crate::infrastructure::networking::secure_channel::server_config;
 use crate::infrastructure::security::device_identity::DeviceIdentity;
 use crate::infrastructure::security::identity_store::IdentityStore;
 use crate::infrastructure::security::package_crypto::Passphrase;
@@ -87,6 +90,12 @@ pub struct LocalWorkspace {
     /// takes them.
     listen_on: SocketAddr,
     listener: Option<PairingListener>,
+    /// Where paired devices ask whether this computer is here, while it may be found,
+    /// and what answers them: with the devices it answers, which are fixed at its start.
+    presence_on: SocketAddr,
+    presence: Option<(Responder, Vec<DeviceId>)>,
+    /// This installation's identity, once something has needed it.
+    identity: Option<Arc<DeviceIdentity>>,
     /// The offer `state.pairing_request` shows, with the discovered host it was asked
     /// of; `None` when the other computer asked.
     offer: Option<(PairingOffer, Option<String>)>,
@@ -124,6 +133,9 @@ impl LocalWorkspace {
             ignored_hosts: false,
             listen_on: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PAIRING_PORT)),
             listener: None,
+            presence_on: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PRESENCE_PORT)),
+            presence: None,
+            identity: None,
             offer: None,
             pairing: None,
             announced_at: HashMap::new(),
@@ -583,23 +595,55 @@ impl LocalWorkspace {
 
     /// This installation's identity, kept beside the stored devices and made on first
     /// use.
-    fn identity(&self, name: &str) -> Result<DeviceIdentity, String> {
+    fn identity(&mut self, name: &str) -> Result<Arc<DeviceIdentity>, String> {
+        if let Some(identity) = &self.identity {
+            return Ok(identity.clone());
+        }
         let folder = self
             .store
             .path()
             .parent()
             .ok_or("there is no data folder")?;
-        IdentityStore::new(folder)
+        let identity = IdentityStore::new(folder)
             .and_then(|mut store| store.load_or_create(name))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(self.identity.insert(Arc::new(identity)).clone())
+    }
+
+    /// The paired devices: trusted, and known by their certificate's fingerprint.
+    fn paired(&self) -> Vec<DeviceId> {
+        let paired = |d: &&RegisteredDevice| {
+            let id = d.device.id.as_str();
+            d.device.trust == TrustState::Trusted
+                && id.len() == FINGERPRINT_LEN
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        // The first device is this computer.
+        let remote = self.registry.devices().iter().skip(1);
+        remote.filter(paired).map(|d| d.device.id.clone()).collect()
+    }
+
+    /// Answers the paired devices, and nobody else, in place of any earlier answering.
+    fn answer_presence(&mut self) -> Result<(), String> {
+        // The earlier one holds the port.
+        self.presence = None;
+        let name = self.registry.devices()[0].device.name.clone();
+        let identity = self.identity(&name)?;
+        let paired = self.paired();
+        let config = server_config(&identity, &paired).map_err(|e| e.to_string())?;
+        let socket = TcpListener::bind(self.presence_on).map_err(|e| e.to_string())?;
+        let responder = Responder::start(socket, Arc::new(config), PRESENCE_TIMEOUT)
+            .map_err(|e| e.to_string())?;
+        self.presence = Some((responder, paired));
+        Ok(())
     }
 
     /// Starts taking pairing attempts.
     fn listen(&mut self, name: &str) -> Result<(), String> {
         let identity = self.identity(name)?;
         let socket = TcpListener::bind(self.listen_on).map_err(|e| e.to_string())?;
-        let listener = PairingListener::start(socket, Arc::new(identity), PAIRING_TIMEOUT)
-            .map_err(|e| e.to_string())?;
+        let listener =
+            PairingListener::start(socket, identity, PAIRING_TIMEOUT).map_err(|e| e.to_string())?;
         self.listener = Some(listener);
         Ok(())
     }
@@ -659,6 +703,14 @@ impl LocalWorkspace {
         self.store.save(&registry).map_err(|e| e.to_string())?;
         self.registry = registry;
         self.show_devices();
+        if self.presence.as_ref().is_some_and(|p| p.1 != self.paired())
+            && let Err(why) = self.answer_presence()
+        {
+            self.pending.push(Notice {
+                text: format!("Paired devices cannot see that this PC is online: {why}."),
+                kind: EventKind::Err,
+            });
+        }
         Ok(())
     }
 }
@@ -1564,7 +1616,7 @@ impl Workspace for LocalWorkspace {
         let name = self.registry.devices()[0].device.name.clone();
         // Listening first: what is announced must be there to connect to.
         let done = match on {
-            true => self.listen(&name),
+            true => self.listen(&name).and_then(|()| self.answer_presence()),
             false => Ok(()),
         }
         .and_then(|()| {
@@ -1574,6 +1626,7 @@ impl Workspace for LocalWorkspace {
         });
         if done.is_err() || !on {
             self.listener = None;
+            self.presence = None;
             // A request the other computer made ends with the listener.
             if matches!(self.offer, Some((_, None))) {
                 self.offer = None;
@@ -1860,6 +1913,8 @@ mod tests {
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
     use crate::infrastructure::networking::discovery::Discovery;
+    use crate::infrastructure::networking::presence::probe;
+    use crate::infrastructure::networking::secure_channel::client_config;
     use crate::infrastructure::security::pairing::PairingCode;
     use crate::platform::abstraction::PlatformCapability;
     use crate::platform::abstraction::fixture::FixtureAdapter;
@@ -1886,6 +1941,7 @@ mod tests {
     fn in_folder(folder: &Path, mut ws: LocalWorkspace) -> LocalWorkspace {
         // A loopback port of its own: no test listens on the network.
         ws.listen_on = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        ws.presence_on = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         ws.state.settings.store_path = folder.join("packages").display().to_string();
         ws
     }
@@ -2667,6 +2723,75 @@ mod tests {
         drop(taken);
         ws.listen_on = address;
         address
+    }
+
+    fn free_port() -> SocketAddr {
+        let taken = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+        taken.local_addr().expect("address")
+    }
+
+    /// Q-021: paired devices are answered while the switch is on, and nobody else.
+    #[test]
+    fn presence_is_answered_to_paired_devices_while_the_switch_is_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let address = listening(&mut ws);
+        let presence = free_port();
+        ws.presence_on = presence;
+        ws.set_discoverable(true);
+        let peer = DeviceIdentity::generate("Laptop").expect("identity");
+        let theirs = pair_as_client(address, &peer).expect("session");
+        let asked = |peer: &DeviceIdentity| {
+            let config = client_config(peer, &theirs.peer_id).expect("config");
+            probe(presence, Arc::new(config), PRESENCE_TIMEOUT)
+        };
+        assert!(asked(&peer).is_err(), "not paired yet");
+
+        requested(&mut ws);
+        ws.answer_pairing(true);
+        asked(&peer).expect("paired");
+        let stranger = DeviceIdentity::generate("Stranger").expect("identity");
+        assert!(asked(&stranger).is_err());
+
+        // Trust decides, not presence in the list.
+        let paired = ws.registry.clone();
+        let mut device = paired.devices()[1].clone();
+        device.device.trust = TrustState::Untrusted;
+        let mut registry = DeviceRegistry::new("Me", None);
+        registry
+            .load_stored(vec![device], paired.next_manual())
+            .expect("loaded");
+        ws.commit(registry).expect("saved");
+        assert!(asked(&peer).is_err(), "not trusted");
+        ws.commit(paired).expect("saved");
+        asked(&peer).expect("trusted again");
+
+        let id = ws.state().devices[1].id.clone();
+        ws.untrust_device(&id);
+        assert!(asked(&peer).is_err(), "removed");
+
+        ws.set_discoverable(false);
+        TcpListener::bind(presence).expect("the port is free");
+    }
+
+    /// Both ports or neither.
+    #[test]
+    fn a_taken_presence_port_keeps_the_switch_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let address = listening(&mut ws);
+        let held = TcpListener::bind(("127.0.0.1", 0)).expect("held");
+        ws.presence_on = held.local_addr().expect("address");
+
+        assert_eq!(
+            ws.set_discoverable(true).expect("notice").kind,
+            EventKind::Err
+        );
+        assert!(!ws.state().discoverable);
+        assert_eq!(*scan.announced.lock().expect("announced"), None);
+        TcpListener::bind(address).expect("the pairing port is closed again");
     }
 
     fn requested(ws: &mut LocalWorkspace) -> PairingRequest {
