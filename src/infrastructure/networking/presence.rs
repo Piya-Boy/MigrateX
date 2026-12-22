@@ -44,7 +44,14 @@ pub(super) struct Deadline {
     until: Instant,
     /// Once set, each operation has this long instead.
     idle: Option<Duration>,
+    /// Once set, the socket is polled and this flag ends it: Windows leaves a blocked
+    /// read waiting through a `shutdown` from another thread.
+    cancel: Option<Arc<AtomicBool>>,
 }
+
+/// The first and the longest pause of a polled socket with nothing to do.
+const POLL_FIRST: Duration = Duration::from_millis(1);
+const POLL_LAST: Duration = Duration::from_millis(20);
 
 impl Deadline {
     pub(super) fn new(stream: TcpStream, timeout: Duration) -> io::Result<Self> {
@@ -54,6 +61,7 @@ impl Deadline {
             stream,
             until: Instant::now() + timeout,
             idle: None,
+            cancel: None,
         })
     }
 
@@ -61,6 +69,38 @@ impl Deadline {
     /// session whose length the data decides.
     pub(super) fn relax(&mut self, idle: Duration) {
         self.idle = Some(idle);
+    }
+
+    /// From here `cancel`, once true, ends the session within [`POLL_LAST`].
+    pub(super) fn cancel_on(&mut self, cancel: Arc<AtomicBool>) -> io::Result<()> {
+        self.stream.set_nonblocking(true)?;
+        self.cancel = Some(cancel);
+        Ok(())
+    }
+
+    /// Runs `operation` on the polled socket until it can go on, within this
+    /// operation's time.
+    fn polled<T>(
+        &mut self,
+        mut operation: impl FnMut(&mut TcpStream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let until = Instant::now() + self.left()?;
+        let mut pause = POLL_FIRST;
+        loop {
+            let cancelled = self.cancel.as_ref();
+            if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            match operation(&mut self.stream) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                done => return done,
+            }
+            if Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            thread::sleep(pause);
+            pause = (pause * 2).min(POLL_LAST);
+        }
     }
 
     /// The time left, or `TimedOut`.
@@ -79,6 +119,9 @@ impl Deadline {
 
 impl Read for Deadline {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_some() {
+            return self.polled(|stream| stream.read(buf));
+        }
         self.stream.set_read_timeout(Some(self.left()?))?;
         self.stream.read(buf)
     }
@@ -86,6 +129,9 @@ impl Read for Deadline {
 
 impl Write for Deadline {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.cancel.is_some() {
+            return self.polled(|stream| stream.write(buf));
+        }
         self.stream.set_write_timeout(Some(self.left()?))?;
         self.stream.write(buf)
     }
@@ -211,6 +257,24 @@ mod tests {
     use crate::infrastructure::security::device_identity::DeviceIdentity;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// A polled socket still has its time limit, per operation once relaxed.
+    #[test]
+    fn a_polled_socket_with_nothing_to_read_times_out() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let _peer = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        let mut socket = Deadline::new(stream, TIMEOUT).expect("socket");
+        socket.cancel_on(Arc::default()).expect("polled");
+        socket.relax(Duration::from_millis(100));
+        for _ in 0..2 {
+            let started = Instant::now();
+            let read = socket.read(&mut [0]);
+            assert_eq!(read.map_err(|e| e.kind()), Err(io::ErrorKind::TimedOut));
+            assert!(started.elapsed() >= Duration::from_millis(100));
+            assert!(started.elapsed() < TIMEOUT);
+        }
+    }
 
     fn identity(name: &str) -> DeviceIdentity {
         DeviceIdentity::generate(name).expect("test identity")

@@ -10,12 +10,15 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+
+pub mod listener;
 
 use super::pairing_session::readable;
 use super::presence::Deadline;
@@ -77,13 +80,16 @@ pub enum Refusal {
     Version,
     Name,
     TooLarge,
+    /// Another transfer is under way.
+    Busy,
 }
 
 impl Refusal {
-    const ALL: [(Self, &'static str); 3] = [
+    const ALL: [(Self, &'static str); 4] = [
         (Self::Version, "version"),
         (Self::Name, "name"),
         (Self::TooLarge, "too_large"),
+        (Self::Busy, "busy"),
     ];
 
     fn body(self) -> Value {
@@ -143,6 +149,7 @@ impl std::fmt::Display for TransferError {
             Self::Refused(Refusal::Version) => f.write_str("the other PC runs another version"),
             Self::Refused(Refusal::Name) => f.write_str("the other PC refused the name"),
             Self::Refused(Refusal::TooLarge) => f.write_str("the other PC has no room for it"),
+            Self::Refused(Refusal::Busy) => f.write_str("the other PC is taking another transfer"),
             Self::Corrupt => f.write_str("the data did not arrive as it was sent"),
         }
     }
@@ -218,6 +225,24 @@ fn digest(from: &mut impl Read) -> io::Result<(u64, String)> {
     Ok((size, hex))
 }
 
+/// A reader that ends once `cancel` is set: the hash of a large file takes long, and
+/// whoever stops the session waits for it.
+struct Cancellable<'a>(File, &'a AtomicBool);
+
+impl Read for Cancellable<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.0.read(buf)
+    }
+}
+
+/// The SHA-256 of the whole file at `path`, unless `cancel` is set first.
+fn file_digest(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
+    Ok(digest(&mut Cancellable(File::open(path)?, cancel))?.1)
+}
+
 /// Sends `source`, from its beginning, as `name` to the pinned device of `config`
 /// (`secure_channel::client_config`). Succeeds only when the receiver says it holds the
 /// whole, matching stream. A repeated call resumes where an interrupted one stopped.
@@ -288,8 +313,10 @@ pub fn receive(
     config: Arc<ServerConfig>,
     folder: &Path,
     room: u64,
+    session: &mut Session,
 ) -> Result<Received, TransferError> {
-    let socket = Deadline::new(stream, OFFER_TIMEOUT)?;
+    let mut socket = Deadline::new(stream, OFFER_TIMEOUT)?;
+    socket.cancel_on(session.cancel.clone())?;
     let connection = ServerConnection::new(config).map_err(io::Error::other)?;
     let mut tls = StreamOwned::new(connection, socket);
     let body = match read_frame(&mut tls)? {
@@ -312,6 +339,11 @@ pub fn receive(
     if !digest_is_valid {
         return Err(TransferError::Protocol("a malformed digest"));
     }
+    if session.busy.swap(true, Ordering::AcqRel) {
+        return Err(refuse(&mut tls, Refusal::Busy));
+    }
+    // Held until this returns: two sessions would append to one file.
+    let _held = Busy(session.busy.clone());
     let part = folder.join(format!("{}.part", offer.sha256));
     let path = folder.join(format!("{}.stream", offer.sha256));
     // Offered again although it arrived: the sender never read the result. It is
@@ -336,6 +368,7 @@ pub fn receive(
     }
 
     let mut file = OpenOptions::new().append(true).create(true).open(&part)?;
+    session.began = true;
     write_control(&mut tls, ACCEPT, json!({ "offset": held }))?;
     let mut length = held;
     loop {
@@ -362,7 +395,7 @@ pub fn receive(
     file.sync_all()?;
     drop(file);
 
-    if digest(&mut File::open(&part)?)?.1 != offer.sha256 {
+    if file_digest(&part, &session.cancel)? != offer.sha256 {
         fs::remove_file(&part)?;
         write_control(&mut tls, RESULT, json!({ "ok": false }))?;
         close(&mut tls);
@@ -375,6 +408,25 @@ pub fn receive(
         path,
         name: offer.name,
     })
+}
+
+/// What one receiving session shares with whoever serves it.
+#[derive(Default)]
+pub struct Session {
+    /// Held while a transfer is under way, so sessions sharing it take one at a time.
+    pub busy: Arc<AtomicBool>,
+    /// Set to end the session.
+    pub cancel: Arc<AtomicBool>,
+    /// Whether the offer was accepted.
+    pub began: bool,
+}
+
+struct Busy(Arc<AtomicBool>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Tells the sender why its offer is not taken.
@@ -410,12 +462,13 @@ mod tests {
     use std::net::TcpListener;
     use std::thread::{self, JoinHandle};
 
-    struct Pair {
-        client: Arc<ClientConfig>,
-        server: Arc<ServerConfig>,
+    pub(super) struct Pair {
+        pub(super) client: Arc<ClientConfig>,
+        pub(super) server: Arc<ServerConfig>,
+        pub(super) receiver: DeviceIdentity,
     }
 
-    fn pair() -> Pair {
+    pub(super) fn pair() -> Pair {
         let sender = DeviceIdentity::generate("Source").expect("identity");
         let receiver = DeviceIdentity::generate("Destination").expect("identity");
         Pair {
@@ -423,6 +476,7 @@ mod tests {
             server: Arc::new(
                 server_config(&receiver, &[sender.device_id().clone()]).expect("server config"),
             ),
+            receiver,
         }
     }
 
@@ -435,23 +489,23 @@ mod tests {
         let (config, folder) = (pair.server.clone(), folder.to_owned());
         let taken = thread::spawn(move || {
             let (stream, _) = listener.accept()?;
-            receive(stream, config, &folder, room)
+            receive(stream, config, &folder, room, &mut Session::default())
         });
         (address, taken)
     }
 
     /// Larger than several chunks, and no two chunks alike.
-    fn contents() -> Vec<u8> {
+    pub(super) fn contents() -> Vec<u8> {
         (0..CHUNK * 5 + 17).map(|i| (i % 251) as u8).collect()
     }
 
-    fn source(dir: &Path) -> File {
+    pub(super) fn source(dir: &Path) -> File {
         let path = dir.join("source");
         fs::write(&path, contents()).expect("source");
         File::open(path).expect("source")
     }
 
-    fn sha() -> String {
+    pub(super) fn sha() -> String {
         digest(&mut contents().as_slice()).expect("digest").1
     }
 
@@ -465,7 +519,7 @@ mod tests {
     }
 
     /// A TLS client that speaks the frames by hand.
-    fn raw(pair: &Pair, to: SocketAddr) -> StreamOwned<ClientConnection, TcpStream> {
+    pub(super) fn raw(pair: &Pair, to: SocketAddr) -> StreamOwned<ClientConnection, TcpStream> {
         let stream = TcpStream::connect(to).expect("connect");
         stream
             .set_read_timeout(Some(OFFER_TIMEOUT))
@@ -475,7 +529,7 @@ mod tests {
         StreamOwned::new(connection, stream)
     }
 
-    fn offer(size: u64, sha256: &str) -> Offer {
+    pub(super) fn offer(size: u64, sha256: &str) -> Offer {
         Offer {
             version: VERSION,
             name: "Laptop".to_owned(),
@@ -484,7 +538,7 @@ mod tests {
         }
     }
 
-    fn accepted(tls: &mut StreamOwned<ClientConnection, TcpStream>) -> u64 {
+    pub(super) fn accepted(tls: &mut StreamOwned<ClientConnection, TcpStream>) -> u64 {
         let (kind, body) = read_frame(tls).expect("answer");
         assert_eq!(kind, ACCEPT);
         let accept = object(&body, &["offset"]).expect("accept");
@@ -669,6 +723,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_session_does_not_finish_hashing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("held");
+        fs::write(&path, contents()).expect("held");
+        let cancel = AtomicBool::new(false);
+        assert_eq!(file_digest(&path, &cancel).expect("hashed"), sha());
+        cancel.store(true, Ordering::Relaxed);
+        let stopped = file_digest(&path, &cancel).map_err(|e| e.kind());
+        assert_eq!(stopped, Err(io::ErrorKind::ConnectionAborted));
+        assert!(path.exists(), "what arrived stays for the retry");
+    }
+
+    #[test]
     fn a_frame_is_bounded_before_its_body_is_read() {
         let frame = |length: u32, kind: u8| {
             let mut bytes = length.to_be_bytes().to_vec();
@@ -716,6 +783,7 @@ mod tests {
             server: Arc::new(
                 server_config(&receiver, &[member.device_id().clone()]).expect("server config"),
             ),
+            receiver,
         };
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
         assert!(send(address, pair.client.clone(), source(dir.path()), "x").is_err());
