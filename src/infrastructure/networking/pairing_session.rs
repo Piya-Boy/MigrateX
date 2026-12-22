@@ -15,7 +15,7 @@
 //! holds one offer at a time for the human.
 
 use std::io;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -254,17 +254,17 @@ const MAX_NAME_LEN: usize = 64;
 
 /// What one side of a completed pairing session learned about the other.
 ///
-/// Nothing here is trusted yet: the certificate is recorded, not pinned, and
-/// the caller stores trust only after the human confirms that both displayed
+/// Nothing here is trusted yet: `peer_id` is the certificate's fingerprint, not yet
+/// pinned, and the caller stores trust only after the human confirms that both displayed
 /// codes match (`SECURITY.md` §5.2).
 #[derive(Debug)]
 pub struct PairingOffer {
+    /// Where the peer connected from, or was connected to.
+    pub peer_address: IpAddr,
     /// Identity derived from the peer's recorded certificate fingerprint.
     pub peer_id: DeviceId,
     /// The name the peer sent in the name frame.
     pub peer_name: String,
-    /// The peer's certificate DER, for the caller to store on confirmation.
-    pub peer_certificate: Vec<u8>,
     /// The code this side displays; the human compares it with the peer's.
     pub code: PairingCode,
 }
@@ -361,15 +361,23 @@ fn serve(
     identity: &DeviceIdentity,
     timeout: Duration,
 ) -> Result<PairingOffer, PairingSessionError> {
+    let address = stream.peer_addr()?.ip();
     let socket = Deadline::new(stream, timeout)?;
     let conn = rustls::ServerConnection::new(config).map_err(PairingSessionError::Tls)?;
-    finish(conn, socket, identity)
+    finish(conn, socket, address, identity)
 }
 
 /// Connects to `peer` and runs one pairing attempt to the code exchange.
 ///
 /// The client cannot throttle itself — the limit belongs to the listening
 /// side — so this never retries: one attempt, reported or refused.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Discovery page's Pair device calls it in the next slice"
+    )
+)]
 pub fn pair_as_client(
     peer: SocketAddr,
     identity: &DeviceIdentity,
@@ -380,7 +388,7 @@ pub fn pair_as_client(
     let name = ServerName::try_from(PEER_NAME).map_err(|_| PairingSessionError::Wire("name"))?;
     let conn =
         rustls::ClientConnection::new(Arc::new(config), name).map_err(PairingSessionError::Tls)?;
-    finish(conn, stream, identity)
+    finish(conn, stream, peer.ip(), identity)
 }
 
 /// Steps both roles share once a socket exists: complete the handshake,
@@ -389,6 +397,7 @@ pub fn pair_as_client(
 fn finish<C, S, T>(
     conn: C,
     stream: T,
+    peer_address: IpAddr,
     identity: &DeviceIdentity,
 ) -> Result<PairingOffer, PairingSessionError>
 where
@@ -417,9 +426,9 @@ where
         .map_err(PairingSessionError::Tls)?;
     let peer_name = exchange_names(&mut tls, identity.name())?;
     Ok(PairingOffer {
+        peer_address,
         peer_id,
         peer_name,
-        peer_certificate,
         code: PairingCode::from_session_secret(&secret),
     })
 }
@@ -532,8 +541,6 @@ mod tests {
         assert_eq!(server.peer_name, "Laptop");
         assert_eq!(client.peer_id, server_id);
         assert_eq!(&server.peer_id, client_identity.device_id());
-        assert!(!client.peer_certificate.is_empty());
-        assert!(!server.peer_certificate.is_empty());
         assert!(listener.next_offer().is_none(), "once");
     }
 

@@ -94,6 +94,8 @@ pub enum Intent {
     /// Scan the local network for MigrateX devices (`run('disc')`, Scan network / Scan
     /// again). Discovery only lists hosts; it never connects or installs anything.
     StartDiscovery,
+    /// Answer the waiting pairing request: whether both screens show the same code.
+    AnswerPairing(bool),
     /// Turn "Allow this PC to be found" on or off.
     SetDiscoverable(bool),
     /// Drop this discovered host without pairing it (`unfound`, Ignore). Another scan

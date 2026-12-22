@@ -2,14 +2,13 @@
 
 pub mod package_crypto;
 
-// Device pairing primitives (`SECURITY.md` §5, Q-003 2026-12-13). Only the
-// still-gated `secure_channel` consumes `device_identity` so far; both gates
-// are lifted together when the pairing session (item 4) lands.
+// Device pairing primitives (`SECURITY.md` §5, Q-003 2026-12-13), used by the pairing
+// session. What is left unused waits for presence probes and Pair device (item 4).
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "used by the pairing transport (item 4) once it lands"
+        reason = "used by presence and Pair device (item 4) once they land"
     )
 )]
 pub mod device_identity;
@@ -17,19 +16,16 @@ pub mod device_identity;
     not(test),
     expect(
         dead_code,
-        reason = "used by the pairing transport (item 4) once it lands"
+        reason = "used by presence and Pair device (item 4) once they land"
     )
 )]
 pub mod pairing;
 
-// This installation's pairing identity at rest (`SECURITY.md` §5.3, §6.1). The
-// pairing session (item 4) is its consumer; its gate lifts with that slice.
+// This installation's pairing identity at rest (`SECURITY.md` §5.3, §6.1), loaded by the
+// local workspace when it starts to take pairing requests.
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "used by the pairing session (item 4) once it lands"
-    )
+    expect(dead_code, reason = "the rest of its interface is used only by tests")
 )]
 pub mod identity_store;
 

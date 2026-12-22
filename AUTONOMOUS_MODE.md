@@ -278,3 +278,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Local workspace jobs: Validate writes and reads back the package (Q-023) | Completed | merge of feature/validate-writes-package
 2026-12-23 | Local workspace announcing: "Allow this PC to be found" (Q-021 slice) | Completed | merge of feature/allow-this-pc-to-be-found
 2026-12-23 | Local workspace pairing: listener for attempts (Q-021 slice) | Completed | merge of feature/pairing-listener
+2026-12-23 | Local workspace pairing: incoming requests (Q-021 slice) | Completed | merge of feature/incoming-pairing

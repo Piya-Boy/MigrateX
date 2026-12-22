@@ -5,7 +5,7 @@
 use eframe::egui::{Align, CornerRadius, Id, Layout, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::application::services::workspace::{
-    DISCOVERY_STEPS, FoundDevice, RunStatus, WorkspaceState, shown_found,
+    DISCOVERY_STEPS, FoundDevice, PairingRequest, RunStatus, WorkspaceState, shown_found,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -351,20 +351,7 @@ fn pair_modal(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Opt
                     ),
                 ],
             );
-            // The centered code on a `surface2` box: 12px padding, radius 10.
-            let galley = PAIR_CODE.centered(ui, &code, p.text, ui.available_width());
-            let (rect, _) = ui.allocate_exact_size(
-                vec2(ui.available_width(), CODE_PAD + CODE_LINE + CODE_PAD),
-                Sense::hover(),
-            );
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(CODE_RADIUS), p.surface2);
-            // A centered galley is placed by its middle. CSS counts the spacing after
-            // the last digit too, so the digits sit half of it left of center.
-            let middle = rect.center().x - PAIR_CODE.letter_spacing / 2.0;
-            let top = rect.top() + CODE_PAD - galley.rect.min.y;
-            ui.painter().galley(pos2(middle, top), galley, p.text);
-            text::text(ui, typography::T_CAP, p.text3, PAIR_NOTE);
+            code_box(ui, &code);
         });
         overlay::modal_footer(ui, |ui| {
             if Button::new("Codes differ, cancel").show(ui).clicked() {
@@ -388,6 +375,64 @@ fn pair_modal(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Opt
         return Some(Intent::PairDevice(id));
     }
     None
+}
+
+/// The centered code on a `surface2` box (12px padding, radius 10), and the note under it.
+fn code_box(ui: &mut Ui, code: &str) {
+    let p = theme::palette(ui);
+    let galley = PAIR_CODE.centered(ui, code, p.text, ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), CODE_PAD + CODE_LINE + CODE_PAD),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CODE_RADIUS), p.surface2);
+    // A centered galley is placed by its middle. CSS counts the spacing after the last
+    // digit too, so the digits sit half of it left of center.
+    let middle = rect.center().x - PAIR_CODE.letter_spacing / 2.0;
+    let top = rect.top() + CODE_PAD - galley.rect.min.y;
+    ui.painter().galley(pos2(middle, top), galley, p.text);
+    text::text(ui, typography::T_CAP, p.text3, PAIR_NOTE);
+}
+
+/// Another computer's pairing request, in the pair dialog's form. `Some` once the user
+/// answered; closing the dialog any other way is a refusal.
+pub fn incoming_pairing(ui: &mut Ui, request: &PairingRequest) -> Option<bool> {
+    let p = theme::palette(ui);
+    let mut answer = None;
+    let response = overlay::modal(ui.ctx(), Id::unique("incoming-pairing"), false, |ui| {
+        let title = format!("{} wants to pair", request.name);
+        overlay::modal_header(ui, Tone::Info, Icon::Link, &title);
+        overlay::modal_body(ui, |ui| {
+            text::rich(
+                ui,
+                typography::T_MODAL,
+                p.text,
+                &[
+                    Run::plain("It connected from "),
+                    Run::bold(&request.address),
+                    Run::plain(
+                        ". Confirm only if its screen shows this same code. If you did not \
+                         start this, or the codes differ, cancel.",
+                    ),
+                ],
+            );
+            code_box(ui, &request.code);
+        });
+        overlay::modal_footer(ui, |ui| {
+            if Button::new("Codes differ, cancel").show(ui).clicked() {
+                answer = Some(false);
+            }
+            if Button::new("Codes match, pair")
+                .primary()
+                .show(ui)
+                .clicked()
+            {
+                answer = Some(true);
+            }
+        });
+    });
+    answer.or_else(|| response.should_close().then_some(false))
 }
 
 #[cfg(test)]

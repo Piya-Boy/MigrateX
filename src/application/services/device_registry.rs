@@ -161,6 +161,60 @@ impl DeviceRegistry {
         Ok(id)
     }
 
+    /// Records a pairing the human confirmed: `id` is the fingerprint of the peer's
+    /// certificate, which later connections are pinned to (`SECURITY.md` §5.2). A
+    /// device already stored keeps its role; a new one is offline until it is probed.
+    /// The store refuses a whole file over an address that cannot be another device, or
+    /// that two devices share. So such an address is not kept; a device entered by hand
+    /// at this one becomes the paired device; and any other loses it as out of date.
+    pub fn pair(
+        &mut self,
+        id: DeviceId,
+        name: &str,
+        address: Option<Ipv4Addr>,
+        role: DeviceRole,
+    ) -> Result<(), DeviceRegistryError> {
+        if id == local_id() {
+            return Err(DeviceRegistryError::LocalDevice);
+        }
+        let address = address.filter(|a| parse_manual_address(&a.to_string()).is_ok());
+        if address.is_some() {
+            if self.index(&id).is_err()
+                && let Some(entered) = self
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.address == address && d.device.trust == TrustState::Untrusted)
+            {
+                entered.device.id = id.clone();
+            }
+            for other in &mut self.devices {
+                if other.device.id != id && other.address == address {
+                    other.address = None;
+                }
+            }
+        }
+        if let Ok(index) = self.index(&id) {
+            let known = &mut self.devices[index];
+            known.device.name = name.to_owned();
+            known.device.trust = TrustState::Trusted;
+            known.address = address.or(known.address);
+        } else {
+            self.devices.push(RegisteredDevice {
+                device: Device {
+                    id,
+                    name: name.to_owned(),
+                    role,
+                    status: ConnectionStatus::Offline,
+                    trust: TrustState::Trusted,
+                },
+                address,
+                connection: None,
+                capabilities: None,
+            });
+        }
+        Ok(())
+    }
+
     /// Removes a device and its trust ("Remove trust" in the Devices mockup). It must
     /// be paired again to take part in migrations. Packages made from it are not
     /// affected. Devices are only ever removed by this explicit call (`SPEC.md` §5).
@@ -292,6 +346,63 @@ mod tests {
         let id = local.device.id.clone();
         assert_eq!(r.remove(&id), Err(DeviceRegistryError::LocalDevice));
         assert_eq!(r.devices().len(), 1);
+    }
+
+    #[test]
+    fn a_pairing_trusts_the_device_and_keeps_only_a_usable_address() {
+        let mut r = registry();
+        let id = DeviceId::new("ab12").expect("id");
+        let ip = Ipv4Addr::new(192, 168, 1, 30);
+        r.pair(id.clone(), "Laptop", Some(ip), DeviceRole::Source)
+            .expect("paired");
+        let stored = r.get(&id).expect("stored");
+        assert_eq!(stored.device.trust, TrustState::Trusted);
+        assert_eq!(stored.device.status, ConnectionStatus::Offline);
+        assert_eq!(stored.address, Some(ip));
+
+        // Paired again: renamed, the role kept, and the address not lost.
+        r.pair(
+            id.clone(),
+            "Work laptop",
+            Some(Ipv4Addr::LOCALHOST),
+            DeviceRole::Destination,
+        )
+        .expect("paired again");
+        let stored = r.get(&id).expect("stored");
+        assert_eq!(stored.device.name, "Work laptop");
+        assert_eq!(stored.device.role, DeviceRole::Source);
+        assert_eq!(stored.address, Some(ip));
+        assert_eq!(r.devices().len(), 2);
+
+        let this = r.devices()[0].device.id.clone();
+        assert_eq!(
+            r.pair(this, "Me", None, DeviceRole::Source),
+            Err(DeviceRegistryError::LocalDevice)
+        );
+    }
+
+    /// The store refuses two devices at one address.
+    #[test]
+    fn a_pairing_never_leaves_two_devices_at_one_address() {
+        let mut r = registry();
+        let ip = Ipv4Addr::new(192, 168, 1, 30);
+        r.add_manual(manual("Old PC", "192.168.1.30", DeviceRole::Destination))
+            .expect("added");
+        let id = DeviceId::new("ab12").expect("id");
+        r.pair(id.clone(), "Laptop", Some(ip), DeviceRole::Source)
+            .expect("paired");
+        assert_eq!(r.devices().len(), 2, "the entry became the device");
+        let stored = r.get(&id).expect("stored");
+        assert_eq!(stored.device.trust, TrustState::Trusted);
+        assert_eq!(stored.device.role, DeviceRole::Destination);
+        assert_eq!(stored.device.name, "Laptop");
+
+        // The address moved to another computer: the older one stays, without it.
+        let other = DeviceId::new("cd34").expect("id");
+        r.pair(other.clone(), "Desktop", Some(ip), DeviceRole::Source)
+            .expect("paired");
+        assert_eq!(r.get(&id).expect("kept").address, None);
+        assert_eq!(r.get(&other).expect("stored").address, Some(ip));
     }
 
     #[test]

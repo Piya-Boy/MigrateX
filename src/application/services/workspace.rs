@@ -1412,6 +1412,15 @@ pub enum ValidationState {
     Failed,
 }
 
+/// Another computer asking to pair. Nothing is trusted until the user says both screens
+/// show `code` (`SECURITY.md` §5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingRequest {
+    pub name: String,
+    pub address: String,
+    pub code: String,
+}
+
 /// What the Package step asks a validation run to package. The passphrase is borrowed
 /// from the page's cleared buffer and never stored in the state.
 #[derive(Clone, Copy, Default)]
@@ -2037,8 +2046,10 @@ pub struct WorkspaceState {
     /// The last scan itself found no host, as opposed to every one being handled.
     pub found_nothing: bool,
     /// "Allow this PC to be found" is on: this computer announces its name on the local
-    /// network (Q-021). Off at every start and never saved.
+    /// network and takes pairing requests (Q-021). Off at every start and never saved.
     pub discoverable: bool,
+    /// The pairing request waiting for the user. One at a time.
+    pub pairing_request: Option<PairingRequest>,
     /// Recovery's checkpoint validation (`sims.rec`).
     pub checkpoint_validation: JobRun,
     /// The destination verification (`sims.verify`): one result revealed a second.
@@ -2256,9 +2267,14 @@ pub trait Workspace {
     /// hosts; it never connects or installs anything.
     fn start_discovery(&mut self);
 
-    /// Turns announcing this computer's name on the local network on or off (Q-021).
-    /// Stays off, with a notice saying why, when it cannot announce.
+    /// Turns announcing this computer's name on the local network, and taking pairing
+    /// requests, on or off (Q-021). Stays off, with a notice saying why, when it cannot
+    /// do both.
     fn set_discoverable(&mut self, on: bool) -> Option<Notice>;
+
+    /// Answers the waiting pairing request: `true` only when the user saw the same code
+    /// on both screens, which stores the trust.
+    fn answer_pairing(&mut self, matches: bool) -> Option<Notice>;
 
     /// Drops discovered host `id` without pairing it (`unfound`, Ignore). Another scan
     /// finds it again.
@@ -2639,6 +2655,7 @@ mod tests {
             found: vec![],
             found_nothing: false,
             discoverable: false,
+            pairing_request: None,
             backups: vec![],
             exports: vec![],
             importable: vec![],
