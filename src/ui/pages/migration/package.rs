@@ -2,8 +2,8 @@
 //! structure, and compression; the passphrase its encryption key comes from; whether
 //! secrets go in; and a summary of what the package will hold.
 //!
-//! The passphrase stays in this page's state, never in the workspace's DTOs, an intent,
-//! or a notice. It is cleared from memory when replaced or dropped (`SECURITY.md` §6).
+//! The passphrase stays in this page's state: a validation run borrows it for the call,
+//! and it is never stored in the workspace's state, an intent, or a notice. It is cleared from memory when replaced or dropped (`SECURITY.md` §6).
 
 use std::fmt;
 
@@ -313,7 +313,10 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
         "package",
         CARD_GAP,
         |ui| {
-            package_card(ui, form);
+            // What the package is made from changed: an earlier run's package is stale.
+            if package_card(ui, form) {
+                intent = Some(Intent::ResetValidation);
+            }
             if let Some(asked) = encryption_card(ui, form) {
                 intent = Some(asked);
             }
@@ -344,7 +347,8 @@ pub(super) fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> 
 
 /// Package: the name with its help, then Structure and Compression side by side (`.g2`),
 /// or stacked when two 320px columns do not fit.
-fn package_card(ui: &mut Ui, form: &mut PackageForm) {
+fn package_card(ui: &mut Ui, form: &mut PackageForm) -> bool {
+    let before = (form.name.clone(), form.structure, form.compression);
     titled(ui, "Package", |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, BODY_GAP);
         let problem = form.name_problem();
@@ -408,6 +412,7 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm) {
         form.structure = STRUCTURES[structure].0;
         form.compression = COMPRESSIONS[compression].0;
     });
+    before != (form.name.clone(), form.structure, form.compression)
 }
 
 /// Encryption: always on; the passphrase with Show and Generate, its strength meter,
@@ -440,7 +445,7 @@ fn encryption_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
                     let input = ui.available_width() - buttons - 2.0 * ROW_GAP;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = ROW_GAP;
-                        Input::new(
+                        let typed = Input::new(
                             form.passphrase.text_mut(),
                             "Passphrase (at least 12 characters)",
                         )
@@ -448,6 +453,9 @@ fn encryption_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
                         .password(!form.show)
                         .width(input)
                         .show(ui);
+                        if typed.changed() {
+                            intent = Some(Intent::ResetValidation);
+                        }
                         if toggle.show(ui).clicked() {
                             form.show = !form.show;
                         }
