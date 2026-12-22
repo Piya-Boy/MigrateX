@@ -4,7 +4,7 @@
 //! follows the focused job, `focus`), and Export writes nothing: it says what it would
 //! generate (item 14 owns the formats).
 
-use eframe::egui::{Align, Frame, Layout, Margin, Response, Role, Ui, WidgetInfo, vec2};
+use eframe::egui::{Align, Frame, Layout, Margin, Role, Ui, WidgetInfo, vec2};
 
 use crate::application::services::workspace::{
     CatalogItem, EventKind, ItemOutcome, JobResult, JobStatus, PackageSummary, ResultCounts,
@@ -160,19 +160,21 @@ fn job_select(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = FIELD_GAP;
         text::text(ui, typography::T_LABEL, p.text2, "Job");
-        let response = form::select(ui, "rp-job", &mut picked, &options, Some(width), true);
-        name(&response, Role::ComboBox, "Job");
+        let response = form::select(
+            ui,
+            "rp-job",
+            "Job",
+            &mut picked,
+            &options,
+            Some(width),
+            true,
+        );
         if response.changed()
             && let Some(job) = ws.jobs.get(picked)
         {
             *intent = Some(Intent::FocusJob(job.id.clone()));
         }
     });
-}
-
-/// Names a control whose visible label is separate or absent, with its role.
-fn name(response: &Response, role: Role, label: &str) {
-    response.widget_info(|| WidgetInfo::labeled(role, true, label));
 }
 
 /// Summary (`t.summary`): the five count tiles, the outcome callout, and the job card.
@@ -540,7 +542,8 @@ fn audit(ui: &mut Ui, view: &mut ReportsView, ws: &WorkspaceState) {
             .search()
             .width(SEARCH_WIDTH)
             .show(ui);
-        name(&search, Role::TextInput, "Filter the audit log");
+        // The box paints its own placeholder, so egui has no name for it.
+        search.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Filter the audit log"));
         text::text(
             ui,
             typography::T_CAP,
@@ -621,8 +624,15 @@ fn export(
                 ui.set_max_width(EXPORT_MAX - 2.0 * CARD_PADDING);
                 ui.spacing_mut().item_spacing.y = 14.0;
                 form::field(ui, &[Run::plain("Format")], |ui| {
-                    let format = form::select(ui, "rp-fmt", &mut view.format, &FORMATS, None, true);
-                    name(&format, Role::ComboBox, "Format");
+                    form::select(
+                        ui,
+                        "rp-fmt",
+                        "Format",
+                        &mut view.format,
+                        &FORMATS,
+                        None,
+                        true,
+                    );
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;

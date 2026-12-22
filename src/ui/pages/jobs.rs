@@ -212,6 +212,7 @@ pub fn show(ui: &mut Ui, view: &mut JobsView, ws: &WorkspaceState) -> Option<Int
             let select = form::select(
                 ui,
                 "jobs-parallel",
+                PARALLEL_LABEL,
                 &mut picked,
                 &PARALLEL,
                 Some(PARALLEL_WIDTH),
@@ -273,6 +274,7 @@ fn history_bar(ui: &mut Ui, view: &mut JobsView) {
             form::select(
                 ui,
                 "jobs-filter",
+                "Status",
                 &mut view.filter,
                 &STATUS_FILTER,
                 Some(width),

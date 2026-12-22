@@ -276,6 +276,7 @@ fn toolbar(ui: &mut Ui, view: &mut ItemsView, items: &[CatalogItem]) {
                     form::select(
                         ui,
                         "item-support",
+                        "Support",
                         &mut view.support,
                         &SUPPORT_OPTIONS,
                         Some(SUPPORT_WIDTH),

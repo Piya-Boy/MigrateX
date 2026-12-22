@@ -165,6 +165,7 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
                     if form::select(
                         ui,
                         "device-details-picker",
+                        "Device",
                         &mut picked,
                         &names,
                         Some(width),
