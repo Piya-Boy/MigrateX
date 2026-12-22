@@ -6,8 +6,8 @@
 //! Every reply is read with the bounds and checks of the message layer, a call ends by
 //! its timeout even when the plugin stops reading, and anything but the awaited reply or
 //! a notification (which is ignored) stops the plugin. The host offers plugins no
-//! methods, so a plugin that declares access to files, the network or devices is not
-//! started.
+//! methods, and a contained process can start none of its own, so a plugin that
+//! declares access to files, the network, devices or processes is not started.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -62,7 +62,8 @@ impl fmt::Display for HostError {
                     PermissionKind::FilesystemAccess => "files",
                     PermissionKind::NetworkAccess => "the network",
                     PermissionKind::DeviceAccess => "devices",
-                    PermissionKind::ProcessExecution | PermissionKind::ResourceUsage => "that",
+                    PermissionKind::ProcessExecution => "other programs",
+                    PermissionKind::ResourceUsage => "that",
                 };
                 write!(f, "plugins cannot be given access to {access} yet")
             }
@@ -120,14 +121,12 @@ impl PluginHost {
         if plugin.runtime() != PluginRuntime::ExternalProcess {
             return Err(HostError::NotAProcess);
         }
-        let mut child_processes = false;
-        for permission in plugin.permissions() {
-            match permission.kind {
-                PermissionKind::ProcessExecution => child_processes = true,
-                // The limits always apply.
-                PermissionKind::ResourceUsage => {}
-                kind => return Err(HostError::Unavailable(kind)),
-            }
+        // The limits always apply; nothing else can be given to a contained process.
+        if let Some(permission) = plugin
+            .permissions()
+            .find(|p| p.kind != PermissionKind::ResourceUsage)
+        {
+            return Err(HostError::Unavailable(permission.kind));
         }
         if !program.is_absolute() {
             return Err(HostError::UnsafeProgram);
@@ -160,7 +159,6 @@ impl PluginHost {
                 program: &target,
                 storage: folder,
                 limits: plugin.limits(),
-                child_processes,
             })
             .map_err(HostError::Start)?;
         // Dropping the guard stops the process, also when this fails.
@@ -353,16 +351,20 @@ fn main() {
                     ("read_through_link", std::fs::read("link/secret.txt").is_ok()),
                     ("write_program_folder",
                         std::fs::write(own.with_file_name("new"), "x").is_ok()),
-                    ("connect_loopback", std::net::TcpStream::connect_timeout(
-                        &([127, 0, 0, 1], port).into(), Duration::from_secs(3)).is_ok()),
-                    ("start_process", std::process::Command::new(&own)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .spawn().map(|mut c| c.kill()).is_ok()),
+                    // Without network access even starting sockets fails, which std
+                    // reports by panicking.
+                    ("connect_loopback", std::panic::catch_unwind(|| std::net::TcpStream::connect_timeout(
+                        &([127, 0, 0, 1], port).into(), Duration::from_secs(3)).is_ok()).unwrap_or(false)),
                 ];
                 let fields: Vec<String> =
                     results.iter().map(|(name, ok)| format!("\"{name}\":{ok}")).collect();
-                reply(id, format!("{{{}}}", fields.join(",")))
+                // Why starting a process failed: 367 is Windows' own "blocked". The
+                // standard handles are inherited, so that nothing else is in the way.
+                let blocked = match std::process::Command::new(&own).spawn() {
+                    Ok(mut child) => child.kill().map_or(0, |()| 0),
+                    Err(e) => e.raw_os_error().unwrap_or(-1),
+                };
+                reply(id, format!("{{{},\"start_process\":{blocked}}}", fields.join(",")))
             }
             "notify" => format!(
                 "{{\"jsonrpc\":\"2.0\",\"method\":\"progress\"}}\r\n{}\r",
@@ -379,16 +381,6 @@ fn main() {
                 let _ = writeln!(out, r#"{{"jsonrpc":"2.0","method":"tick"}}"#);
             },
             "exit" => return,
-            "spawn" => {
-                std::fs::write("beat", "").unwrap();
-                std::process::Command::new(std::env::current_exe().unwrap())
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .spawn()
-                    .unwrap();
-                std::thread::sleep(forever);
-                return;
-            }
             _ => {
                 std::thread::sleep(forever);
                 return;
@@ -473,7 +465,7 @@ fn main() {
     /// what the host asked for and whether it let go of the guard.
     #[derive(Default)]
     struct FakeContainer {
-        asked: std::sync::Mutex<Option<(String, ResourceLimits, bool)>>,
+        asked: std::sync::Mutex<Option<(String, ResourceLimits)>>,
         released: Arc<AtomicBool>,
     }
 
@@ -489,11 +481,7 @@ fn main() {
 
     impl ProcessContainer for FakeContainer {
         fn launch(&self, launch: &Launch<'_>) -> io::Result<Contained> {
-            *self.asked.lock().expect("asked") = Some((
-                launch.plugin_id.to_owned(),
-                launch.limits,
-                launch.child_processes,
-            ));
+            *self.asked.lock().expect("asked") = Some((launch.plugin_id.to_owned(), launch.limits));
             let mut child = Command::new(launch.program)
                 .current_dir(launch.storage)
                 .stdin(Stdio::piped())
@@ -666,8 +654,9 @@ fn main() {
             PermissionKind::FilesystemAccess,
             PermissionKind::NetworkAccess,
             PermissionKind::DeviceAccess,
+            PermissionKind::ProcessExecution,
         ] {
-            let asks = plugin_named("asks", &[PermissionKind::ProcessExecution, kind]);
+            let asks = plugin_named("asks", &[PermissionKind::ResourceUsage, kind]);
             assert!(
                 matches!(start(&asks, fake()), Some(HostError::Unavailable(k)) if k == kind),
                 "{kind:?}"
@@ -707,7 +696,7 @@ fn main() {
         )
         .expect("start");
         let asked = container.asked.lock().expect("asked").clone();
-        assert_eq!(asked, Some(("fake".to_owned(), plugin.limits(), false)));
+        assert_eq!(asked, Some(("fake".to_owned(), plugin.limits())));
         call(&mut host, "echo").expect("echo");
         assert!(!released());
         // While the host still exists: what the plugin started must not outlive this.

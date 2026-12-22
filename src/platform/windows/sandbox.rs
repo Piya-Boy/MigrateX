@@ -3,7 +3,8 @@
 //! code (ADR 0003, amended).
 //!
 //! The container denies by default: the process reaches only what is granted to its
-//! identity or to all application packages, and has no network.
+//! identity or to restricted application packages, has no network, and may not start
+//! processes.
 #![expect(
     unsafe_code,
     reason = "Win32 AppContainer, access rights and process calls through windows-sys (ADR 0003)"
@@ -39,12 +40,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 
 use super::{WindowsAdapter, job};
@@ -52,6 +54,10 @@ use crate::platform::abstraction::{Contained, Launch, ProcessContainer};
 
 /// `winbase.h`: the new process may not create processes. `windows-sys` lacks it.
 const CHILD_PROCESS_RESTRICTED: u32 = 1;
+
+/// `winbase.h`: opt out of what Windows opens to all application packages (a "less
+/// privileged" AppContainer). Without it the process can read the user's registry.
+const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
 
 /// How long stopping waits for the process to be gone.
 const STOP_WAIT_MS: u32 = 5_000;
@@ -111,20 +117,19 @@ pub(super) fn start(launch: &Launch<'_>, job: &OwnedHandle) -> io::Result<Contai
     };
     let jobs: [HANDLE; 1] = [job.as_raw_handle()];
     let child_policy = CHILD_PROCESS_RESTRICTED;
-    let mut attributes = Attributes::new(4)?;
+    let packages_policy = ALL_APPLICATION_PACKAGES_OPT_OUT;
+    let mut attributes = Attributes::new(5)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
+    attributes.set(
+        PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+        &packages_policy,
+    )?;
     // In the job from its first moment, so it never runs without the limits.
     attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
-    // A process that may not create processes cannot get a console either, since the
-    // console host is one, so it is detached. One that may create them gets a hidden
-    // console, which its console programs share instead of opening windows.
-    let console = if launch.child_processes {
-        CREATE_NO_WINDOW
-    } else {
-        attributes.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
-        DETACHED_PROCESS
-    };
+    // No processes of its own: in this container they fail to start anyway, and a
+    // permission for one named program could not be held to that program.
+    attributes.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
 
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb =
@@ -155,7 +160,8 @@ pub(super) fn start(launch: &Launch<'_>, job: &OwnedHandle) -> io::Result<Contai
             ptr::null(),
             ptr::null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | console,
+            // Detached: a console would need the console host, a process of its own.
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
             environment.as_ptr().cast(),
             folder.as_ptr(),
             &startup.StartupInfo,
@@ -338,10 +344,13 @@ impl Attributes {
         // SAFETY: a null list asks for the size, which the call writes.
         unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size) };
         // Words, for the alignment the list needs.
-        let mut list = Self(vec![0; size.div_ceil(size_of::<usize>())]);
+        let mut words = vec![0_usize; size.div_ceil(size_of::<usize>())];
         // SAFETY: the buffer holds at least `size` bytes.
-        check(unsafe { InitializeProcThreadAttributeList(list.list(), count, 0, &mut size) })?;
-        Ok(list)
+        check(unsafe {
+            InitializeProcThreadAttributeList(words.as_mut_ptr().cast(), count, 0, &mut size)
+        })?;
+        // Only an initialised list is ever deleted.
+        Ok(Self(words))
     }
 
     fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -367,7 +376,7 @@ impl Attributes {
 
 impl Drop for Attributes {
     fn drop(&mut self) {
-        // SAFETY: the list was initialised, or is zeroed memory, which the call ignores.
+        // SAFETY: `new` returns only initialised lists.
         unsafe { DeleteProcThreadAttributeList(self.list()) };
     }
 }
@@ -531,7 +540,8 @@ mod tests {
                 "read_through_link": false,
                 "write_program_folder": false,
                 "connect_loopback": false,
-                "start_process": false,
+                // `ERROR_CHILD_PROCESS_BLOCKED`.
+                "start_process": 367,
             })
         );
         let names = call(&mut host, "env");
@@ -571,25 +581,73 @@ mod tests {
     }
 
     #[test]
-    fn a_permitted_plugin_starts_processes_that_end_with_it() {
+    fn a_plugin_that_times_out_is_ended() {
         let installed = install();
-        let plugin = unique(&[PermissionKind::ProcessExecution]);
-        let mut host = start(&installed, &plugin, Duration::from_secs(5)).expect("start");
-        call(&mut host, "echo");
-        let method = Method::new("spawn").expect("method");
-        let error = host.call(&method, None).expect_err("hangs");
+        // With this file present the plugin writes to it instead of answering.
+        let beat = installed.storage.join("beat");
+        fs::write(&beat, "").expect("marker");
+        let mut host = start(&installed, &unique(&[]), Duration::from_secs(5)).expect("start");
+        let method = Method::new("echo").expect("method");
+        let error = host.call(&method, None).expect_err("never answers");
         assert!(matches!(error, HostError::Timeout), "{error}");
         // The host still exists: stopping the plugin is what ended its process.
-        let length = || {
-            fs::metadata(installed.storage.join("beat"))
-                .expect("beat")
-                .len()
-        };
+        let length = || fs::metadata(&beat).expect("beat").len();
         thread::sleep(Duration::from_millis(200));
         let stopped = length();
         assert!(stopped > 0, "the plugin's process never ran");
         thread::sleep(Duration::from_millis(500));
         assert_eq!(length(), stopped, "it is still running");
+    }
+
+    /// The parent must not keep the child's ends of the pipes, or the end of the
+    /// plugin's output would never be seen.
+    #[test]
+    fn a_plugin_that_exits_is_seen_to_have_ended() {
+        let installed = install();
+        let mut host = start(&installed, &unique(&[]), TIMEOUT).expect("start");
+        let method = Method::new("exit").expect("method");
+        let error = host.call(&method, None).expect_err("gone");
+        assert!(matches!(error, HostError::Closed), "{error}");
+    }
+
+    /// A plugin that answers whether it could open the user's environment variables in
+    /// the registry. It lives here because it needs `unsafe` code.
+    const REGISTRY_PROBE: &str = r##"
+use std::io::{BufRead, Write};
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(key: isize, sub: *const u16, options: u32, access: u32, out: *mut isize) -> u32;
+}
+
+fn main() {
+    let name: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let mut key = 0;
+    // HKEY_CURRENT_USER, KEY_READ.
+    let status = unsafe { RegOpenKeyExW(-2147483647, name.as_ptr(), 0, 0x20019, &mut key) };
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).unwrap();
+    println!(r#"{{"jsonrpc":"2.0","id":1,"result":{}}}"#, status == 0);
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().lock().read_line(&mut line).unwrap();
+}
+"##;
+
+    #[test]
+    fn a_plugin_cannot_read_the_users_registry() {
+        let installed = install();
+        let source = installed.dir.path().join("probe.rs");
+        fs::write(&source, REGISTRY_PROBE).expect("source");
+        let built = Command::new("rustc")
+            .arg("--edition=2024")
+            .arg("-o")
+            .arg(&installed.program)
+            .arg(&source)
+            .status()
+            .expect("rustc runs");
+        assert!(built.success(), "the probe builds");
+        let mut host = start(&installed, &unique(&[]), TIMEOUT).expect("start");
+        assert_eq!(call(&mut host, "registry"), json!(false));
     }
 
     #[test]
@@ -641,7 +699,6 @@ mod tests {
             program: &program,
             storage: &installed.storage,
             limits: unique(&[]).limits(),
-            child_processes: false,
         };
         assert!(super::start(&launch, &OwnedHandle::from(file)).is_err());
         // Nothing is running the program, so it can be removed.

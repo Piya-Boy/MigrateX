@@ -76,5 +76,6 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 
 - `unsafe` code may also live in `src/platform/windows/sandbox.rs`: the container profile (`CreateAppContainerProfile`, `DeriveAppContainerSidFromAppContainerName`, `DeleteAppContainerProfile`, `FreeSid`), access rights on the plugin's folders (`GetNamedSecurityInfoW`, `SetEntriesInAclW`, `SetNamedSecurityInfoW`, `LocalFree`), and the process (`SetHandleInformation`, the attribute list calls, `CreateProcessW`, `WaitForSingleObject`).
 - The process now joins its job at creation, so `job.rs` no longer assigns, snapshots or resumes threads; `Win32_System_Diagnostics_ToolHelp` is removed.
+- A test in `sandbox.rs` compiles a small probe that declares `RegOpenKeyExW` itself, to check that a plugin cannot read the registry.
 - One `unsafe impl Send`: the container owns the memory its SID pointer refers to.
 - Added `windows-sys` features: `Win32_Security_Authorization`, `Win32_Security_Isolation`.

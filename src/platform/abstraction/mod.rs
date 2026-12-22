@@ -145,8 +145,6 @@ pub struct Launch<'a> {
     /// The plugin's storage folder, its working directory and the one it may write.
     pub storage: &'a Path,
     pub limits: ResourceLimits,
-    /// Whether it may start processes of its own.
-    pub child_processes: bool,
 }
 
 /// A running, contained process and its standard input and output.
@@ -158,8 +156,8 @@ pub struct Contained {
     pub guard: Box<dyn Send>,
 }
 
-/// Starts a plugin's process cut off from the user's files and network, within its CPU
-/// and memory limits (`SECURITY.md` §9.1, §9.3, ADR 0006).
+/// Starts a plugin's process cut off from the user's files, registry and network,
+/// unable to start other processes, within its CPU and memory limits (`SECURITY.md` §9.1, §9.3, ADR 0006).
 pub trait ProcessContainer {
     /// Starts the program with no arguments and none of the host's environment beyond
     /// what the OS needs. It never runs uncontained: if containment cannot be set up,
