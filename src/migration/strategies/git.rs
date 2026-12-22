@@ -166,6 +166,21 @@ pub fn collect(profile: &Path) -> GitConfig {
             sensitive,
         });
     }
+    // A file reached by an include was first listed as one Git does not read by itself.
+    let read: Vec<&str> = found.files.iter().map(|f| f.path.as_str()).collect();
+    found.skipped.retain(|s| {
+        s.why != Left::NotListed || !read.iter().any(|r| r.eq_ignore_ascii_case(&s.path))
+    });
+    // Git's own credential store beside the profile: said to be there, never opened.
+    let stored = ".git-credentials";
+    if fs::symlink_metadata(profile.join(stored)).is_ok()
+        && !found.skipped.iter().any(|s| s.path == stored)
+    {
+        found.skipped.push(Skipped {
+            path: stored.to_owned(),
+            why: Left::Credentials,
+        });
+    }
     found
 }
 
@@ -273,6 +288,12 @@ fn resolve(target: &str, from: &str, profile: &Path) -> Result<String, Left> {
     if parts.iter().any(|part| is_credentials(part)) {
         return Err(Left::Credentials);
     }
+    // The main file is read whether or not it is included.
+    if let [only] = parts[..]
+        && only.eq_ignore_ascii_case(MAIN_FILE)
+    {
+        return Ok(MAIN_FILE.to_owned());
+    }
     // A short name such as `CREDEN~1` would open the credential store.
     if !inside || parts.iter().any(|part| part.contains('~')) {
         return Err(Left::OutsideFolder);
@@ -285,10 +306,12 @@ fn resolve(target: &str, from: &str, profile: &Path) -> Result<String, Left> {
 
 /// A token written out, under whatever key.
 fn has_token(text: &str) -> bool {
-    const STARTS: [&str; 7] = [
+    const STARTS: [&str; 9] = [
         "ghp_",
         "gho_",
         "ghs_",
+        "ghu_",
+        "ghr_",
         "github_pat_",
         "glpat-",
         "Bearer ",
@@ -297,17 +320,25 @@ fn has_token(text: &str) -> bool {
     STARTS.iter().any(|start| text.contains(start))
 }
 
+/// Git settings whose names look like a secret's and are not: a program, a key's
+/// identifier, a display choice. Their values are still checked.
+const PLAIN_KEYS: [&str; 6] = [
+    "askPass",
+    "signingKey",
+    "showAuthor",
+    "author",
+    "sshKeyCommand",
+    "keepSession",
+];
+
 /// Whether the setting `key` = `value` may hold a secret.
 fn secret_setting(key: &str, value: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    // Git's names for secrets. The environment-variable name rule is too wide here:
-    // it would take `signingKey`, a key's identifier, and `showAuthor`.
-    let named = (key.contains("pass") && key != "askpass")
-        || ["token", "secret", "extraheader", "authorization", "cookie"]
-            .iter()
-            .any(|part| key.contains(part));
-    let proxy = key.contains("proxy") && value.contains('@');
-    named || proxy || may_hold_secret("", value) || has_token(value)
+    let lower = key.to_ascii_lowercase();
+    let plain = PLAIN_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key));
+    let header = lower.contains("extraheader");
+    let proxy = lower.contains("proxy") && value.contains('@');
+    let name = if plain { "" } else { key };
+    header || proxy || may_hold_secret(name, value) || has_token(value)
 }
 
 /// Whether a configuration file may hold a secret, and the files it includes. Anything
@@ -330,7 +361,7 @@ fn inspect(text: &str) -> (bool, Vec<String>) {
             // A subsection can be a URL with its token: `[url "https://user:x@host/"]`.
             sensitive |= may_hold_secret("", inside) || has_token(inside);
             section = inside
-                .split([' ', '.', '"'])
+                .split(|c: char| c.is_whitespace() || c == '.' || c == '"')
                 .next()
                 .unwrap_or_default()
                 .to_ascii_lowercase();
@@ -339,8 +370,10 @@ fn inspect(text: &str) -> (bool, Vec<String>) {
                 continue;
             }
         }
-        // A trailing backslash continues the value on the next line.
-        while line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
+        // A trailing backslash continues the value on the next line, but not one inside
+        // a comment.
+        while !has_comment(&line) && line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+        {
             line.pop();
             line.push_str(lines.next().unwrap_or_default());
         }
@@ -373,6 +406,22 @@ fn header_end(header: &str) -> Option<usize> {
             _ => {}
         }
         None
+    })
+}
+
+/// Whether a comment starts in `line`, outside quotes.
+fn has_comment(line: &str) -> bool {
+    let mut quoted = false;
+    let mut escaped = false;
+    line.chars().any(|c| {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => quoted = !quoted,
+            '#' | ';' => return !quoted,
+            _ => {}
+        }
+        false
     })
 }
 

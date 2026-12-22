@@ -58,6 +58,7 @@ fn the_named_files_are_read_and_the_rest_of_the_folder_is_only_listed() {
         ]
     );
     assert!(found.files.iter().all(|f| !f.sensitive), "{found:?}");
+    assert_eq!(why(&found, ".git-credentials"), Some(Left::Credentials));
     assert_eq!(
         why(&found, ".config/git/credentials"),
         Some(Left::Credentials)
@@ -81,6 +82,12 @@ fn a_setting_that_may_hold_a_secret_marks_the_file() {
         "[http]\n proxy = me:abc@proxy:8080\n",
         "[github]\n token = abc\n",
         "[x]\n clientSecret = abc\n",
+        "[x]\n apiKey = abc\n",
+        "[x]\n privateKey = abc\n",
+        "[a]\n b = c ; C:\\dir\\\n token = abc\n",
+        "[x]\n y = ghu_0123456789\n",
+        "[x]\n y = ghr_0123456789\n",
+        "[core]\n askPass = https://me:abc@host\n",
         "[alias]\n p = !curl -H 'Authorization: Bearer abc' x\n",
         "[x]\n y = ghp_0123456789\n",
         "[core]\n editor = \"unclosed\n",
@@ -95,7 +102,7 @@ fn a_setting_that_may_hold_a_secret_marks_the_file() {
     for text in [
         "",
         "# a comment\n; another\n[core]\n askPass = /bin/ask # not a secret\n bare\n",
-        "[alias]\n lg = log --format='%h #%s' \\\n  --graph\n",
+        "[alias]\n lg = log --format=\"%h #%s\" \\\n  --graph\n",
         "[credential]\n helper = manager\n",
         "[user]\n signingKey = ABCD1234\n[blame]\n showAuthor = true\n",
         "\u{feff}[core] eol = lf\n[include]\n",
@@ -172,6 +179,34 @@ fn includes_are_followed_only_inside_the_folder() {
         assert_eq!(why(&found, path), Some(expected), "{path}");
     }
     assert!(found.files[1].sensitive, "the included file's own setting");
+    let read = paths(&found);
+    let left: Vec<&str> = found.skipped.iter().map(|s| s.path.as_str()).collect();
+    assert!(left.iter().all(|path| !read.contains(path)), "{left:?}");
+
+    // Including the main file back is nothing left out.
+    put(
+        home.path(),
+        ".config/git/config",
+        "[include]\n path = ~/.gitconfig\n path = ../../.GITCONFIG\n",
+    );
+    let found = collect(home.path());
+    assert_eq!(why(&found, "~/.gitconfig"), None);
+    assert_eq!(why(&found, "../../.GITCONFIG"), None);
+}
+
+#[test]
+fn a_section_name_ends_at_any_white_space() {
+    let home = profile();
+    put(
+        home.path(),
+        ".gitconfig",
+        "[includeIf\t\"gitdir:~/w/\"]\n path = .config/git/work\n",
+    );
+    put(home.path(), ".config/git/work", "[a]\n b = 1\n");
+    assert_eq!(
+        paths(&collect(home.path())),
+        [".gitconfig", ".config/git/work"]
+    );
 }
 
 #[test]
