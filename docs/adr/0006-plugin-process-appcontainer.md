@@ -1,6 +1,6 @@
 # ADR 0006: Run Plugin Processes in an AppContainer
 
-- Status: Accepted (autonomous loop, `AUTONOMOUS_MODE.md` §3). Not implemented yet.
+- Status: Accepted (autonomous loop, `AUTONOMOUS_MODE.md` §3). Implemented 2026-12-22 in `src/platform/windows/sandbox.rs`.
 - Date: 2026-12-22
 
 ## Context
@@ -13,6 +13,7 @@ Start each plugin process as an AppContainer with no capabilities, through `Crea
 
 - **Identity.** One container per plugin: `MigrateX.Plugin.` followed by 48 hexadecimal characters of the SHA-256 of the plugin id (64 characters, the documented maximum). The id itself may not fit the allowed characters or length.
 - **Profile.** `CreateAppContainerProfile` before the launch (an existing one is reused), `DeleteAppContainerProfile` after the process tree has ended and when the plugin is uninstalled. The profile is required, and it gives the plugin a second writable folder under `%LOCALAPPDATA%\Packages`; deleting it keeps plugin data in isolated storage.
+- **Storage links.** A plugin can write its storage folder, so it could turn it into a junction and have the next start grant rights at the target. The host refuses a storage folder that is a link. A junction inside the storage folder is not followed by the grant (tested).
 - **Files.** The container's SID gets modify rights on the plugin's storage folder and read and execute rights on its program folder, which is a different folder. MigrateX changes access rights only on folders it owns, never on user files.
 - **Launch.** Attribute list with the security capabilities, the job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), and a handle list holding only the three standard handles (stderr to `NUL`). The job list puts the process in the job at creation, so the suspended start and the thread snapshot of ADR 0003 go away.
 - **Environment.** `SystemRoot` and `LOCALAPPDATA` only. Windows redirects `LOCALAPPDATA`, `TEMP` and `TMP` into the profile.
@@ -53,6 +54,7 @@ Also measured:
 - `ProcessContainer` can no longer take a `std::process::Command`: it takes a launch description and returns the pipes and a handle that can kill and wait.
 - A plugin program must be self-contained or keep what it loads in its program folder or in places open to application packages. An interpreter installed in the user's profile will not start.
 - A regular AppContainer still reads what Windows opens to all application packages, such as system files. Registry access and other drives were not measured.
-- One running process per plugin, since the profile is shared by its name.
+- One running process per plugin, since the profile is shared by its name. This is enforced within one MigrateX process, not across two.
+- A crash leaves the profile behind; the next start reuses it. Removing it on uninstall is for the uninstall step, which does not exist yet.
 - No new crate. `windows-sys` gains the features these calls need; `Win32_System_Diagnostics_ToolHelp` is removed.
 - Tests create real profiles in the user's account, with unique names, and delete them.

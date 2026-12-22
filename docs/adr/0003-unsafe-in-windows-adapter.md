@@ -71,3 +71,10 @@ The Windows adapter (roadmap item 3) reads installed applications from the regis
 - The thread snapshot lists the threads of every process; only those owned by the new process are opened, with `THREAD_SUSPEND_RESUME` alone. It exists because `std` does not return the main thread's handle, and its attribute-list API, which could name the job at creation, is unstable.
 - A job limits resources. It does not restrict what the process may access.
 - Added `windows-sys` features: `Win32_Security` (required by `CreateJobObjectW`), `Win32_System_Diagnostics_ToolHelp`, `Win32_System_JobObjects`, `Win32_System_Threading`.
+
+## Amendment (2026-12-22): AppContainer launch for plugin processes (ADR 0006)
+
+- `unsafe` code may also live in `src/platform/windows/sandbox.rs`: the container profile (`CreateAppContainerProfile`, `DeriveAppContainerSidFromAppContainerName`, `DeleteAppContainerProfile`, `FreeSid`), access rights on the plugin's folders (`GetNamedSecurityInfoW`, `SetEntriesInAclW`, `SetNamedSecurityInfoW`, `LocalFree`), and the process (`SetHandleInformation`, the attribute list calls, `CreateProcessW`, `WaitForSingleObject`).
+- The process now joins its job at creation, so `job.rs` no longer assigns, snapshots or resumes threads; `Win32_System_Diagnostics_ToolHelp` is removed.
+- One `unsafe impl Send`: the container owns the memory its SID pointer refers to.
+- Added `windows-sys` features: `Win32_Security_Authorization`, `Win32_Security_Isolation`.

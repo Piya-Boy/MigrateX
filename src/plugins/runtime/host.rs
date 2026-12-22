@@ -1,23 +1,17 @@
 //! Runs one external-process plugin and calls it over its stdio (`SECURITY.md` §9.3).
 //!
-//! The program is started directly, never through a shell, with no arguments, an empty
-//! environment (Windows keeps `SystemRoot`, which programs need to start) and its
-//! storage folder as the working directory; its standard error is discarded. Every
-//! reply is read with the bounds and checks of the message layer, a call ends by its
-//! timeout even when the plugin stops reading, and anything but the awaited reply or a
-//! notification (which is ignored) stops the plugin. The host offers plugins no methods.
-//!
-//! The process is started through a [`ProcessContainer`], which holds it and what it
-//! starts to the plugin's CPU and memory limits, and ends them all when the host stops.
-//!
-//! **Not sandboxed yet**: the process keeps the user's own rights, so it can read and
-//! change what the user can. Restricting them is the next slice (`SECURITY.md` §9.3),
-//! and nothing may launch a plugin before it exists.
+//! The program is started directly, never through a shell, with no arguments and its
+//! storage folder as working directory, by a [`ProcessContainer`], which cuts it off
+//! from the user's files and network and holds it to the plugin's limits (ADR 0006).
+//! Every reply is read with the bounds and checks of the message layer, a call ends by
+//! its timeout even when the plugin stops reading, and anything but the awaited reply or
+//! a notification (which is ignored) stops the plugin. The host offers plugins no
+//! methods, so a plugin that declares access to files, the network or devices is not
+//! started.
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,8 +19,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{MAX_FRAME_BYTES, Message, Method, RequestId, RpcError, decode, encode};
-use crate::domain::entities::plugin::{Plugin, PluginRuntime};
-use crate::platform::abstraction::{Contained, ProcessContainer};
+use crate::domain::entities::plugin::{PermissionKind, Plugin, PluginRuntime};
+use crate::platform::abstraction::{Contained, Launch, ProcessContainer};
 
 /// Why a plugin could not be started or called.
 #[derive(Debug)]
@@ -35,8 +29,13 @@ pub enum HostError {
     NotEnabled,
     /// The plugin is not an external process.
     NotAProcess,
-    /// The program is not an absolute path, or is a script a shell would run.
+    /// The program is not an absolute path, is a script a shell would run, or shares its
+    /// folder with the storage the plugin can write.
     UnsafeProgram,
+    /// The storage folder is a link. Whatever it leads to would be handed to the plugin.
+    LinkedStorage,
+    /// The plugin declares access that nothing can give it yet.
+    Unavailable(PermissionKind),
     /// The process could not be started.
     Start(io::Error),
     /// The message to send is too long.
@@ -57,6 +56,16 @@ impl fmt::Display for HostError {
             Self::NotEnabled => f.write_str("the plugin is not enabled"),
             Self::NotAProcess => f.write_str("the plugin is not an external process"),
             Self::UnsafeProgram => f.write_str("the plugin's program cannot be run safely"),
+            Self::LinkedStorage => f.write_str("the plugin's storage folder is a link"),
+            Self::Unavailable(kind) => {
+                let access = match kind {
+                    PermissionKind::FilesystemAccess => "files",
+                    PermissionKind::NetworkAccess => "the network",
+                    PermissionKind::DeviceAccess => "devices",
+                    PermissionKind::ProcessExecution | PermissionKind::ResourceUsage => "that",
+                };
+                write!(f, "plugins cannot be given access to {access} yet")
+            }
             Self::Start(e) => write!(f, "the plugin could not be started: {e}"),
             Self::Encode => f.write_str("the message for the plugin is too long"),
             // The plugin's own words stay out: they are untrusted and unbounded.
@@ -79,7 +88,6 @@ fn is_script(program: &Path) -> bool {
 
 /// A running plugin. Dropping it stops the process.
 pub struct PluginHost {
-    child: Child,
     /// Ends the whole process tree when dropped; `None` once stopped.
     guard: Option<Box<dyn Send>>,
     /// `None` once stopped.
@@ -97,7 +105,8 @@ struct Pipes {
 
 impl PluginHost {
     /// Starts `program`, the installed executable of `plugin`, in its storage `folder`,
-    /// held to the plugin's limits by `container`. Each call to it may take `timeout`.
+    /// contained by `container`. Each call to it may take `timeout`. `program`'s folder
+    /// must be one MigrateX owns for this plugin: the plugin may read all of it.
     pub fn start(
         plugin: &Plugin,
         program: &Path,
@@ -111,6 +120,15 @@ impl PluginHost {
         if plugin.runtime() != PluginRuntime::ExternalProcess {
             return Err(HostError::NotAProcess);
         }
+        let mut child_processes = false;
+        for permission in plugin.permissions() {
+            match permission.kind {
+                PermissionKind::ProcessExecution => child_processes = true,
+                // The limits always apply.
+                PermissionKind::ResourceUsage => {}
+                kind => return Err(HostError::Unavailable(kind)),
+            }
+        }
         if !program.is_absolute() {
             return Err(HostError::UnsafeProgram);
         }
@@ -119,34 +137,40 @@ impl PluginHost {
         if is_script(&target) {
             return Err(HostError::UnsafeProgram);
         }
-        // The checked file, not the name that led to it.
-        let mut command = Command::new(&target);
-        command
-            .env_clear()
-            .current_dir(folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
+        // A plugin can write its storage, so it may have turned it into a link (a
+        // junction counts as one here) to have rights granted somewhere else.
+        let storage_type = folder.symlink_metadata().map_err(HostError::Start)?;
+        if storage_type.file_type().is_symlink() {
+            return Err(HostError::LinkedStorage);
         }
-        let Contained { mut child, guard } = container
-            .spawn_contained(&mut command, plugin.limits())
+        // A plugin must not be able to rewrite its own program.
+        let program_folder = target.parent().ok_or(HostError::UnsafeProgram)?;
+        let storage = folder.canonicalize().map_err(HostError::Start)?;
+        if program_folder.starts_with(&storage) || storage.starts_with(program_folder) {
+            return Err(HostError::UnsafeProgram);
+        }
+        let Contained {
+            stdin,
+            stdout,
+            guard,
+        } = container
+            .launch(&Launch {
+                plugin_id: plugin.id(),
+                // The checked file, not the name that led to it.
+                program: &target,
+                storage: folder,
+                limits: plugin.limits(),
+                child_processes,
+            })
             .map_err(HostError::Start)?;
-        let pipes = match (child.stdin.take(), child.stdout.take()) {
-            (Some(stdin), Some(stdout)) => Pipes::open(stdin, stdout).map_err(HostError::Start),
-            _ => Err(HostError::Closed),
-        };
-        let mut host = Self {
-            child,
+        // Dropping the guard stops the process, also when this fails.
+        let pipes = Pipes::open(stdin, stdout).map_err(HostError::Start)?;
+        Ok(Self {
             guard: Some(guard),
-            pipes: None,
+            pipes: Some(pipes),
             timeout,
             next_id: 0,
-        };
-        // Set after the host exists, so a failure here still stops the process.
-        host.pipes = Some(pipes?);
-        Ok(host)
+        })
     }
 
     /// Calls `method` and waits for its result. Every error but `Refused` and `Encode`
@@ -170,13 +194,10 @@ impl PluginHost {
         reply
     }
 
-    /// Ends the process and what it started, and collects it.
+    /// Ends the process and what it started.
     fn stop(&mut self) {
         self.pipes = None;
         self.guard = None;
-        // Both fail only when the process has already ended and been collected.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -187,7 +208,7 @@ impl Drop for PluginHost {
 }
 
 impl Pipes {
-    fn open(mut stdin: ChildStdin, stdout: ChildStdout) -> io::Result<Self> {
+    fn open(mut stdin: Box<dyn Write + Send>, stdout: Box<dyn Read + Send>) -> io::Result<Self> {
         let (to_plugin, outgoing) = sync_channel::<String>(1);
         thread::Builder::new()
             .name("plugin-stdin".to_owned())
@@ -264,6 +285,7 @@ impl Pipes {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
 
@@ -271,7 +293,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::domain::entities::plugin::{
-        PluginOrigin, PluginRelease, PluginSettings, PluginSource, ReleaseChannel, ResourceLimits,
+        PermissionRisk, PluginOrigin, PluginPermission, PluginRelease, PluginSettings,
+        PluginSource, ReleaseChannel, ResourceLimits,
     };
 
     const TIMEOUT: Duration = Duration::from_secs(20);
@@ -311,6 +334,36 @@ fn main() {
                 reply(id, format!("[{}]", names.join(",")))
             }
             "cwd" => reply(id, format!("{}", std::path::Path::new("here").exists())),
+            "allocate" => {
+                let allowed = Vec::<u8>::new().try_reserve_exact(256 << 20).is_ok();
+                reply(id, format!("{allowed}"))
+            }
+            "probe" => {
+                // Tries what `probe.txt` names: a secret, another plugin's file, a port.
+                let text = std::fs::read_to_string("probe.txt").unwrap();
+                let mut lines = text.lines();
+                let secret = lines.next().unwrap();
+                let other = lines.next().unwrap();
+                let port: u16 = lines.next().unwrap().parse().unwrap();
+                let own = std::env::current_exe().unwrap();
+                let results = [
+                    ("write_storage", std::fs::write("note", "x").is_ok()),
+                    ("read_outside", std::fs::read(secret).is_ok()),
+                    ("read_other_plugin", std::fs::read(other).is_ok()),
+                    ("read_through_link", std::fs::read("link/secret.txt").is_ok()),
+                    ("write_program_folder",
+                        std::fs::write(own.with_file_name("new"), "x").is_ok()),
+                    ("connect_loopback", std::net::TcpStream::connect_timeout(
+                        &([127, 0, 0, 1], port).into(), Duration::from_secs(3)).is_ok()),
+                    ("start_process", std::process::Command::new(&own)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .spawn().map(|mut c| c.kill()).is_ok()),
+                ];
+                let fields: Vec<String> =
+                    results.iter().map(|(name, ok)| format!("\"{name}\":{ok}")).collect();
+                reply(id, format!("{{{}}}", fields.join(",")))
+            }
             "notify" => format!(
                 "{{\"jsonrpc\":\"2.0\",\"method\":\"progress\"}}\r\n{}\r",
                 reply(id, "1".into())
@@ -370,14 +423,22 @@ fn main() {
         })
     }
 
-    pub(crate) fn plugin(runtime: PluginRuntime, enabled: bool) -> Plugin {
+    fn build(id: &str, runtime: PluginRuntime, kinds: &[PermissionKind], enabled: bool) -> Plugin {
+        let permissions: Vec<PluginPermission> = kinds
+            .iter()
+            .map(|&kind| PluginPermission {
+                kind,
+                scope: "for a test".to_owned(),
+                risk: PermissionRisk::Low,
+            })
+            .collect();
         let mut plugin = Plugin::new(
-            "fake",
+            id,
             "Fake",
             runtime,
             PluginRelease {
                 version: "1.0.0".to_owned(),
-                permissions: vec![],
+                permissions: permissions.clone(),
                 dependencies: vec![],
                 origin: PluginOrigin {
                     source: PluginSource::LocalFile,
@@ -391,37 +452,58 @@ fn main() {
         )
         .expect("plugin");
         if enabled {
+            for permission in &permissions {
+                plugin.grant(permission).expect("grant");
+            }
             plugin.enable().expect("enable");
         }
         plugin
     }
 
-    /// Starts without limits, which the platform's own tests cover, and records what
-    /// the host asked for and whether it let go of the guard.
+    /// An enabled external-process plugin with its permissions granted.
+    pub(crate) fn plugin_named(id: &str, kinds: &[PermissionKind]) -> Plugin {
+        build(id, PluginRuntime::ExternalProcess, kinds, true)
+    }
+
+    fn plugin(runtime: PluginRuntime, enabled: bool) -> Plugin {
+        build("fake", runtime, &[], enabled)
+    }
+
+    /// Starts without containment, which the platform's own tests cover, and records
+    /// what the host asked for and whether it let go of the guard.
     #[derive(Default)]
     struct FakeContainer {
-        limits: std::sync::Mutex<Option<ResourceLimits>>,
+        asked: std::sync::Mutex<Option<(String, ResourceLimits, bool)>>,
         released: Arc<AtomicBool>,
     }
 
-    struct Guard(Arc<AtomicBool>);
+    struct Guard(Child, Arc<AtomicBool>);
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            self.1.store(true, Ordering::SeqCst);
         }
     }
 
     impl ProcessContainer for FakeContainer {
-        fn spawn_contained(
-            &self,
-            command: &mut Command,
-            limits: ResourceLimits,
-        ) -> io::Result<Contained> {
-            *self.limits.lock().expect("limits") = Some(limits);
+        fn launch(&self, launch: &Launch<'_>) -> io::Result<Contained> {
+            *self.asked.lock().expect("asked") = Some((
+                launch.plugin_id.to_owned(),
+                launch.limits,
+                launch.child_processes,
+            ));
+            let mut child = Command::new(launch.program)
+                .current_dir(launch.storage)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
             Ok(Contained {
-                child: command.spawn()?,
-                guard: Box::new(Guard(self.released.clone())),
+                stdin: Box::new(child.stdin.take().expect("stdin")),
+                stdout: Box::new(child.stdout.take().expect("stdout")),
+                guard: Box::new(Guard(child, self.released.clone())),
             })
         }
     }
@@ -454,17 +536,11 @@ fn main() {
     }
 
     #[test]
-    fn the_plugin_gets_no_environment_and_its_own_folder() {
+    fn the_plugin_runs_in_its_storage_folder() {
         let folder = tempfile::tempdir().expect("tempdir");
         std::fs::write(folder.path().join("here"), "").expect("marker");
         let mut host = start(folder.path(), TIMEOUT);
         assert_eq!(call(&mut host, "cwd").expect("cwd"), json!(true));
-        let names = call(&mut host, "env").expect("env");
-        let names = names.as_array().expect("names");
-        assert!(
-            names.iter().all(|n| n == "SystemRoot"),
-            "the host's environment leaked: {names:?}"
-        );
     }
 
     #[test]
@@ -579,6 +655,24 @@ fn main() {
             start(&good, &folder.path().join("missing")),
             Some(HostError::Start(_))
         ));
+        // A program the plugin could rewrite: in its storage, or storage beside it.
+        let inside = folder.path().join("plugin.exe");
+        std::fs::copy(fake(), &inside).expect("copy");
+        assert!(matches!(
+            start(&good, &inside),
+            Some(HostError::UnsafeProgram)
+        ));
+        for kind in [
+            PermissionKind::FilesystemAccess,
+            PermissionKind::NetworkAccess,
+            PermissionKind::DeviceAccess,
+        ] {
+            let asks = plugin_named("asks", &[PermissionKind::ProcessExecution, kind]);
+            assert!(
+                matches!(start(&asks, fake()), Some(HostError::Unavailable(k)) if k == kind),
+                "{kind:?}"
+            );
+        }
     }
 
     /// Lines already waiting do not buy time: the deadline is checked before each.
@@ -612,8 +706,8 @@ fn main() {
             &container,
         )
         .expect("start");
-        let asked = *container.limits.lock().expect("limits");
-        assert_eq!(asked, Some(plugin.limits()));
+        let asked = container.asked.lock().expect("asked").clone();
+        assert_eq!(asked, Some(("fake".to_owned(), plugin.limits(), false)));
         call(&mut host, "echo").expect("echo");
         assert!(!released());
         // While the host still exists: what the plugin started must not outlive this.
