@@ -6,7 +6,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
-None open. The owner answered Q-004 to Q-018 on 2026-12-15; they are under Resolved.
+### Q-019 — What wire protocol does LAN transfer use?
+
+- Raised: 2026-12-22
+- Trigger: §4.1 (a network protocol no document specifies)
+- Blocks: roadmap item 11, "LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit", and the rows that need the destination over the network (item 8, destination status).
+- Context: the pinned mutual TLS 1.3 channel, pairing, discovery and presence probes exist. `SPEC.md`, `PRD.md`, `ARCHITECTURE.md`, `SECURITY.md` and `docs/adr/` name the transfer methods, pause/resume and "validate protocol messages" (`SECURITY.md`), but no framing, message set, acknowledgement or resume rule.
+- Question: (a) Which framing and messages? (b) Who listens, and on which port? (c) How does an interrupted transfer resume, and when is it complete?
+- Recommendation: (a) over the pinned TLS stream, one frame = 4-byte big-endian length (at most 1 MiB, checked before reading) + 1-byte type; control frames are JSON through `serde_json` (offer: package name, size, SHA-256; accept with offset, or refuse with a reason; done; result), data frames are raw bytes of the already encrypted package. No new crate. (b) The destination listens on its own port 47823, only while the user has chosen to receive, accepts only paired fingerprints and one transfer at a time; a received package never restores without the usual approval. (c) The receiver answers an offer with the length it already holds for that SHA-256, after writing to a temporary file; the sender continues from there; the receiver acknowledges only after the whole file's SHA-256 matches, then renames it into place.
+- Answer:
 
 ## Resolved
 
