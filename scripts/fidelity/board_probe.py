@@ -30,10 +30,12 @@ MEASURE = """<script>setTimeout(()=>{const root=document.querySelector(%(root)s)
 const o=root.getBoundingClientRect();const out=[];
 for(const s of %(sels)s){document.querySelectorAll(s).forEach((e,i)=>{
 const r=e.getBoundingClientRect(),c=getComputedStyle(e);
+let op=1;for(let a=e;a;a=a.parentElement)op*=+getComputedStyle(a).opacity;
 out.push(s+'#'+i+' x='+(r.left-o.left).toFixed(2)+' y='+(r.top-o.top).toFixed(2)+
 ' w='+r.width.toFixed(2)+' h='+r.height.toFixed(2)+' fs='+c.fontSize+' fw='+c.fontWeight+
 ' lh='+c.lineHeight+' col='+c.color+' bg='+c.backgroundColor+
-' t='+(e.children.length?'':e.textContent.trim().slice(0,40)))})}
+' op='+op.toFixed(3)+' bw='+parseFloat(c.borderTopWidth)+' bc='+c.borderTopColor+
+' t='+[...e.childNodes].filter(n=>n.nodeType==3).map(n=>n.textContent).join('').trim().slice(0,40))})}
 document.title=out.join(' ;; ')},5000)</script>"""
 
 

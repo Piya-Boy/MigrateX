@@ -15,3 +15,19 @@ The `.dc.html` mockups need the design canvas runtime (`support.js`). It is not 
 5. Compare: `scripts/fidelity/diff.ps1 -A <ref.png> -B <app.png>` lists the 40px tiles where pixels differ, worst first; zoom into each with `scripts/fidelity/crop.ps1` (nearest-neighbor). The browser draws text with ClearType subpixel antialiasing and egui with grayscale, so tiles with text always differ a little: a tile is a finding only when a shape, position, size, or color differs.
 
 The browser loads Inter, Noto Sans Thai, and JetBrains Mono from Google Fonts; the app uses the vendored copies in `assets/fonts/`. Text widths agree to within 0.05px, so the fonts match. egui applies no optional OpenType features, so `font-variant-numeric:tabular-nums` uses `assets/fonts/InterTabularFigures.ttf`, Inter's tabular figures frozen into their own face (`scripts/fonts/tabular_figures.py`).
+
+## Colors on every screen
+
+`board_probe.py` compares boxes; `colors.py` compares text, fill and top-border colors, on all 28 screens in Light and Dark. With `serve_mockups.py` serving a probe directory on port 8765:
+
+```sh
+MIGRATEX_COLOR_DUMP=<dump file> cargo test dump_colors -- --ignored
+python -I -X utf8 scripts/fidelity/colors.py <dump file> <probe dir>
+```
+
+The app is dumped as it starts, at the 1152px page. A screen whose mockup shows other data or another state (a finished scan, a selection) is mostly not found and says `LOW COVERAGE`: its `0 differ` proves little. Icons and shadows are not compared.
+
+Result on 2026-12-22 (Edge 159.0.4402.72): two bugs fixed (Settings section nav and Devices Role cells were `text2`). The 16 differences left, the same in both themes, are states: four buttons the fresh app disables and the mockup's data enables, and two status tiles that are green once a scan or check has finished.
+
+Screens under half compared, so their colors are **not** verified: Dashboard, New Migration, Diagnostics, Scanner, Methods, Dependencies, Package, Transfer, Validation, Preview, Conflicts, Progress, Verification, Results, Discovery, Device Diagnostics, Job Center, Reports, Plugins.
+

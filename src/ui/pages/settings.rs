@@ -194,7 +194,8 @@ fn sections(ui: &mut Ui, view: &mut SettingsView) {
                     p.text,
                 );
             }
-            let color = if on { p.text } else { p.text2 };
+            // `button{color:inherit}` outranks `.nav{color:var(--text2)}`.
+            let color = p.text;
             let glyph = Rect::from_min_size(
                 pos2(rect.left() + NAV_PAD, rect.center().y - NAV_ICON / 2.0),
                 vec2(NAV_ICON, NAV_ICON),
@@ -1526,5 +1527,23 @@ mod tests {
             switches += u32::from(size == vec2(SWITCH, 20.0));
         }
         assert_eq!(switches, 3);
+    }
+
+    /// `button{color:inherit}`: as Edge paints them. The token is the same in Dark.
+    #[test]
+    fn the_nav_labels_are_text_colored() {
+        use crate::ui::pages::test_support::colors_of;
+        use crate::ui::theme::colors::palette;
+        use eframe::egui::Theme;
+        let ws = ws();
+        let s = shapes(&mut SettingsView::default(), ws.state());
+        for label in ["Appearance", "About"] {
+            let painted = colors_of(&s, label);
+            assert!(!painted.is_empty(), "no {label}");
+            assert!(
+                painted.iter().all(|&c| c == palette(Theme::Light).text),
+                "{label}: {painted:?}"
+            );
+        }
     }
 }

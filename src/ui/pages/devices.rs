@@ -350,7 +350,7 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                                 );
                             }
                             1 => {
-                                table::td(ui, p.text2, d.role.label());
+                                table::td(ui, p.text, d.role.label());
                             }
                             2 => {
                                 table::td_badge(ui, Tone::Neutral, None, &d.connection);
@@ -1152,5 +1152,23 @@ mod tests {
         // The connection and the role stay, as the mockup's state does.
         assert_eq!(view.add_connection, 0);
         assert_eq!(view.add_role, 0);
+    }
+
+    /// `button{color:inherit}`: as Edge paints them. The token is the same in Dark.
+    #[test]
+    fn the_role_cells_are_text_colored() {
+        use crate::ui::pages::test_support::colors_of;
+        use crate::ui::theme::colors::palette;
+        use eframe::egui::Theme;
+        let ws = ws();
+        let s = shapes(&mut DevicesView::default(), ws.state(), PAGE);
+        for label in ["Source", "Destination", "Storage"] {
+            let painted = colors_of(&s, label);
+            assert!(!painted.is_empty(), "no {label}");
+            assert!(
+                painted.iter().all(|&c| c == palette(Theme::Light).text),
+                "{label}: {painted:?}"
+            );
+        }
     }
 }

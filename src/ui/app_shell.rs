@@ -3417,4 +3417,71 @@ mod tests {
             crate::ui::pages::jobs::JobsView::for_test(2, 0, true, None)
         );
     }
+
+    /// Every screen's painted texts and boxes with their colors, in both themes, for
+    /// `scripts/fidelity/colors.py`. Writes to the file `MIGRATEX_COLOR_DUMP` names.
+    #[test]
+    #[ignore = "a fidelity tool: set MIGRATEX_COLOR_DUMP"]
+    fn dump_colors() {
+        use std::fmt::Write as _;
+        fn hex(c: eframe::egui::Color32) -> String {
+            let [r, g, b, a] = c.to_srgba_unmultiplied();
+            format!("{r},{g},{b},{a}")
+        }
+        fn walk(shape: &Shape, out: &mut String) {
+            match shape {
+                Shape::Text(t) => {
+                    let color = crate::ui::pages::test_support::painted(t);
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    let text = crate::ui::pages::test_support::unwrapped(t.galley.text());
+                    let _ = writeln!(
+                        out,
+                        "T {:.2} {:.2} {:.2} {:.2} {} {text}",
+                        r.min.x,
+                        r.min.y,
+                        r.width(),
+                        r.height(),
+                        hex(color)
+                    );
+                }
+                Shape::Rect(r) => {
+                    let _ = writeln!(
+                        out,
+                        "R {:.2} {:.2} {:.2} {:.2} {} {} {}",
+                        r.rect.min.x,
+                        r.rect.min.y,
+                        r.rect.width(),
+                        r.rect.height(),
+                        hex(r.fill),
+                        r.stroke.width,
+                        hex(r.stroke.color)
+                    );
+                }
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let Ok(path) = std::env::var("MIGRATEX_COLOR_DUMP") else {
+            return;
+        };
+        // A 1152px page, as probed, and tall enough to paint all of it.
+        let size = vec2(1464.0, 4000.0);
+        let mut out = String::new();
+        for (name, preference) in [
+            ("light", ThemePreference::Light),
+            ("dark", ThemePreference::Dark),
+        ] {
+            for (_, _, route) in crate::ui::navigation::SCREENS {
+                let ctx = Context::default();
+                theme::install(&ctx, preference);
+                let mut shell = Shell::default();
+                shell.go(route);
+                let _ = writeln!(out, "== {:?}/{} {name}", route.page, route.sub);
+                for shape in settle_in(&ctx, &mut shell, size) {
+                    walk(&shape, &mut out);
+                }
+            }
+        }
+        std::fs::write(path, out).expect("the dump is written");
+    }
 }
