@@ -293,3 +293,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Git settings destination writer (item 13 slice) | Completed | merge of feature/git-config-restore. 137ead1 omits that no test fails without the link check: a junction is caught by the folder rule, and a file symbolic link needs a privilege.
 2026-12-23 | Git settings: keeping the originals, sealed when sensitive (item 13 slice) | Completed | merge of feature/git-config-originals
 2026-12-23 | Git restore writes only what Git would read (item 13 slice) | Completed | merge of feature/git-restore-reach
+2026-12-23 | Q-026 raised: no approved screen restores a package on the receiving computer | Blocked on Q-026 | merge of docs/question-q026
