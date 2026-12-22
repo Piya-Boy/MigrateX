@@ -263,3 +263,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 16 UI integration: local workspace with this computer and stored devices | Completed slice | merge of feature/local-workspace
 2026-12-22 | 16 UI integration: local workspace diagnostics and this computer's details | Completed slice | merge of feature/local-diagnostics
 2026-12-22 | 16 UI integration: local workspace source scan | Completed slice | merge of feature/local-scan
+2026-12-22 | 16 UI integration: local workspace items and selection | Completed slice | merge of feature/local-items

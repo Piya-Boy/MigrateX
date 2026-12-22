@@ -8,7 +8,7 @@ use eframe::egui::{Align, Color32, Layout, Sense, Ui, Vec2, pos2, vec2};
 
 use super::{MigrationPage, destination_device};
 use crate::application::services::workspace::{
-    CatalogItem, Risk, WorkspaceState, conflict_count, format_size, preview_summary,
+    CatalogItem, Risk, WorkspaceState, conflict_count, item_size, preview_summary,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
@@ -100,7 +100,7 @@ pub(super) fn visible<'a>(items: &'a [CatalogItem], view: &PreviewView) -> Vec<&
     items
         .iter()
         .filter(|i| i.selected)
-        .filter(|i| view.risk.is_none_or(|r| i.risk == r))
+        .filter(|i| view.risk.is_none_or(|r| i.risk == Some(r)))
         .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query))
         .collect()
 }
@@ -125,7 +125,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
     });
     let stats = [
         ("Items to restore", summary.items.to_string()),
-        ("Data to write", format_size(summary.size_mb)),
+        ("Data to write", summary.size.clone()),
         ("Installs / reinstalls", summary.installs.to_string()),
         ("Destination changes", summary.changes.to_string()),
     ];
@@ -242,7 +242,7 @@ fn toolbar(ui: &mut Ui, view: &mut PreviewView, items: &[CatalogItem]) {
     let selected: Vec<&CatalogItem> = items.iter().filter(|i| i.selected).collect();
     let chips: Vec<(Option<Risk>, &str, usize)> = std::iter::once((None, "All", selected.len()))
         .chain(Risk::ALL.map(|r| {
-            let n = selected.iter().filter(|i| i.risk == r).count();
+            let n = selected.iter().filter(|i| i.risk == Some(r)).count();
             (Some(r), r.label(), n)
         }))
         .collect();
@@ -311,9 +311,14 @@ fn table_card(ui: &mut Ui, view: &mut PreviewView, ws: &WorkspaceState) {
                         let change = item.method.map_or("—", |m| m.change());
                         table::td(ui, p.text2, change);
                     }
-                    4 => {
-                        table::td_badge(ui, risk_tone(item.risk), None, item.risk.label());
-                    }
+                    4 => match item.risk {
+                        Some(risk) => {
+                            table::td_badge(ui, risk_tone(risk), None, risk.label());
+                        }
+                        None => {
+                            table::td(ui, p.text2, "\u{2014}");
+                        }
+                    },
                     _ => {
                         let n = conflict_count(ws, &item.id);
                         let label = if n > 0 {
@@ -370,7 +375,7 @@ fn item_cell(ui: &mut Ui, item: &CatalogItem, open: bool) {
     // the lines after it.
     let avail = ui.available_width();
     text::text(ui, NAME, p.text, &item.name);
-    text::text(ui, typography::T_CAP, p.text3, &format_size(item.size_mb));
+    text::text(ui, typography::T_CAP, p.text3, &item_size(item.size_mb));
     if !open {
         return;
     }

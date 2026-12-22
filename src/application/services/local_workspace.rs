@@ -9,18 +9,22 @@ use std::time::SystemTime;
 use super::device_registry::{ConnectionKind, DeviceRegistry, ManualDevice, RegisteredDevice};
 use super::device_store::DeviceStore;
 use super::workspace::{
-    AgentSummary, CategoryKind, CheckOutcome, ConflictResolution, Decision, DeviceDetails,
-    DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobRun, Method,
-    Metric, Metrics, NewDevice, NewDeviceError, Notice, Notification, NotificationKind,
-    PackageValidation, PluginAction, Priority, RunStatus, Scan, ScanCategory, Setting, SettingFlag,
-    Settings, StartBlocker, TargetPage, Volume, Workspace, WorkspaceState,
+    AgentSummary, CatalogItem, CategoryKind, CheckOutcome, ConflictResolution, Decision,
+    DeviceDetails, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind,
+    JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice, Notification,
+    NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan, ScanCategory,
+    Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage, Volume, Workspace,
+    WorkspaceState,
 };
 use crate::application::use_cases::scan_device::scan_snapshot;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
-use crate::domain::entities::inventory::ComponentKind;
+use crate::domain::entities::inventory::{ComponentKind, Freshness};
 use crate::domain::entities::migration_candidate::{AreaGap, candidates};
+use crate::domain::entities::migration_item::{MigrationMethod, SupportLevel};
 use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
+use crate::domain::errors::MigrationItemError;
+use crate::migration::strategies::offered_items;
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
 const UNKNOWN: &str = "—";
@@ -126,6 +130,13 @@ impl LocalWorkspace {
             details.apps = read_count(snapshot, ScanArea::Applications, || {
                 snapshot.applications().len()
             });
+            if details.apps.is_some() {
+                details.software = snapshot
+                    .applications()
+                    .iter()
+                    .map(|a| a.item_id().as_str().to_owned())
+                    .collect();
+            }
         }
     }
 
@@ -176,8 +187,38 @@ impl LocalWorkspace {
             snapshot: format!("SNAP-{}", self.scans),
             taken: self.taken.clone(),
         };
+        self.show_items(&snapshot);
         self.snapshot = Some(snapshot);
         self.show_devices();
+    }
+
+    /// Offers what `snapshot` found, keeping the choices already made for what is
+    /// still there.
+    fn show_items(&mut self, snapshot: &ScanSnapshot) {
+        let mut items = match items(snapshot) {
+            Ok(items) => items,
+            Err(e) => {
+                self.pending.push(Notice {
+                    text: format!("The scanned items could not be listed: {e}."),
+                    kind: EventKind::Err,
+                });
+                Vec::new()
+            }
+        };
+        for item in &mut items {
+            if let Some(old) = self.state.items.iter().find(|i| i.id == item.id) {
+                // A choice made while the item was recommended does not stand once it
+                // no longer is, such as a variable that now looks like a secret.
+                if old.recommended.is_some() && item.recommended.is_none() {
+                    continue;
+                }
+                item.selected = old.selected && !item.locked();
+                item.method = old
+                    .method
+                    .filter(|m| item.selected && item.methods.contains(m));
+            }
+        }
+        self.state.items = items;
     }
 
     /// Takes in a finished read of this computer.
@@ -259,6 +300,78 @@ fn unread(why: &str) -> Notice {
     Notice {
         text: format!("This computer could not be read: {why}."),
         kind: EventKind::Err,
+    }
+}
+
+/// The findings of `snapshot` as the pages list them, with the methods the strategy
+/// registry offers. Nothing is selected, and no method is chosen.
+fn items(snapshot: &ScanSnapshot) -> Result<Vec<CatalogItem>, MigrationItemError> {
+    // The registry offers one item per finding, in this order.
+    let applications = snapshot.applications().iter().map(|a| {
+        (
+            "Applications",
+            a.version.clone(),
+            a.publisher.clone(),
+            a.size_bytes.map(|bytes| bytes.div_ceil(1 << 20)),
+            a.freshness,
+        )
+    });
+    let components = snapshot.environment().iter().map(|c| {
+        let category = match c.kind {
+            ComponentKind::EnvironmentVariable => "Environment variables",
+            ComponentKind::Runtime => "Runtimes",
+            ComponentKind::PackageManager => "Package managers",
+        };
+        (category, c.version.clone(), None, None, c.freshness)
+    });
+    Ok(offered_items(snapshot)?
+        .iter()
+        .zip(applications.chain(components))
+        .map(
+            |(item, (category, version, publisher, size_mb, freshness))| CatalogItem {
+                id: item.id().as_str().to_owned(),
+                name: item.name().to_owned(),
+                version: or_unknown(version),
+                category: category.to_owned(),
+                size_mb,
+                publisher: or_unknown(publisher),
+                support: match item.support() {
+                    SupportLevel::Full => Support::Full,
+                    SupportLevel::Partial => Support::Partial,
+                    SupportLevel::Unsupported => Support::None,
+                },
+                methods: item.methods().iter().copied().filter_map(method).collect(),
+                recommended: item.recommended().and_then(method),
+                note: match freshness {
+                    Freshness::Current => item.note().to_owned(),
+                    Freshness::Unverified => format!(
+                        "From an earlier scan: it could not be read again. {}",
+                        item.note()
+                    ),
+                    Freshness::Stale => format!(
+                        "The source changed after this was read: scan again. {}",
+                        item.note()
+                    ),
+                },
+                risk: None,
+                selected: false,
+                method: None,
+            },
+        )
+        .collect())
+}
+
+/// A strategy's method as the pages name it. The registry offers no other ones yet.
+fn method(method: MigrationMethod) -> Option<Method> {
+    match method {
+        MigrationMethod::FileBased => Some(Method::Copy),
+        MigrationMethod::ConfigurationExportImport => Some(Method::Export),
+        MigrationMethod::ApplicationSpecific => Some(Method::Dump),
+        MigrationMethod::ReinstallWithConfiguration => Some(Method::Reinstall),
+        MigrationMethod::Manual => Some(Method::Guided),
+        MigrationMethod::PackageBased
+        | MigrationMethod::DependencyReconstruction
+        | MigrationMethod::PluginProvided => None,
     }
 }
 
@@ -447,6 +560,7 @@ fn details(stored: &RegisteredDevice) -> Option<DeviceDetails> {
         gpu: or_unknown(c.gpu.clone()),
         volumes: volumes(c),
         apps: None,
+        software: Vec::new(),
         pending_restart: UNKNOWN.to_owned(),
     })
 }
@@ -813,16 +927,34 @@ impl Workspace for LocalWorkspace {
         }
     }
 
-    // There are no scanned items, so no selection, dependencies or conflicts.
-    fn toggle_item(&mut self, _id: &str) {}
-
-    fn set_selected(&mut self, _ids: &[String], _on: bool) {}
-
-    fn select_recommended(&mut self) -> Notice {
-        unavailable("Scanning")
+    // Item selection. There are no dependencies or conflicts to work out yet.
+    fn toggle_item(&mut self, id: &str) {
+        self.state.toggle_item(id);
     }
 
-    fn clear_selection(&mut self) {}
+    fn set_selected(&mut self, ids: &[String], on: bool) {
+        self.state.set_selected(ids, on);
+    }
+
+    /// Selects what has a recommended method. A value that may hold a secret has none
+    /// (`SECURITY.md` §7.2), nor has an application only reinstalled by hand.
+    fn select_recommended(&mut self) -> Notice {
+        for item in &mut self.state.items {
+            if item.recommended.is_some() && !item.locked() {
+                item.selected = true;
+            }
+        }
+        Notice {
+            text: "Items with a recommended method selected. Secrets and applications \
+                   stay unselected."
+                .to_owned(),
+            kind: EventKind::Info,
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.state.clear_selection();
+    }
 
     fn set_dependency(&mut self, _id: &str, _decision: Decision) {}
 
@@ -845,10 +977,18 @@ impl Workspace for LocalWorkspace {
         Err(StartBlocker::Unavailable)
     }
 
-    fn set_method(&mut self, _id: &str, _method: Option<Method>) {}
+    fn set_method(&mut self, id: &str, method: Option<Method>) {
+        self.state.set_method(id, method);
+    }
 
     fn apply_recommended_methods(&mut self) -> Notice {
-        unavailable("Scanning")
+        self.state.apply_recommended_methods();
+        Notice {
+            text: "Recommended methods applied to unset items. Review each row before \
+                   continuing."
+                .to_owned(),
+            kind: EventKind::Info,
+        }
     }
 
     fn start_validation(&mut self, _destination: Option<&str>) {}
@@ -905,7 +1045,7 @@ impl Workspace for LocalWorkspace {
 mod tests {
     use super::*;
     use crate::domain::entities::inventory::{
-        ApplicationInfo, ComponentValue, EnvironmentComponent, Freshness,
+        ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
     use crate::platform::abstraction::PlatformCapability;
     use crate::platform::abstraction::fixture::FixtureAdapter;
@@ -1318,6 +1458,8 @@ mod tests {
         inner: FixtureAdapter,
         applications: Arc<AtomicBool>,
         environment: Arc<AtomicBool>,
+        /// The variable is read as one that holds no secret.
+        plain: Arc<AtomicBool>,
     }
 
     impl Failing {
@@ -1326,6 +1468,7 @@ mod tests {
                 inner: scannable(),
                 applications: Arc::default(),
                 environment: Arc::default(),
+                plain: Arc::default(),
             }
         }
 
@@ -1362,7 +1505,13 @@ mod tests {
             if self.environment.load(Ordering::SeqCst) {
                 return Err(denied(PlatformCapability::InspectEnvironment));
             }
-            self.inner.inspect_environment()
+            let mut found = self.inner.inspect_environment()?;
+            if self.plain.load(Ordering::SeqCst) {
+                for variable in &mut found.found {
+                    variable.sensitive = false;
+                }
+            }
+            Ok(found)
         }
 
         fn collect_system_diagnostics(
@@ -1436,6 +1585,150 @@ mod tests {
         settle(&mut ws);
         assert_eq!(scan(&mut ws)[0].kind, EventKind::Err);
         assert_eq!(ws.state().scan.status, RunStatus::Idle);
+    }
+
+    fn item<'a>(ws: &'a LocalWorkspace, name: &str) -> &'a CatalogItem {
+        ws.state()
+            .items
+            .iter()
+            .find(|i| i.name == name)
+            .expect(name)
+    }
+
+    #[test]
+    fn the_scan_offers_what_it_found_with_nothing_chosen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), scannable());
+        settle(&mut ws);
+        scan(&mut ws);
+        assert_eq!(ws.state().items.len(), 3);
+        assert!(
+            ws.state()
+                .items
+                .iter()
+                .all(|i| !i.selected && i.method.is_none())
+        );
+        // Nothing rates risk, and these report no size: unknown, not low and not zero.
+        assert!(
+            ws.state()
+                .items
+                .iter()
+                .all(|i| i.risk.is_none() && i.size_mb.is_none())
+        );
+        let secret = item(&ws, "EDITOR");
+        assert_eq!(secret.category, "Environment variables");
+        assert_eq!(
+            (secret.recommended, &secret.methods[..]),
+            (None, &[Method::Export][..])
+        );
+        // Every id the details name is an item, and only the applications'.
+        let software = &ws.state().details[0].software;
+        assert_eq!(software.len(), 2);
+        assert!(software.iter().all(|id| {
+            ws.state()
+                .items
+                .iter()
+                .any(|i| &i.id == id && i.category == "Applications")
+        }));
+        assert!(!format!("{:?}", ws.state().items).contains("s3cret-value"));
+    }
+
+    #[test]
+    fn a_size_in_bytes_is_shown_rounded_up_to_mb() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut adapter = scannable();
+        let found = adapter.applications.as_mut().expect("applications");
+        found.found[0].size_bytes = Some(3 * (1 << 20) + 1);
+        let name = found.found[0].name.clone();
+        let mut ws = open_with(dir.path(), adapter);
+        settle(&mut ws);
+        scan(&mut ws);
+        assert_eq!(item(&ws, &name).size_mb, Some(4));
+    }
+
+    #[test]
+    fn secrets_are_never_selected_for_the_user() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), scannable());
+        settle(&mut ws);
+        scan(&mut ws);
+        ws.select_recommended();
+        assert!(!item(&ws, "EDITOR").selected);
+        assert!(ws.state().items.iter().all(|i| i.method.is_none()));
+    }
+
+    #[test]
+    fn choices_survive_a_rescan_and_end_with_a_reset() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), scannable());
+        settle(&mut ws);
+        scan(&mut ws);
+        let id = item(&ws, "EDITOR").id.clone();
+        // A method is only for a selected item, and one that was offered.
+        ws.set_method(&id, Some(Method::Export));
+        assert_eq!(item(&ws, "EDITOR").method, None);
+        ws.toggle_item(&id);
+        ws.set_method(&id, Some(Method::Copy));
+        assert_eq!(item(&ws, "EDITOR").method, None);
+        ws.set_method(&id, Some(Method::Export));
+        ws.revalidate_scan();
+        settle(&mut ws);
+        let kept = item(&ws, "EDITOR");
+        assert_eq!((kept.selected, kept.method), (true, Some(Method::Export)));
+        assert_eq!(ws.state().items.len(), 3);
+        // A reset forgets the scan, not what was found and chosen.
+        ws.reset_scan();
+        assert!(item(&ws, "EDITOR").selected);
+    }
+
+    #[test]
+    fn a_rescan_that_reads_nothing_keeps_the_choices() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        let id = item(&ws, "EDITOR").id.clone();
+        ws.toggle_item(&id);
+        adapter.applications.store(true, Ordering::SeqCst);
+        adapter.environment.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        assert!(item(&ws, "EDITOR").selected);
+        let software = &ws.state().details[0].software;
+        assert_eq!(software.len(), 2);
+        assert!(
+            software
+                .iter()
+                .all(|id| ws.state().items.iter().any(|i| &i.id == id))
+        );
+    }
+
+    #[test]
+    fn what_a_failed_rescan_kept_says_it_is_from_an_earlier_scan() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        assert!(!item(&ws, "a").note.starts_with("From an earlier scan"));
+        adapter.applications.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        assert!(item(&ws, "a").note.starts_with("From an earlier scan"));
+        assert!(!item(&ws, "EDITOR").note.starts_with("From an earlier scan"));
+    }
+
+    #[test]
+    fn a_choice_does_not_carry_over_to_a_value_that_became_a_secret() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let mut ws = adapter.open(dir.path());
+        adapter.plain.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        ws.select_recommended();
+        ws.apply_recommended_methods();
+        assert_eq!(item(&ws, "EDITOR").method, Some(Method::Export));
+        adapter.plain.store(false, Ordering::SeqCst);
+        scan(&mut ws);
+        let secret = item(&ws, "EDITOR");
+        assert_eq!((secret.selected, secret.method), (false, None));
     }
 
     #[test]

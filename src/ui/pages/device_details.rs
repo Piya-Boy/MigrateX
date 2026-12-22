@@ -56,11 +56,6 @@ const COLUMNS: [Col; 6] = [
     Col::AUTO.width(Width::Percent(30.0)),
 ];
 const APP_COLUMNS: [Col; 4] = [Col::AUTO, Col::AUTO, Col::AUTO, Col::AUTO];
-/// The software table holds the snapshot's first applications (`s.items.slice`): five
-/// of a destination's, fourteen of a source's.
-const DESTINATION_APPS: usize = 5;
-const SOURCE_APPS: usize = 14;
-
 /// The page's view state: the open tab (`tab`). The mockup remounts the component on
 /// every visit, so it starts over.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,24 +93,15 @@ fn volume_tone(volume: &Volume) -> Tone {
     }
 }
 
-/// The software rows: the snapshot's applications (`apps`), or none for storage and
-/// unscanned devices.
-fn software<'a>(
-    d: &DeviceSummary,
-    det: Option<&DeviceDetails>,
-    items: &'a [CatalogItem],
-) -> Vec<&'a CatalogItem> {
-    match det {
-        Some(det) if d.role != DeviceRole::Storage && det.apps.is_some_and(|n| n > 0) => {
-            let n = if d.role == DeviceRole::Destination {
-                DESTINATION_APPS
-            } else {
-                SOURCE_APPS
-            };
-            items.iter().take(n).collect()
-        }
-        _ => Vec::new(),
-    }
+/// The software rows: the snapshot's applications, or none for unscanned devices.
+fn software<'a>(det: Option<&DeviceDetails>, items: &'a [CatalogItem]) -> Vec<&'a CatalogItem> {
+    let Some(det) = det else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|i| det.software.contains(&i.id))
+        .collect()
 }
 
 fn support_label(support: Support) -> (&'static str, Tone) {
@@ -232,7 +218,7 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
             volumes_card(ui, det);
         }
         4 => {
-            software_card(ui, d, det, &ws.items);
+            software_card(ui, det, &ws.items);
         }
         5 => {
             facts_card(ui, "Network", |kv| {
@@ -422,14 +408,9 @@ fn volumes_card(ui: &mut Ui, det: Option<&DeviceDetails>) {
 }
 
 /// The software inventory of the last snapshot, or its empty state.
-fn software_card(
-    ui: &mut Ui,
-    d: &DeviceSummary,
-    det: Option<&DeviceDetails>,
-    items: &[CatalogItem],
-) {
+fn software_card(ui: &mut Ui, det: Option<&DeviceDetails>, items: &[CatalogItem]) {
     let p = theme::palette(ui);
-    let apps = software(d, det, items);
+    let apps = software(det, items);
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Software (from last snapshot)")
@@ -662,13 +643,13 @@ mod tests {
                 .expect("fixture device")
         };
         let det = |id: &str| device_details(state, id);
-        assert_eq!(software(by_id("d1"), det("d1"), &state.items).len(), 14);
-        assert_eq!(software(by_id("d3"), det("d3"), &state.items).len(), 5);
-        assert!(software(by_id("d5"), det("d5"), &state.items).is_empty());
+        assert_eq!(software(det("d1"), &state.items).len(), 14);
+        assert_eq!(software(det("d3"), &state.items).len(), 5);
+        assert!(software(det("d5"), &state.items).is_empty());
         // A device without details has no inventory.
         let mut no_det = by_id("d1").clone();
         no_det.id = "added".into();
-        assert!(software(&no_det, None, &state.items).is_empty());
+        assert!(software(None, &state.items).is_empty());
     }
 
     /// Support badges read the catalog's support levels.

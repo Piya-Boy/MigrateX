@@ -83,7 +83,7 @@ pub struct JobItem {
     pub id: String,
     pub name: String,
     pub method: Method,
-    pub size_mb: u64,
+    pub size_mb: Option<u64>,
     /// Its share of the job done, 0 to 100, unrounded.
     pub pct: f32,
     pub state: ItemState,
@@ -185,7 +185,7 @@ pub struct JobResult {
     pub id: String,
     pub name: String,
     pub category: String,
-    pub size_mb: u64,
+    pub size_mb: Option<u64>,
     pub method: Method,
     pub outcome: ItemOutcome,
     pub message: &'static str,
@@ -264,7 +264,7 @@ pub fn job_items(state: &WorkspaceState, job: &JobSummary) -> Vec<JobItem> {
         .filter(|(_, m)| *m != Method::Skip)
         .filter_map(|(id, m)| state.items.iter().find(|i| &i.id == id).map(|i| (i, *m)))
         .collect();
-    let weight = |i: &CatalogItem| 20.0 + (i.size_mb as f64).sqrt();
+    let weight = |i: &CatalogItem| 20.0 + (i.size_mb.unwrap_or(0) as f64).sqrt();
     let total: f64 = items.iter().map(|(i, _)| weight(i)).sum();
     let mut acc = 0.0;
     items
@@ -419,6 +419,8 @@ pub struct DeviceDetails {
     /// Applications the last snapshot found; 0 for storage and unscanned devices,
     /// `None` when that has not been read.
     pub apps: Option<u32>,
+    /// The catalog ids of those applications, for the Software tab.
+    pub software: Vec<String>,
     /// An update waiting for a restart (`Yes (KB5034441)`), `No` when none.
     pub pending_restart: String,
 }
@@ -1582,14 +1584,16 @@ pub struct CatalogItem {
     pub name: String,
     pub version: String,
     pub category: String,
-    pub size_mb: u64,
+    /// `None` when the source reports no size.
+    pub size_mb: Option<u64>,
     pub publisher: String,
     pub support: Support,
     pub methods: Vec<Method>,
     pub recommended: Option<Method>,
     /// What migrating it involves, in a sentence.
     pub note: String,
-    pub risk: Risk,
+    /// `None` when nothing has rated it.
+    pub risk: Option<Risk>,
     pub selected: bool,
     /// How the user chose to migrate it; only a selected item has one.
     pub method: Option<Method>,
@@ -1852,9 +1856,21 @@ pub fn unset_methods(items: &[CatalogItem]) -> usize {
         .count()
 }
 
-/// The selected items' total size before compression, in MB.
-pub fn selected_size_mb(items: &[CatalogItem]) -> u64 {
-    items.iter().filter(|i| i.selected).map(|i| i.size_mb).sum()
+/// An item's size as shown: a dash when the source reports none, not zero.
+pub fn item_size(mb: Option<u64>) -> String {
+    mb.map_or_else(|| "\u{2014}".to_owned(), format_size)
+}
+
+/// The items' total size as shown. With sizes missing it is only a lower bound, and
+/// says so.
+pub fn total_size<'a>(items: impl Iterator<Item = &'a CatalogItem>) -> String {
+    let sizes: Vec<_> = items.map(|i| i.size_mb).collect();
+    let known: u64 = sizes.iter().flatten().sum();
+    match sizes.iter().filter(|s| s.is_none()).count() {
+        0 => format_size(known),
+        missing if missing == sizes.len() => "\u{2014}".to_owned(),
+        _ => format!("at least {}", format_size(known)),
+    }
 }
 
 /// The dependency whose install restarts Windows once the migration finishes.
@@ -1865,8 +1881,8 @@ pub const RESTART_DEPENDENCY: &str = "wsl2";
 pub struct PreviewSummary {
     /// Items to restore: selected, and not set to Skip.
     pub items: usize,
-    /// Data to write: those items' size before compression, in MB.
-    pub size_mb: u64,
+    /// Data to write: those items' size before compression, as [`total_size`] shows it.
+    pub size: String,
     /// Installs and reinstalls among them.
     pub installs: usize,
     /// Destination changes: those items, and the needed dependencies set to install.
@@ -1892,7 +1908,7 @@ pub fn preview_summary(state: &WorkspaceState) -> PreviewSummary {
     let unsupported = state.items.iter().filter(|i| i.locked()).count();
     PreviewSummary {
         items: active.len(),
-        size_mb: active.iter().map(|i| i.size_mb).sum(),
+        size: total_size(active.iter().copied()),
         installs: active
             .iter()
             .filter(|i| i.method == Some(Method::Reinstall))
@@ -2080,6 +2096,53 @@ impl WorkspaceState {
     pub(super) fn restore_settings(&mut self, settings: Settings) {
         self.parallel_jobs = Settings::parallel_slots(&settings.parallel);
         self.settings = settings;
+    }
+
+    // Item selection. A locked item is never selected, and only a selected one has a
+    // method.
+    pub(super) fn toggle_item(&mut self, id: &str) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.selected = !item.selected && !item.locked();
+            if !item.selected {
+                item.method = None;
+            }
+        }
+    }
+
+    pub(super) fn set_selected(&mut self, ids: &[String], on: bool) {
+        for item in &mut self.items {
+            if ids.contains(&item.id) {
+                item.selected = on && !item.locked();
+                if !item.selected {
+                    item.method = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_selection(&mut self) {
+        for item in &mut self.items {
+            item.selected = false;
+            item.method = None;
+        }
+    }
+
+    pub(super) fn set_method(&mut self, id: &str, method: Option<Method>) {
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id) else {
+            return;
+        };
+        let offered = method.is_none_or(|m| item.methods.contains(&m));
+        if item.selected && offered {
+            item.method = method;
+        }
+    }
+
+    pub(super) fn apply_recommended_methods(&mut self) {
+        for item in &mut self.items {
+            if item.selected && item.method.is_none() {
+                item.method = item.recommended;
+            }
+        }
     }
 
     pub(super) fn set_notification_read(&mut self, id: &str, unread: bool) {

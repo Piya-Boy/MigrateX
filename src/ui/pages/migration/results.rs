@@ -7,7 +7,7 @@ use super::diagnostics::COPIED;
 use super::preview::NAME;
 use super::progress::focused;
 use crate::application::services::workspace::{
-    ItemOutcome, JobResult, JobStatus, JobSummary, ResultCounts, WorkspaceState, format_size,
+    ItemOutcome, JobResult, JobStatus, JobSummary, ResultCounts, WorkspaceState, item_size,
     job_results,
 };
 use crate::ui::components::badge::Tone;
@@ -234,7 +234,7 @@ fn items_card(ui: &mut Ui, job: &JobSummary, results: &[JobResult]) -> Option<In
                 match c {
                     0 => {
                         text::text(ui, NAME, p.text, &result.name);
-                        let line = format!("{} · {}", result.category, format_size(result.size_mb));
+                        let line = format!("{} · {}", result.category, item_size(result.size_mb));
                         text::text(ui, typography::T_CAP, p.text3, &line);
                     }
                     1 => {
