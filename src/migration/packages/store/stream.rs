@@ -125,6 +125,15 @@ pub fn pack(dir: &Path, limits: &PackageLimits) -> Result<PackageStream, Package
         if expected.is_some_and(|expected| expected != size) {
             return Err(PackageReadError::EntrySizeMismatch(name));
         }
+        // Better refused here than by the destination after the whole transfer.
+        if let Some(entry) = manifest
+            .entries
+            .iter()
+            .find(|e| e.path == name && !e.encrypted)
+            && digest_of(&path).map_err(|e| io_error("read a package file", e))? != entry.sha256
+        {
+            return Err(PackageReadError::HashMismatch(name));
+        }
         table.push(json!([name.as_str(), size]));
         files.push((path, size));
     }
@@ -132,7 +141,9 @@ pub fn pack(dir: &Path, limits: &PackageLimits) -> Result<PackageStream, Package
     let length = u32::try_from(table.len())
         .ok()
         .filter(|&length| u64::from(length) <= MAX_TABLE_BYTES)
-        .ok_or(PackageReadError::Stream("too many files"))?;
+        .ok_or(PackageReadError::Stream(
+            "this package has too many files to send",
+        ))?;
     let head = [length.to_be_bytes().to_vec(), table].concat();
     let total = head.len() as u64 + files.iter().map(|(_, size)| size).sum::<u64>();
     Ok(PackageStream {
@@ -144,14 +155,30 @@ pub fn pack(dir: &Path, limits: &PackageLimits) -> Result<PackageStream, Package
     })
 }
 
+fn digest_of(path: &Path) -> io::Result<Sha256Digest> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(Sha256Digest::from_bytes(hasher.finalize().into()));
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
 fn read_table(from: &mut impl Read) -> Result<Vec<(String, u64)>, PackageReadError> {
-    const MALFORMED: PackageReadError = PackageReadError::Stream("a malformed file table");
+    const MALFORMED: PackageReadError =
+        PackageReadError::Stream("the received data has a malformed file table");
     let mut length = [0; 4];
     from.read_exact(&mut length)
         .map_err(|e| io_error("read the file table", e))?;
     let length = u64::from(u32::from_be_bytes(length));
     if length > MAX_TABLE_BYTES {
-        return Err(PackageReadError::Stream("a file table that is too large"));
+        return Err(PackageReadError::Stream(
+            "the received file table is too large",
+        ));
     }
     let mut bytes = Vec::new();
     from.take(length)
@@ -196,13 +223,16 @@ fn take_file(
             .read(&mut buffer[..want])
             .map_err(|e| io_error("read the stream", e))?;
         if read == 0 {
-            return Err(PackageReadError::Stream("less than its table says"));
+            return Err(PackageReadError::Stream("the received data ends early"));
         }
         hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read])
             .map_err(|e| io_error("write a package file", e))?;
         left -= read as u64;
     }
+    // The received stream is removed once unpacked: these must outlast a power cut.
+    file.sync_all()
+        .map_err(|e| io_error("write a package file", e))?;
     Ok(Sha256Digest::from_bytes(hasher.finalize().into()))
 }
 
@@ -213,7 +243,7 @@ fn fill(
     written: &mut Vec<EntryPath>,
 ) -> Result<(), PackageReadError> {
     const UNLIKE: PackageReadError =
-        PackageReadError::Stream("a file table unlike the package's manifest");
+        PackageReadError::Stream("the received file table does not match the package's manifest");
     let table = read_table(from)?;
     let mut rows = table.iter();
     for (name, most) in [
@@ -257,7 +287,9 @@ fn fill(
     }
     match from.read(&mut [0]) {
         Ok(0) => Ok(()),
-        _ => Err(PackageReadError::Stream("more than its table says")),
+        _ => Err(PackageReadError::Stream(
+            "more data arrived than the file table lists",
+        )),
     }
 }
 
@@ -272,7 +304,9 @@ pub fn unpack(
 ) -> Result<PathBuf, PackageReadError> {
     // The sender's name for it: one component, and not a device name.
     if name.contains('/') || EntryPath::new(name).is_err() {
-        return Err(PackageReadError::Stream("an unusable package name"));
+        return Err(PackageReadError::Stream(
+            "the package name cannot be a folder name",
+        ));
     }
     fs::create_dir_all(store).map_err(|e| io_error("create the package store", e))?;
     let staging = numbered(store, name, "incoming")
@@ -281,14 +315,18 @@ pub fn unpack(
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
             Err(e) => Some(Err(io_error("create the package folder", e))),
         })
-        .ok_or(PackageReadError::Stream("no free package name"))??;
+        .ok_or(PackageReadError::Stream(
+            "there is no free folder name for the package",
+        ))??;
 
     let mut written = Vec::new();
     let done = fill(&mut from, &staging, limits, &mut written).and_then(|()| {
         // A rename cannot take the place of a folder that holds anything.
         let target = numbered(store, name, "mxpkg")
             .find(|dir| fs::symlink_metadata(dir).is_err())
-            .ok_or(PackageReadError::Stream("no free package name"))?;
+            .ok_or(PackageReadError::Stream(
+                "there is no free folder name for the package",
+            ))?;
         fs::rename(&staging, &target).map_err(|e| io_error("name the package", e))?;
         Ok(target)
     });

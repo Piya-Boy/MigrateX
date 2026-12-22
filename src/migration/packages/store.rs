@@ -144,7 +144,7 @@ pub enum PackageReadError {
     UnsupportedCryptoMetadata(u32),
     MalformedCryptoMetadata(&'static str),
     Crypto(CryptoError),
-    /// A received stream is not a package (`stream::unpack`).
+    /// Why a package's stream could not be made or unpacked (`stream`).
     Stream(&'static str),
 }
 
@@ -212,7 +212,7 @@ impl fmt::Display for PackageReadError {
                 write!(f, "the package's salt file is malformed: {detail}")
             }
             Self::Crypto(error) => write!(f, "{error}"),
-            Self::Stream(what) => write!(f, "the received data is {what}"),
+            Self::Stream(why) => f.write_str(why),
         }
     }
 }

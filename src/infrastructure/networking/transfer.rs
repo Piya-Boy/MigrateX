@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use super::pairing_session::readable;
 use super::presence::Deadline;
+use crate::domain::entities::package_manifest::EntryPath;
 
 /// The handshake and the offer, together, and each step of the answer.
 pub const OFFER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -321,8 +322,12 @@ pub fn receive(
         fs::rename(&path, &part)?;
     }
     let held = held_bytes(&part, offer.size)?;
+    // One component and not a device name, as unpacking requires: refused now, not
+    // after the whole transfer.
     if offer.name.chars().count() > MAX_NAME
         || readable(&offer.name).as_deref() != Some(offer.name.as_str())
+        || offer.name.contains('/')
+        || EntryPath::new(offer.name.as_str()).is_err()
     {
         return Err(refuse(&mut tls, Refusal::Name));
     }
@@ -575,6 +580,9 @@ mod tests {
             ("Laptop", size - 1, Refusal::TooLarge),
             ("Lap\u{202e}top", u64::MAX, Refusal::Name),
             ("", u64::MAX, Refusal::Name),
+            ("a/b", u64::MAX, Refusal::Name),
+            ("..", u64::MAX, Refusal::Name),
+            ("CON", u64::MAX, Refusal::Name),
             (long.as_str(), u64::MAX, Refusal::Name),
         ] {
             let (address, taken) = receiving(&pair, into.path(), room);

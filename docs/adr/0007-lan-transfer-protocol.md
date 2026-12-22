@@ -36,6 +36,16 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 
 **Listener (not yet built).** The destination listens on port 47823 only while the user has chosen to receive, accepts paired fingerprints only, one transfer at a time. A received package is never restored without the usual approval.
 
+**What the listener must do.**
+
+- `ok` means the stream arrived, not that it was unpacked. The source does not report a migration complete because of it, and the destination reports an unpack failure itself.
+- Delete `.stream` only after unpacking succeeds, and decide when abandoned `.part`, `.stream` and `.incoming` items are removed: all can hold unencrypted entries.
+- `room` covers the stream and the unpacked folder together.
+- One transfer at a time, refusing others as `busy`: two sessions with one digest would append to one file.
+- Stop and cancel work by shutting down a cloned socket, since a session can wait out its idle limit.
+- Rebuild the trusted list after every pairing and removal.
+- The receiving side words its own refusals: the messages of `TransferError` speak of the other PC.
+
 ## Consequences
 
 - No new crate.

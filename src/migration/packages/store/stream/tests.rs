@@ -169,7 +169,7 @@ fn a_table_size_unlike_the_manifest_is_refused_from_the_table() {
             matches!(
                 refused,
                 Err(PackageReadError::Stream(
-                    "a file table unlike the package's manifest"
+                    "the received file table does not match the package's manifest"
                 ))
             ),
             "row {row}: {refused:?}"
@@ -185,6 +185,11 @@ fn a_package_that_changed_since_it_was_written_is_not_packed() {
     assert!(matches!(
         pack(&dir, &limits()),
         Err(PackageReadError::EntrySizeMismatch(_))
+    ));
+    fs::write(dir.join("config/one.json"), "{\"a\":2}").expect("same length");
+    assert!(matches!(
+        pack(&dir, &limits()),
+        Err(PackageReadError::HashMismatch(_))
     ));
     fs::remove_file(dir.join("config/one.json")).expect("removed");
     assert!(matches!(
