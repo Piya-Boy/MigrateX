@@ -5,6 +5,7 @@ mod diagnostics;
 mod environment;
 mod job;
 mod registry;
+mod sandbox;
 mod system;
 
 use std::ffi::OsString;

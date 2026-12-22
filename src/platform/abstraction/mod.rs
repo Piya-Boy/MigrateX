@@ -7,9 +7,8 @@
 //! [`ProcessContainer`].
 
 use std::fmt;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, ComponentValue, EnvironmentComponent};
@@ -136,25 +135,34 @@ pub trait VariableStore {
     fn announce_changes(&mut self) -> Result<(), StoreError>;
 }
 
-/// A process running under limits.
+/// What to start for a plugin, and what it may use.
+pub struct Launch<'a> {
+    /// Identifies the plugin's container; one process per plugin runs at a time.
+    pub plugin_id: &'a str,
+    /// The plugin's executable, in a folder MigrateX owns for it: the process may read
+    /// that folder.
+    pub program: &'a Path,
+    /// The plugin's storage folder, its working directory and the one it may write.
+    pub storage: &'a Path,
+    pub limits: ResourceLimits,
+}
+
+/// A running, contained process and its standard input and output.
 pub struct Contained {
-    pub child: Child,
-    /// Dropping it ends every process in the job: this one and those it started. A
-    /// process it asks a system service to start is not among them.
+    pub stdin: Box<dyn Write + Send>,
+    pub stdout: Box<dyn Read + Send>,
+    /// Dropping it ends the process and every process it started. One it asks a system
+    /// service to start is not among them.
     pub guard: Box<dyn Send>,
 }
 
-/// Starts a process that stays within CPU and memory limits (`SECURITY.md` §9.3). It
-/// limits resources only: the process keeps the user's rights.
+/// Starts a plugin's process cut off from the user's files, registry and network,
+/// unable to start other processes, within its CPU and memory limits (`SECURITY.md` §9.1, §9.3, ADR 0006).
 pub trait ProcessContainer {
-    /// Starts `command` with `limits`, which also cover the processes it starts. The
-    /// process never runs without them: if they cannot be applied, this is an error
-    /// and nothing is left running.
-    fn spawn_contained(
-        &self,
-        command: &mut Command,
-        limits: ResourceLimits,
-    ) -> io::Result<Contained>;
+    /// Starts the program with no arguments and none of the host's environment beyond
+    /// what the OS needs. It never runs uncontained: if containment cannot be set up,
+    /// this is an error and nothing is left running.
+    fn launch(&self, launch: &Launch<'_>) -> io::Result<Contained>;
 }
 
 /// An in-memory adapter for tests. Tests never read the host's registry or environment.
