@@ -3,21 +3,15 @@
 pub mod package_crypto;
 
 // Device pairing primitives (`SECURITY.md` §5, Q-003 2026-12-13), used by the pairing
-// session. What is left unused waits for presence probes and Pair device (item 4).
+// session. What is left unused waits for presence probes (item 4).
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "used by presence and Pair device (item 4) once they land"
-    )
+    expect(dead_code, reason = "used by presence probes (item 4) once they land")
 )]
 pub mod device_identity;
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "used by presence and Pair device (item 4) once they land"
-    )
+    expect(dead_code, reason = "used by presence probes (item 4) once they land")
 )]
 pub mod pairing;
 

@@ -1412,13 +1412,15 @@ pub enum ValidationState {
     Failed,
 }
 
-/// Another computer asking to pair. Nothing is trusted until the user says both screens
-/// show `code` (`SECURITY.md` §5.2).
+/// A pairing waiting for the user. Nothing is trusted until they say both screens show
+/// `code` (`SECURITY.md` §5.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingRequest {
     pub name: String,
     pub address: String,
     pub code: String,
+    /// The other computer asked; otherwise the user chose Pair device here.
+    pub incoming: bool,
 }
 
 /// What the Package step asks a validation run to package. The passphrase is borrowed
@@ -2273,17 +2275,17 @@ pub trait Workspace {
     fn set_discoverable(&mut self, on: bool) -> Option<Notice>;
 
     /// Answers the waiting pairing request: `true` only when the user saw the same code
-    /// on both screens, which stores the trust.
+    /// on both screens, which stores the trust — a completed pairing is what sets it
+    /// (`SECURITY.md` §5.2). A discovered host paired this way leaves the found list.
     fn answer_pairing(&mut self, matches: bool) -> Option<Notice>;
 
     /// Drops discovered host `id` without pairing it (`unfound`, Ignore). Another scan
     /// finds it again.
     fn ignore_found(&mut self, id: &str);
 
-    /// Pairs discovered host `id` after its code matched on both PCs (`pair`): it joins
-    /// the devices trusted and online — a completed pairing is what sets trust
-    /// (`SECURITY.md` §5.2) — and leaves the found list.
-    fn pair_device(&mut self, id: &str) -> Option<Notice>;
+    /// Starts pairing with discovered host `id`: the request it leads to, with the code
+    /// to compare, is `pairing_request`. A notice says what is happening or why not.
+    fn start_pairing(&mut self, id: &str) -> Option<Notice>;
 
     /// Starts queued job `id` ahead of its turn (`jobAct` start). Refused when it is not
     /// queued or every parallel slot is taken.

@@ -371,13 +371,6 @@ fn serve(
 ///
 /// The client cannot throttle itself — the limit belongs to the listening
 /// side — so this never retries: one attempt, reported or refused.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the Discovery page's Pair device calls it in the next slice"
-    )
-)]
 pub fn pair_as_client(
     peer: SocketAddr,
     identity: &DeviceIdentity,
@@ -476,7 +469,7 @@ fn read_name<S: io::Read>(stream: &mut S) -> Result<String, PairingSessionError>
 
 /// A peer's name as it may be shown: unverified network text, so nothing in it may
 /// reorder, hide, or break the lines around it. `None` when nothing is left.
-fn readable(name: &str) -> Option<String> {
+pub fn readable(name: &str) -> Option<String> {
     let shown: String = name
         .chars()
         .filter(|&c| {
