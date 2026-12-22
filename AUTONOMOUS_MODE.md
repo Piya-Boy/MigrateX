@@ -289,3 +289,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Git user configuration: ADR 0008 and read-only collection (item 13 slice) | Completed | merge of feature/git-config-strategy
 2026-12-23 | Git user configuration in the scan, under the development tools row (item 13 slice) | Completed | merge of feature/git-config-scan
 2026-12-23 | Git user settings listed as an unsupported item (item 13 slice) | Completed | merge of feature/git-config-item
+2026-12-23 | Git settings in the package builder (item 13 slice) | Completed | merge of feature/git-config-package

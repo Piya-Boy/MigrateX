@@ -25,7 +25,8 @@ The first file-based strategy (Q-015) is Git for Windows' user configuration: `%
 - The scan shows it under the development tools row. A variable set only in another program's environment is not seen: MigrateX reads its own.
 - One item, "Git user settings", is listed as unsupported, with what to copy by hand in its note (Q-017: reported, never silently skipped). A guided step was not used: its page text speaks of installing and signing in.
 - Before `FileBased`: a file that becomes unreadable drops out of the list while the item reads as current; a copy must not miss it silently.
-- Not built yet: packaging, restore. `FileBased` is not offered until an executor exists.
+- A package holds one entry per file, `git/<path from the profile folder>`, sealed when that file is sensitive. Building refuses when a file could not be read. Restore must check each entry path against the names above before writing: a package is untrusted.
+- Not built yet: restore. `FileBased` is not offered until it is. `FileBased` is not offered until an executor exists.
 - Restore (later) takes target paths from the strategy, never from the package, backs up before overwriting, shows settings that run programs (`alias.* = !…`, `core.sshCommand`, `core.hooksPath`, `credential.helper`) in the approval, and reports absolute paths from the old PC without rewriting them.
 
 ## Sources (read 2026-12-23)
