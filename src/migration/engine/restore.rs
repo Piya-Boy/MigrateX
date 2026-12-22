@@ -1,7 +1,7 @@
 //! Restore of a running job's items on the destination (`ARCHITECTURE.md` §5, steps 7
 //! and 8; `SPEC.md` §4, Restore Engine).
 //!
-//! This slice restores user environment variables. Nothing is written unless the
+//! This slice restores user environment variables and Git's settings. Nothing is written unless the
 //! package was validated for the job's destination, the user approved restoring this
 //! package there, and the job is running (`CLAUDE.md`: validate compatibility before
 //! restore; restore requires explicit approval). A destination value is never replaced
@@ -15,7 +15,9 @@
 use crate::domain::entities::migration_report::{ReportAnnouncement, ReportRestore, RestoreResult};
 use std::collections::HashSet;
 use std::fmt;
+use std::path::Path;
 
+use crate::domain::entities::configuration::{ConfigFile, Configuration};
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::inventory::ComponentValue;
@@ -28,7 +30,9 @@ use crate::domain::entities::package::{Package, RestoreBlocker};
 use crate::domain::errors::JobError;
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::domain::value_objects::job_state::JobState;
+use crate::domain::value_objects::shown_text::readable;
 use crate::migration::dependencies::{RestoreStep, restore_order};
+use crate::migration::engine::git_files::{self, Incoming, Original, Refused, Written};
 use crate::platform::abstraction::{StoreError, VariableStore};
 
 /// The user's explicit approval to restore one package to one destination, given by
@@ -56,6 +60,15 @@ pub struct VariablePayload {
     pub value: ComponentValue,
 }
 
+/// Git's files as the package holds them, and where they go. They are written for
+/// the item `config:git` restored by copying files.
+pub struct GitRestore<'a> {
+    pub profile: &'a Path,
+    pub files: &'a [ConfigFile],
+    /// Keeps a file's present state before it changes (`SPEC.md` §9).
+    pub keep: &'a mut dyn FnMut(Original<'_>) -> Result<(), ()>,
+}
+
 /// Why a restore did not start. Nothing was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestoreError {
@@ -69,6 +82,8 @@ pub enum RestoreError {
     NotInPackage(ItemId),
     /// A payload names another variable than the item the user approved.
     NameMismatch(ItemId),
+    /// A file of the package that must not be written, by its path.
+    BadPath(String),
     /// Items of this job already have outcomes. Restore runs once per job; a retry is
     /// a separate job (item 12).
     AlreadyRestored,
@@ -95,6 +110,11 @@ impl fmt::Display for RestoreError {
                 f,
                 "the package's data for item {} names another variable",
                 item.as_str()
+            ),
+            Self::BadPath(path) => write!(
+                f,
+                "the package holds a file that must not be written: {}",
+                shown(path)
             ),
             Self::AlreadyRestored => f.write_str("this job's items already have outcomes"),
             Self::NotManual(item) => {
@@ -130,6 +150,8 @@ pub enum ItemResult {
     NotText,
     ReadFailed(StoreError),
     WriteFailed(StoreError),
+    /// What happened to each of the item's files, by path only.
+    Files(Written),
     /// No executor for this item's method yet. No outcome is recorded.
     Waiting(MigrationMethod),
     /// The job was resumed from its recorded progress (`SECURITY.md` §14): the item's
@@ -152,8 +174,27 @@ impl ItemResult {
             | Self::NotText
             | Self::ReadFailed(_)
             | Self::WriteFailed(_) => Some(CompletionState::Failed),
+            Self::Files(files) => Some(files_outcome(files, risky)),
             Self::Waiting(_) | Self::AlreadyRestored => None,
         }
+    }
+}
+
+/// A path from the package, fit to show.
+fn shown(path: &str) -> String {
+    readable(path).unwrap_or_default()
+}
+
+/// A file that could not be written fails the item, as does nothing being there at
+/// all. One Git would not read is left out knowingly, so the item has warnings.
+fn files_outcome(files: &Written, risky: bool) -> CompletionState {
+    let there = files.created.len() + files.replaced.len() + files.unchanged.len();
+    if !files.failed.is_empty() || there == 0 {
+        CompletionState::Failed
+    } else if risky || !files.not_read.is_empty() {
+        CompletionState::CompletedWithWarnings
+    } else {
+        CompletionState::Completed
     }
 }
 
@@ -207,6 +248,15 @@ impl ItemResult {
             Self::NotText => RestoreResult::NotText,
             Self::ReadFailed(e) => RestoreResult::ReadFailed(e.0.clone()),
             Self::WriteFailed(e) => RestoreResult::WriteFailed(e.0.clone()),
+            Self::Files(files) => {
+                let shown = |paths: &[String]| paths.iter().map(|p| shown(p)).collect();
+                RestoreResult::Files {
+                    written: shown(&[&files.created[..], &files.replaced].concat()),
+                    unchanged: shown(&files.unchanged),
+                    failed: shown(&files.failed),
+                    not_read: shown(&files.not_read),
+                }
+            }
             Self::Waiting(method) => RestoreResult::Waiting(*method),
             Self::AlreadyRestored => RestoreResult::AlreadyRestored,
         }
@@ -239,12 +289,14 @@ fn announce(changed: bool, store: &mut dyn VariableStore) -> Announcement {
 /// Restore `job`'s items from `package` into `store`, recording each outcome in the
 /// job. The job is not finished here. `variables` are the package's decoded payloads;
 /// each must be for an item the package lists and, for an item in the plan, name the
-/// variable the user approved. Every check runs before anything is read or written.
+/// variable the user approved. `git` holds Git's files, when the package has them.
+/// Every check runs before anything is read or written.
 pub fn restore(
     job: &mut MigrationJob,
     package: &Package,
     approval: &RestoreApproval,
     variables: &[VariablePayload],
+    git: Option<GitRestore<'_>>,
     store: &mut dyn VariableStore,
 ) -> Result<RestoreReport, RestoreError> {
     if job.state() != JobState::Running {
@@ -268,7 +320,7 @@ pub fn restore(
     {
         return Err(RestoreError::AlreadyRestored);
     }
-    run_restore(job, &plan, package, variables, store, &HashSet::new())
+    run_restore(job, &plan, package, variables, git, store, &HashSet::new())
 }
 
 /// Resumes a job whose restore was interrupted: items whose outcome is already
@@ -285,6 +337,7 @@ pub fn resume_restore(
     package: &Package,
     approval: &RestoreApproval,
     variables: &[VariablePayload],
+    git: Option<GitRestore<'_>>,
     store: &mut dyn VariableStore,
 ) -> Result<RestoreReport, RestoreError> {
     if job.state() != JobState::Running {
@@ -308,7 +361,7 @@ pub fn resume_restore(
         .filter(|i| job.outcome(i.id()).is_some())
         .map(|i| i.id().clone())
         .collect();
-    run_restore(job, &plan, package, variables, store, &already)
+    run_restore(job, &plan, package, variables, git, store, &already)
 }
 
 /// The restore both entry points share. `already` holds the items whose recorded
@@ -318,6 +371,7 @@ fn run_restore(
     plan: &MigrationPlan,
     package: &Package,
     variables: &[VariablePayload],
+    mut git: Option<GitRestore<'_>>,
     store: &mut dyn VariableStore,
     already: &HashSet<ItemId>,
 ) -> Result<RestoreReport, RestoreError> {
@@ -336,6 +390,19 @@ fn run_restore(
         {
             return Err(RestoreError::NameMismatch(payload.item.clone()));
         }
+    }
+
+    if let Some(git) = &git {
+        let item = Configuration::item_id();
+        if !package.manifest.items.contains(&item) {
+            return Err(RestoreError::NotInPackage(item));
+        }
+        git_files::check_paths(git.files.iter().map(|file| file.path.as_str())).map_err(
+            |refused| match refused {
+                Refused::Path(path) => RestoreError::BadPath(path),
+                other => unreachable!("checking paths reads nothing: {other:?}"),
+            },
+        )?;
     }
 
     let steps = restore_order(plan);
@@ -416,6 +483,12 @@ fn run_restore(
             (MigrationMethod::ConfigurationExportImport, Some(payload)) => {
                 restore_variable(plan, payload, store)
             }
+            (MigrationMethod::FileBased, None) if id == Configuration::item_id() => {
+                match git.as_mut() {
+                    Some(git) => restore_git(plan, &id, git),
+                    None => ItemResult::Waiting(method),
+                }
+            }
             _ => ItemResult::Waiting(method),
         };
         let risky = !at_risk.is_empty()
@@ -443,6 +516,9 @@ pub enum RollbackResult {
     Removed,
     /// The destination already holds what it held before the restore.
     AlreadyAsBefore,
+    /// Files were written, and nothing puts them back yet; what they replaced is
+    /// kept.
+    NotUndone,
     /// The value changed after the restore. It is left as it is: a later change is
     /// never overwritten (`SPEC.md` §12).
     ChangedSinceRestore,
@@ -490,6 +566,13 @@ pub fn roll_back(report: &RestoreReport, store: &mut dyn VariableStore) -> Rollb
                 item.item.clone(),
                 roll_back_variable(name, previous.as_ref(), written, store),
             )),
+            ItemResult::Files(files)
+                if !(files.created.is_empty()
+                    && files.replaced.is_empty()
+                    && files.unchanged.is_empty()) =>
+            {
+                Some((item.item.clone(), RollbackResult::NotUndone))
+            }
             _ => None,
         })
         .collect();
@@ -604,6 +687,43 @@ fn restore_variable(
             written: next,
         },
         Err(e) => ItemResult::WriteFailed(e),
+    }
+}
+
+/// Writes Git's files. A file that differs is replaced only under the user's
+/// Overwrite resolution, as a variable is.
+fn restore_git(plan: &MigrationPlan, item: &ItemId, git: &mut GitRestore<'_>) -> ItemResult {
+    let resolution = plan
+        .conflicts
+        .iter()
+        .find(|c| c.item() == item)
+        .and_then(|c| c.resolution());
+    let files: Vec<Incoming<'_>> = git
+        .files
+        .iter()
+        .map(|file| Incoming {
+            path: file.path.as_str(),
+            bytes: &file.bytes,
+        })
+        .collect();
+    let replace = resolution == Some(ConflictResolution::Overwrite);
+    let failed = |why: String| ItemResult::WriteFailed(StoreError(why));
+    match git_files::write(git.profile, &files, replace, |o| (git.keep)(o)) {
+        Ok(written) => ItemResult::Files(written),
+        Err(Refused::Differs(_)) if resolution == Some(ConflictResolution::KeepDestination) => {
+            ItemResult::KeptDestination
+        }
+        Err(Refused::Differs(_)) => ItemResult::DestinationDiffers,
+        Err(Refused::Target(path)) => ItemResult::ReadFailed(StoreError(format!(
+            "{} is a link, not a file, or cannot be read",
+            shown(&path)
+        ))),
+        Err(Refused::Backup(path)) => failed(format!(
+            "{} could not be kept first; nothing was written",
+            shown(&path)
+        )),
+        Err(Refused::NoProfile) => failed("the profile folder is missing".to_owned()),
+        Err(Refused::Path(path)) => failed(format!("{} must not be written", shown(&path))),
     }
 }
 
@@ -879,21 +999,35 @@ pub(crate) mod tests {
             },
         );
         assert_eq!(
-            restore(&mut job, &unvalidated, &approval(), &payloads(), &mut store),
+            restore(
+                &mut job,
+                &unvalidated,
+                &approval(),
+                &payloads(),
+                None,
+                &mut store
+            ),
             Err(RestoreError::Package(RestoreBlocker::NotValidated))
         );
         let other_package = RestoreApproval::new("p2", DeviceId::new("new-pc").expect("id"));
         let other_destination = RestoreApproval::new("p1", DeviceId::new("other").expect("id"));
         for approval in [other_package, other_destination] {
             assert_eq!(
-                restore(&mut job, &package(), &approval, &payloads(), &mut store),
+                restore(
+                    &mut job,
+                    &package(),
+                    &approval,
+                    &payloads(),
+                    None,
+                    &mut store
+                ),
                 Err(RestoreError::NotApproved)
             );
         }
         let mut twice = payloads();
         twice.push(payload("LANG", Text("en_US".to_owned())));
         assert_eq!(
-            restore(&mut job, &package(), &approval(), &twice, &mut store),
+            restore(&mut job, &package(), &approval(), &twice, None, &mut store),
             Err(RestoreError::DuplicatePayload(id("var:lang")))
         );
         let mut pending = MigrationJob::new(JobId::new("j2").expect("id"), plan(), &snapshot())
@@ -904,6 +1038,7 @@ pub(crate) mod tests {
                 &package(),
                 &approval(),
                 &payloads(),
+                None,
                 &mut store
             ),
             Err(RestoreError::JobNotRunning(JobState::Pending))
@@ -919,13 +1054,27 @@ pub(crate) mod tests {
         let mut renamed = payloads();
         renamed[1].name = "ComSpec".to_owned();
         assert_eq!(
-            restore(&mut job, &package(), &approval(), &renamed, &mut store),
+            restore(
+                &mut job,
+                &package(),
+                &approval(),
+                &renamed,
+                None,
+                &mut store
+            ),
             Err(RestoreError::NameMismatch(id("var:editor")))
         );
         let mut unlisted = payloads();
         unlisted.push(payload("TEMP", Text("x".to_owned())));
         assert_eq!(
-            restore(&mut job, &package(), &approval(), &unlisted, &mut store),
+            restore(
+                &mut job,
+                &package(),
+                &approval(),
+                &unlisted,
+                None,
+                &mut store
+            ),
             Err(RestoreError::NotInPackage(id("var:temp")))
         );
         assert!(store.values.is_empty());
@@ -938,11 +1087,26 @@ pub(crate) mod tests {
             ..FakeStore::default()
         };
         let mut job = running(plan());
-        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(job.outcome(&id("var:path")), Some(CompletionState::Failed));
         store.fail_write = false;
         assert_eq!(
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store),
+            restore(
+                &mut job,
+                &package(),
+                &approval(),
+                &payloads(),
+                None,
+                &mut store
+            ),
             Err(RestoreError::AlreadyRestored)
         );
         assert!(store.values.is_empty());
@@ -952,8 +1116,15 @@ pub(crate) mod tests {
     fn new_variables_are_written_and_their_absence_is_kept_for_rollback() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "var:editor"),
             (
@@ -980,8 +1151,15 @@ pub(crate) mod tests {
     fn path_is_merged_never_replaced() {
         let mut store = FakeStore::with(&[("PATH", Text(r"C:\Windows;c:\TOOLS;".to_owned()))]);
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         let merged = Expandable(r"C:\Windows;c:\TOOLS;%USERPROFILE%\bin".to_owned());
         assert_eq!(store.get("path"), Some(&merged));
         assert_eq!(
@@ -1036,8 +1214,15 @@ pub(crate) mod tests {
         store.fail_write = true;
         let mut job = running(plan());
         let only_path = [payloads().remove(0)];
-        let report =
-            restore(&mut job, &package(), &approval(), &only_path, &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &only_path,
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "var:path"),
             (ItemResult::AlreadyPresent, Some(CompletionState::Completed))
@@ -1055,8 +1240,15 @@ pub(crate) mod tests {
         };
         let mut store = store_with();
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "var:editor"),
             (
@@ -1113,8 +1305,15 @@ pub(crate) mod tests {
             plan.conflicts.push(conflict);
             let mut store = store_with();
             let mut job = running(plan);
-            let report =
-                restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+            let report = restore(
+                &mut job,
+                &package(),
+                &approval(),
+                &payloads(),
+                None,
+                &mut store,
+            )
+            .expect("ran");
             assert_eq!(result(&report, "var:editor"), expected, "{resolution:?}");
             assert_eq!(store.get("EDITOR"), Some(&Text(value.to_owned())));
         }
@@ -1129,8 +1328,15 @@ pub(crate) mod tests {
                 ..FakeStore::default()
             };
             let mut job = running(plan());
-            let report =
-                restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+            let report = restore(
+                &mut job,
+                &package(),
+                &approval(),
+                &payloads(),
+                None,
+                &mut store,
+            )
+            .expect("ran");
             let expected = if fail_read {
                 ItemResult::ReadFailed(StoreError("read refused".to_owned()))
             } else {
@@ -1151,8 +1357,15 @@ pub(crate) mod tests {
         };
         let mut store = FakeStore::with(&[("PATH", raw.clone())]);
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "var:path"),
             (ItemResult::NotText, Some(CompletionState::Failed))
@@ -1164,8 +1377,15 @@ pub(crate) mod tests {
     fn items_without_an_executor_wait_and_the_job_cannot_finish() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "app:notes"),
             (ItemResult::Waiting(MigrationMethod::Manual), None)
@@ -1183,7 +1403,15 @@ pub(crate) mod tests {
         let mut job = running(plan());
         let mut stray = payload("app:notes", Text("x".to_owned()));
         stray.item = id("app:notes");
-        let report = restore(&mut job, &package(), &approval(), &[stray], &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &[stray],
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "app:notes"),
             (ItemResult::Waiting(MigrationMethod::Manual), None)
@@ -1198,8 +1426,15 @@ pub(crate) mod tests {
             ("LANG", Text("th_TH".to_owned())),
         ]);
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         // LANG was already equal, so only PATH and EDITOR were written.
         let undone = roll_back(&report, &mut store);
         assert_eq!(store.announced, 2, "once for restore, once for rollback");
@@ -1233,8 +1468,15 @@ pub(crate) mod tests {
     fn rollback_never_overwrites_a_later_change() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         store.values.retain(|(n, _)| n != "EDITOR");
         store
             .values
@@ -1261,8 +1503,15 @@ pub(crate) mod tests {
             .expect("offered");
         plan.conflicts.push(overwrite);
         let mut job = running(plan);
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         store.fail_write = true;
         let undone = roll_back(&report, &mut store);
         // Nothing was undone, so nothing is announced.
@@ -1287,8 +1536,15 @@ pub(crate) mod tests {
     fn changes_are_announced_once_and_only_when_made() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(report.announcement, Announcement::Sent);
         assert_eq!(store.announced, 1, "three writes, one announcement");
 
@@ -1298,8 +1554,15 @@ pub(crate) mod tests {
             ("LANG", Text("th_TH".to_owned())),
         ]);
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(report.announcement, Announcement::NotNeeded);
         assert_eq!(store.announced, 0);
     }
@@ -1311,8 +1574,15 @@ pub(crate) mod tests {
             ..FakeStore::default()
         };
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             report.announcement,
             Announcement::Failed(StoreError("announce refused".to_owned()))
@@ -1370,8 +1640,15 @@ pub(crate) mod tests {
     fn the_report_gets_results_without_values() {
         let mut store = FakeStore::with(&[("PATH", Text(r"C:\Windows".to_owned()))]);
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         let shown = report.for_report();
         assert_eq!(
             shown.items,
@@ -1397,9 +1674,16 @@ pub(crate) mod tests {
             ..FakeStore::default()
         };
         let mut job = running(plan());
-        let shown = restore(&mut job, &package(), &approval(), &payloads(), &mut store)
-            .expect("ran")
-            .for_report();
+        let shown = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran")
+        .for_report();
         assert_eq!(
             shown.items[0],
             (
@@ -1415,7 +1699,15 @@ pub(crate) mod tests {
         let mut store = FakeStore::default();
         let mut job = running(plan());
         record_manual_step(&mut job, &id("app:notes"), ManualStep::Done).expect("manual");
-        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(store.get("EDITOR"), Some(&Text("code".to_owned())));
         assert_eq!(job.finish(UNIX_EPOCH), Ok(JobState::CompletedWithWarnings));
     }
@@ -1424,8 +1716,15 @@ pub(crate) mod tests {
     fn a_reference_already_in_a_text_path_becomes_expandable() {
         let mut store = FakeStore::with(&[("PATH", Text(r"%USERPROFILE%\bin".to_owned()))]);
         let mut job = running(plan());
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             store.get("PATH"),
             Some(&Expandable(r"%USERPROFILE%\bin;C:\tools".to_owned()))
@@ -1440,7 +1739,15 @@ pub(crate) mod tests {
     fn a_manual_step_is_never_completed_without_warnings() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             record_manual_step(&mut job, &id("var:path"), ManualStep::Done),
             Err(RestoreError::NotManual(id("var:path")))
@@ -1457,6 +1764,7 @@ pub(crate) mod tests {
             &package(),
             &approval(),
             &payloads(),
+            None,
             &mut FakeStore::default(),
         )
         .expect("ran");
@@ -1490,8 +1798,15 @@ pub(crate) mod tests {
         ));
         let mut store = FakeStore::default();
         let mut job = running(plan);
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(
             result(&report, "app:notes"),
             (ItemResult::SkippedByUser, Some(CompletionState::Skipped))
@@ -1525,8 +1840,15 @@ pub(crate) mod tests {
         plan.dependencies = vec![approved, declined];
         let mut store = FakeStore::default();
         let mut job = running(plan);
-        let report =
-            restore(&mut job, &package(), &approval(), &payloads(), &mut store).expect("ran");
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
         assert_eq!(report.not_installed, ["dep:shell"]);
         for s in ["var:editor", "var:lang"] {
             assert_eq!(
@@ -1568,8 +1890,15 @@ pub(crate) mod tests {
             .expect("recorded");
         job.record(&id("var:editor"), CompletionState::Completed)
             .expect("recorded");
-        let report = resume_restore(&mut job, &package(), &approval(), &payloads(), &mut store)
-            .expect("resumed");
+        let report = resume_restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("resumed");
         // The recorded items are reported with the outcomes they already hold.
         assert_eq!(
             result(&report, "var:path"),
@@ -1609,8 +1938,15 @@ pub(crate) mod tests {
         let mut job = running(plan);
         job.record(&id("var:path"), CompletionState::Skipped)
             .expect("recorded");
-        let report = resume_restore(&mut job, &package(), &approval(), &payloads(), &mut store)
-            .expect("resumed");
+        let report = resume_restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("resumed");
         assert_eq!(
             result(&report, "var:path"),
             (ItemResult::AlreadyRestored, Some(CompletionState::Skipped))
@@ -1638,12 +1974,19 @@ pub(crate) mod tests {
             },
         );
         assert_eq!(
-            resume_restore(&mut job, &unvalidated, &approval(), &payloads(), &mut store),
+            resume_restore(
+                &mut job,
+                &unvalidated,
+                &approval(),
+                &payloads(),
+                None,
+                &mut store
+            ),
             Err(RestoreError::Package(RestoreBlocker::NotValidated))
         );
         let other = RestoreApproval::new("p2", DeviceId::new("new-pc").expect("id"));
         assert_eq!(
-            resume_restore(&mut job, &package(), &other, &payloads(), &mut store),
+            resume_restore(&mut job, &package(), &other, &payloads(), None, &mut store),
             Err(RestoreError::NotApproved)
         );
         let mut pending = MigrationJob::new(JobId::new("j2").expect("id"), plan(), &snapshot())
@@ -1654,6 +1997,7 @@ pub(crate) mod tests {
                 &package(),
                 &approval(),
                 &payloads(),
+                None,
                 &mut store
             ),
             Err(RestoreError::JobNotRunning(JobState::Pending))
@@ -1665,8 +2009,15 @@ pub(crate) mod tests {
     fn resume_of_an_uninterrupted_job_restores_everything() {
         let mut store = FakeStore::default();
         let mut job = running(plan());
-        let report = resume_restore(&mut job, &package(), &approval(), &payloads(), &mut store)
-            .expect("resumed");
+        let report = resume_restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("resumed");
         assert!(
             report
                 .items
@@ -1674,5 +2025,205 @@ pub(crate) mod tests {
                 .all(|r| r.result != ItemResult::AlreadyRestored)
         );
         assert_eq!(store.values.len(), 3);
+    }
+
+    /// Git's item copied as files, restored into a temporary profile folder.
+    mod git {
+        use super::*;
+        use crate::domain::entities::configuration::{ConfigFile, Configuration};
+        use crate::domain::entities::conflict::ConflictResolution;
+        use crate::domain::entities::package_manifest::EntryPath;
+        use std::fs;
+
+        fn files(list: &[(&str, &str)]) -> Vec<ConfigFile> {
+            list.iter()
+                .map(|&(path, text)| ConfigFile {
+                    path: EntryPath::new(path).expect("path"),
+                    bytes: text.as_bytes().to_vec(),
+                    sensitive: false,
+                })
+                .collect()
+        }
+
+        fn job(resolution: Option<ConflictResolution>) -> MigrationJob {
+            let found = Configuration {
+                files: files(&[(".gitconfig", "new")]),
+                skipped: Vec::new(),
+                redirected: Vec::new(),
+            };
+            let snapshot = ScanSnapshot::first(
+                DeviceId::new("old-pc").expect("id"),
+                ScanResults {
+                    configuration: AreaScan::Scanned(Findings::complete(found)),
+                    applications: AreaScan::Scanned(Findings::complete(Vec::new())),
+                    environment: AreaScan::Scanned(Findings::complete(Vec::new())),
+                    capabilities: AreaScan::Unsupported,
+                    fingerprints: Vec::new(),
+                },
+            );
+            let copy = MigrationMethod::FileBased;
+            let mut plan = plan();
+            plan.items = vec![item("config:git", copy, MethodChoice::Migrate(copy))];
+            if let Some(resolution) = resolution {
+                let kind = ConflictKind::ExistingConfiguration;
+                let options = vec![
+                    ConflictResolution::Overwrite,
+                    ConflictResolution::KeepDestination,
+                ];
+                let mut conflict =
+                    Conflict::new("c1", Configuration::item_id(), kind, options).expect("valid");
+                conflict.resolve(resolution).expect("allowed");
+                plan.conflicts = vec![conflict];
+            }
+            let mut job =
+                MigrationJob::new(JobId::new("g1").expect("id"), plan, &snapshot).expect("ready");
+            job.advance(JobState::Preparing, UNIX_EPOCH)
+                .expect("allowed");
+            job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");
+            job
+        }
+
+        fn package() -> Package {
+            let mut package = super::package();
+            package.manifest.items = vec![Configuration::item_id()];
+            package
+        }
+
+        /// Restores `list` into `profile` and returns the report and what was kept.
+        fn run(
+            job: &mut MigrationJob,
+            profile: &Path,
+            list: &[(&str, &str)],
+        ) -> (Result<RestoreReport, RestoreError>, Vec<String>) {
+            let files = files(list);
+            let mut kept = Vec::new();
+            let mut keep = |original: Original<'_>| {
+                kept.push(original.path.to_owned());
+                Ok(())
+            };
+            let git = GitRestore {
+                profile,
+                files: &files,
+                keep: &mut keep,
+            };
+            let mut store = FakeStore::default();
+            let report = restore(job, &package(), &approval(), &[], Some(git), &mut store);
+            assert_eq!(store.announced, 0, "no variable changed");
+            (report, kept)
+        }
+
+        fn only(
+            report: Result<RestoreReport, RestoreError>,
+        ) -> (ItemResult, Option<CompletionState>) {
+            let report = report.expect("ran");
+            let item = &report.items[0];
+            (item.result.clone(), item.outcome)
+        }
+
+        #[test]
+        fn files_are_written_and_the_report_names_them() {
+            let home = tempfile::tempdir().expect("profile");
+            let mut job = job(None);
+            let (report, kept) = run(&mut job, home.path(), &[(".gitconfig", "new")]);
+            let report = report.expect("ran");
+            assert_eq!(kept, [".gitconfig"]);
+            assert_eq!(report.items[0].outcome, Some(CompletionState::Completed));
+            assert_eq!(
+                report.for_report().items[0].1,
+                RestoreResult::Files {
+                    written: vec![".gitconfig".to_owned()],
+                    unchanged: Vec::new(),
+                    failed: Vec::new(),
+                    not_read: Vec::new(),
+                }
+            );
+            assert_eq!(
+                fs::read_to_string(home.path().join(".gitconfig")).expect("file"),
+                "new"
+            );
+            // Nothing puts files back yet, so a rollback does not claim to be complete.
+            let rolled = roll_back(&report, &mut FakeStore::default());
+            assert_eq!(rolled.items[0].1, RollbackResult::NotUndone);
+            assert!(!rolled.is_complete());
+        }
+
+        #[test]
+        fn a_differing_file_is_replaced_only_when_the_user_chose_to() {
+            use ConflictResolution::{KeepDestination, Overwrite};
+            for (resolution, result, outcome, after) in [
+                (
+                    None,
+                    Some(ItemResult::DestinationDiffers),
+                    CompletionState::Failed,
+                    "old",
+                ),
+                (
+                    Some(KeepDestination),
+                    Some(ItemResult::KeptDestination),
+                    CompletionState::Skipped,
+                    "old",
+                ),
+                (Some(Overwrite), None, CompletionState::Completed, "new"),
+            ] {
+                let home = tempfile::tempdir().expect("profile");
+                fs::write(home.path().join(".gitconfig"), "old").expect("file");
+                let mut job = job(resolution);
+                let (report, _) = run(&mut job, home.path(), &[(".gitconfig", "new")]);
+                let (got, got_outcome) = only(report);
+                if let Some(result) = result {
+                    assert_eq!(got, result);
+                }
+                assert_eq!(got_outcome, Some(outcome), "{resolution:?}");
+                let held = fs::read_to_string(home.path().join(".gitconfig")).expect("file");
+                assert_eq!(held, after, "{resolution:?}");
+            }
+        }
+
+        #[test]
+        fn the_outcome_says_what_is_missing() {
+            let home = tempfile::tempdir().expect("profile");
+            let list = [(".gitconfig", "new"), (".config/git/hooks/x", "sh")];
+            let (report, _) = run(&mut job(None), home.path(), &list);
+            assert_eq!(only(report).1, Some(CompletionState::CompletedWithWarnings));
+            // Nothing Git would read: nothing is there, so the item failed.
+            let home = tempfile::tempdir().expect("profile");
+            let (report, _) = run(&mut job(None), home.path(), &list[1..]);
+            assert_eq!(only(report).1, Some(CompletionState::Failed));
+            let files = Written {
+                created: vec!["a".to_owned()],
+                failed: vec!["b".to_owned()],
+                ..Written::default()
+            };
+            assert_eq!(files_outcome(&files, false), CompletionState::Failed);
+        }
+
+        #[test]
+        fn a_path_that_must_not_be_written_stops_everything_first() {
+            let home = tempfile::tempdir().expect("profile");
+            let mut job = job(None);
+            let list = [(".gitconfig", "new"), ("notes.txt", "x")];
+            let (report, kept) = run(&mut job, home.path(), &list);
+            assert_eq!(report, Err(RestoreError::BadPath("notes.txt".to_owned())));
+            assert!(kept.is_empty());
+            assert!(!home.path().join(".gitconfig").exists());
+            assert_eq!(job.outcome(&Configuration::item_id()), None);
+        }
+
+        #[test]
+        fn without_its_files_the_item_waits() {
+            let mut job = job(None);
+            let report = restore(
+                &mut job,
+                &package(),
+                &approval(),
+                &[],
+                None,
+                &mut FakeStore::default(),
+            );
+            assert_eq!(
+                only(report),
+                (ItemResult::Waiting(MigrationMethod::FileBased), None)
+            );
+        }
     }
 }

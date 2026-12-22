@@ -65,6 +65,13 @@ pub enum RestoreResult {
     /// recorded before the interruption, and restore wrote nothing for it now
     /// (`SECURITY.md` §14).
     AlreadyRestored,
+    /// Files by path: what is there now, what failed and what Git would not read.
+    Files {
+        written: Vec<String>,
+        unchanged: Vec<String>,
+        failed: Vec<String>,
+        not_read: Vec<String>,
+    },
 }
 
 /// Whether running programs were told about restored values.

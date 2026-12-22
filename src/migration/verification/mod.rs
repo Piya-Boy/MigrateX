@@ -112,7 +112,7 @@ mod tests {
 
     fn restored_with(plan: MigrationPlan, store: &mut FakeStore) -> MigrationJob {
         let mut job = running(plan);
-        restore(&mut job, &package(), &approval(), &payloads(), store).expect("ran");
+        restore(&mut job, &package(), &approval(), &payloads(), None, store).expect("ran");
         job
     }
 

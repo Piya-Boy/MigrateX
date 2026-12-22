@@ -69,7 +69,7 @@ pub fn resume_restore<W: Write>(
         Ok(_verified) => {}
         Err(problems) => return Err(ResumeProblem::Checkpoint(problems)),
     }
-    let report = match restore::resume_restore(job, package, approval, variables, store) {
+    let report = match restore::resume_restore(job, package, approval, variables, None, store) {
         Ok(report) => report,
         Err(e) => return Err(ResumeProblem::Restore(e)),
     };
