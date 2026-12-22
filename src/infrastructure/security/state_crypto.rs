@@ -41,6 +41,8 @@ pub enum StateCryptoError {
     KeyFile(std::io::Error),
     /// The key file holds another version or a length this version cannot read.
     KeyFileUnreadable,
+    /// The state file to be replaced could not be read.
+    StateUnreadable,
     Encrypt,
     /// Wrong key, a changed file, or a version this build does not read.
     Decrypt,
@@ -56,6 +58,7 @@ impl PartialEq for StateCryptoError {
             (Random, Random)
                 | (KeyFile(_), KeyFile(_))
                 | (KeyFileUnreadable, KeyFileUnreadable)
+                | (StateUnreadable, StateUnreadable)
                 | (Encrypt, Encrypt)
                 | (Decrypt, Decrypt)
                 | (NoncesExhausted, NoncesExhausted)
@@ -71,6 +74,7 @@ impl fmt::Display for StateCryptoError {
             Self::Random => "the system could not generate secure random data",
             Self::KeyFile(_) => "the state key file could not be read or written",
             Self::KeyFileUnreadable => "the state key file holds another version or a wrong length",
+            Self::StateUnreadable => "the state file already there could not be read",
             Self::Encrypt => "the state could not be sealed",
             Self::Decrypt => "the state key does not match, or the state was changed",
             Self::NoncesExhausted => "the state key has no nonces left",
@@ -153,6 +157,26 @@ impl StateKey {
         Ok((counter, out))
     }
 
+    /// Seals the next version of the file at `path`: [`Self::seal`] under a counter
+    /// above both `held` and the one the file there was sealed with, so a store that
+    /// saves before it loaded cannot repeat a nonce. A file there that does not open
+    /// is not sealed over. A deleted file leaves nothing to count from, and two
+    /// writers at once still need one owner.
+    pub fn seal_over(
+        &self,
+        path: &Path,
+        held: u64,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<(u64, Vec<u8>), StateCryptoError> {
+        let there = match std::fs::read(path) {
+            Ok(sealed) => self.open(aad, &sealed)?.0,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(_) => return Err(StateCryptoError::StateUnreadable),
+        };
+        self.seal(held.max(there), aad, plaintext)
+    }
+
     /// Opens a file produced by [`StateKey::seal`]: returns the counter to seal
     /// under next, and the plaintext, cleared from memory when dropped.
     pub fn open(
@@ -204,6 +228,29 @@ mod tests {
 
     fn key_file(dir: &std::path::Path) -> std::path::PathBuf {
         dir.join("state.key")
+    }
+
+    #[test]
+    fn sealing_over_a_file_never_repeats_its_nonce() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (key, _) = StateKey::load_or_create(&key_file(dir.path())).expect("key");
+        let file = dir.path().join("state");
+        // Nothing there yet.
+        let (counter, sealed) = key.seal_over(&file, 0, b"a", b"one").expect("sealed");
+        assert_eq!(counter, 1);
+        std::fs::write(&file, &sealed).expect("file");
+        // A caller that never loaded, and one that is ahead of the file.
+        assert_eq!(key.seal_over(&file, 0, b"a", b"two").expect("sealed").0, 2);
+        assert_eq!(key.seal_over(&file, 7, b"a", b"two").expect("sealed").0, 8);
+        // Not sealed over: a file that is not this key's, or cannot be read.
+        assert_eq!(
+            key.seal_over(&file, 0, b"b", b"two"),
+            Err(StateCryptoError::Decrypt)
+        );
+        assert_eq!(
+            key.seal_over(dir.path(), 0, b"a", b"two"),
+            Err(StateCryptoError::StateUnreadable)
+        );
     }
 
     #[test]

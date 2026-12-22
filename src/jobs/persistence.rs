@@ -172,7 +172,8 @@ impl JobStateStore {
         });
         let (counter, sealed) = self
             .key
-            .seal(
+            .seal_over(
+                &self.path,
                 self.counter,
                 FILE_NAME.as_bytes(),
                 file.to_string().as_bytes(),
