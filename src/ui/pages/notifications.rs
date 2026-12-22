@@ -3,22 +3,23 @@
 //! per-row pin, read and delete, and a details drawer whose Open button leads to the
 //! related screen. Important items stay pinned until the user dismisses them.
 
-use eframe::egui::{Align, Id, Layout, Sense, Ui, Vec2, vec2};
+use eframe::egui::{Align, Id, Layout, Rect, Sense, Shape, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use crate::application::services::workspace::{
     Notification, NotificationKind, Priority, WorkspaceState,
 };
-use crate::ui::components::Lead;
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
 use crate::ui::components::form;
+use crate::ui::components::table::row_button;
+use crate::ui::components::{BINDING, Lead, button_name};
 use crate::ui::components::{overlay, surface, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::pages::{Intent, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_2};
-use crate::ui::theme::typography::{self, Run, TextSpec};
+use crate::ui::theme::typography::{self, Run};
 
 const TITLE: &str = "Notifications";
 const SUBTITLE: &str = "Job, device, package, plugin and system events. Important items \
@@ -35,11 +36,13 @@ const FILTERS: [(&str, Filter); 9] = [
     ("Plugins", Filter::Kind(NotificationKind::Plugin)),
     ("System", Filter::Kind(NotificationKind::System)),
 ];
+/// `.chips{gap:6px}`.
+const CHIP_GAP: f32 = 6.0;
 /// A row's icon tile: the mockup's `.ico` at 30px with a 15px glyph.
 const ROW_ICO: f32 = 30.0;
 const ROW_ICON: f32 = 15.0;
-/// The drawer's tile (`.drawer-h .ico`) at 34px with a 16px glyph.
-const DRAWER_ICO: f32 = 34.0;
+/// The drawer's tile (`.drawer-h .ico`) with a 16px glyph.
+const DRAWER_ICO: f32 = 32.0;
 const DRAWER_ICON: f32 = 16.0;
 /// A row icon button's glyph, 15px in a 32px `.icon-btn`.
 const ROW_BTN_ICON: f32 = 15.0;
@@ -48,19 +51,18 @@ const ROW_BTN_ICON: f32 = 15.0;
 const ROW_PAD_X: f32 = 16.0;
 const ROW_PAD_Y: f32 = 12.0;
 const ROW_GAP: f32 = 12.0;
-/// `.rowbtn`: the title opens the drawer, underlined on hover like every rowbtn.
-const TITLE_FONT: TextSpec = TextSpec::new(13.0, 18.0, 500.0);
-/// `n.fw`: 600 when unread, 500 otherwise.
-const UNREAD_WEIGHT: f32 = 600.0;
 /// The body line and the type-time caption.
 const BODY_LEAD: f32 = 2.0;
-/// The action icon buttons sit 4 apart (`gap:0` collapses to the 4px icon-button gap
-/// the runtime gives `.icon-btn` siblings).
-const ACTIONS_GAP: f32 = 4.0;
+/// The three 32px icon buttons.
+const ACTIONS_WIDTH: f32 = 96.0;
+/// The title line's gap.
+const TITLE_GAP: f32 = 8.0;
 /// `.kv` labels: `Priority`, `Status`, `Related screen`.
-const KV_LABEL: f32 = 120.0;
+const KV_LABEL: f32 = 160.0;
 /// The drawer's head and footer rows.
-const DRAWER_HEAD: f32 = 40.0;
+const DRAWER_HEAD: f32 = 36.0;
+/// The head's `.icon-btn`.
+const DRAWER_CLOSE: f32 = 32.0;
 
 /// What the chips narrow the rows by (`notifFilter`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,9 +93,13 @@ pub fn show(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) -> O
         // `.row` action before the mark-all button.
         let mut shown = dnd;
         let switched = form::switch(ui, &mut shown, "Do not disturb").changed();
-        text::text(ui, typography::T_BODY13, p.text, "Do not disturb");
+        // The mockup wraps both in a `<label>`: the words flip the switch too.
+        let words = text::text(ui, typography::T_BODY13, p.text, "Do not disturb");
+        let words = words.interact(Sense::click());
         if switched {
             intent = Some(Intent::SetDoNotDisturb(shown));
+        } else if words.clicked() {
+            intent = Some(Intent::SetDoNotDisturb(!dnd));
         }
         let no_unread = ws.unread_notifications == 0;
         let mark = Button::new("Mark all as read")
@@ -122,24 +128,18 @@ pub fn show(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) -> O
     intent
 }
 
-/// `view_dnd` does not hold state: the switch shows the workspace's setting, and a
-/// click turns the intent around. egui needs a `&mut bool` to flip, so this hands it
-/// one that starts at the setting; the intent, not the flip, is what counts.
 /// The filter chips with their live counts (`cnt`).
 fn chips(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for (index, (label, filter)) in FILTERS.iter().enumerate() {
-            let on = view.filter == index;
-            let count = ws
-                .notifications
-                .iter()
-                .filter(|n| matches(n, filter))
-                .count();
-            let response = badge::chip_count(ui, label, &count.to_string(), on);
-            if response.clicked() {
-                view.filter = index;
-            }
+    surface::wrap_row(ui, CHIP_GAP, FILTERS.len(), |index, ui| {
+        let (label, filter) = &FILTERS[index];
+        let on = view.filter == index;
+        let count = ws
+            .notifications
+            .iter()
+            .filter(|n| matches(n, filter))
+            .count();
+        if badge::chip_tally(ui, label, &count.to_string(), on).clicked() {
+            view.filter = index;
         }
     });
 }
@@ -179,7 +179,6 @@ fn rows(
             } else {
                 ("Nothing matches this filter", "Try another filter.")
             };
-            ui.add_space(8.0);
             surface::empty(ui, Icon::Bell, Tone::Neutral, title, body, |ui| {
                 if Button::new("Show all notifications")
                     .small()
@@ -189,7 +188,6 @@ fn rows(
                     view.filter = 0;
                 }
             });
-            ui.add_space(8.0);
             return;
         }
         for n in shown {
@@ -199,113 +197,110 @@ fn rows(
 }
 
 /// One notification row: tile, title with badges, body, caption, then the pin, read
-/// and delete icon buttons.
+/// and delete icon buttons, all from the top, with a line under it.
 fn row(ui: &mut Ui, view: &mut NotificationsView, n: &Notification, intent: &mut Option<Intent>) {
     let p = theme::palette(ui);
+    let origin = ui.cursor().min;
     let width = ui.available_width();
-    let text_width = width - ROW_PAD_X * 2.0 - ROW_ICO - ROW_GAP - actions_width() - ROW_GAP;
-    // The rows' height follows the body's wrap (`min-width:0`): measure the galley at
-    // the column's width, then take the tallest of title, body and caption.
-    let body = typography::T_SUB.galley(ui, &n.body, p.text2, Some(text_width));
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(width, ROW_PAD_Y * 2.0 + row_height(body.size().y)),
-        Sense::hover(),
-    );
-    ui.painter()
-        .rect_filled(rect, 0, if n.unread { p.surface2 } else { p.surface });
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        eframe::egui::Stroke::new(1.0, p.border),
-    );
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top() + 0.5,
-        eframe::egui::Stroke::new(1.0, p.border),
+    let text_width = width - ROW_PAD_X * 2.0 - ROW_ICO - ROW_GAP * 2.0 - ACTIONS_WIDTH;
+    // The background is as tall as what goes on it, so its shape is filled in after.
+    let background = ui.painter().add(Shape::Noop);
+    let inner = Rect::from_min_size(
+        origin + vec2(ROW_PAD_X, ROW_PAD_Y),
+        vec2(width - ROW_PAD_X * 2.0, f32::INFINITY),
     );
     let mut line = ui.new_child(
-        eframe::egui::UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(ROW_PAD_X, ROW_PAD_Y)))
-            .layout(Layout::left_to_right(Align::Center)),
+        UiBuilder::new()
+            .id_salt(&n.id)
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Min)),
     );
     line.spacing_mut().item_spacing.x = ROW_GAP;
     // The tile takes the row's priority tone (`n.ico` = prio's tile class); the kind
     // only picks the glyph.
     let (_, icon) = kind_icon(n.kind);
     surface::ico(&mut line, prio_tone(n.priority), icon, ROW_ICO, ROW_ICON);
-    line.allocate_ui_with_layout(
-        vec2(text_width, rect.height() - ROW_PAD_Y * 2.0),
-        Layout::top_down(Align::Min),
-        |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, BODY_LEAD);
-            title_line(ui, view, n, text_width, intent);
-            text::text(ui, typography::T_SUB, p.text2, &n.body);
-            text::text(
-                ui,
-                typography::T_CAP,
-                p.text3,
-                &format!("{} \u{b7} {}", n.kind.label(), n.time),
-            );
-        },
-    );
+    line.allocate_ui_with_layout(vec2(text_width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(text_width);
+        ui.spacing_mut().item_spacing = vec2(0.0, BODY_LEAD);
+        title_line(ui, view, n, intent);
+        text::text(ui, typography::T_SUB, p.text2, &n.body);
+        let caption = format!("{} \u{b7} {}", n.kind.label(), n.time);
+        text::text(ui, typography::T_CAP, p.text3, &caption);
+    });
     actions(&mut line, n, intent);
+    // The 1px `border-bottom` is part of the row's height.
+    let height = line.min_rect().height() + ROW_PAD_Y * 2.0 + 1.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let fill = if n.unread { p.surface2 } else { p.surface };
+    ui.painter()
+        .set(background, Shape::rect_filled(rect, 0.0, fill));
+    let under = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 1.0), rect.max);
+    ui.painter().rect_filled(under, 0.0, p.border);
 }
 
-/// The title line: the row button, then New and Pinned badges and the priority one.
+/// The title line (`.row.wrap`): the row button, then New and Pinned badges and the
+/// priority one.
 fn title_line(
     ui: &mut Ui,
     view: &mut NotificationsView,
     n: &Notification,
-    text_width: f32,
     intent: &mut Option<Intent>,
 ) {
-    let p = theme::palette(ui);
-    ui.spacing_mut().item_spacing.x = 8.0;
-    // `.rowbtn`: the title opens the drawer; opening marks it read (`notifAct read`).
-    let title = TITLE_FONT
-        .with_weight(if n.unread {
-            UNREAD_WEIGHT
-        } else {
-            TITLE_FONT.weight
-        })
-        .galley(ui, &n.title, p.text, None);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(title.size().x.min(text_width), 18.0), Sense::click());
-    response.widget_info(|| {
-        eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, &n.title)
-    });
-    ui.painter().galley(rect.min, title, p.text);
-    if response.clicked() {
-        view.open = Some(n.id.clone());
-        if n.unread {
-            *intent = Some(Intent::SetNotificationRead {
-                id: n.id.clone(),
-                unread: false,
-            });
+    let parts: Vec<TitlePart> = [
+        Some(TitlePart::Title),
+        n.unread.then_some(TitlePart::New),
+        n.pinned.then_some(TitlePart::Pinned),
+        Some(TitlePart::Priority),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    surface::wrap_row(ui, TITLE_GAP, parts.len(), |i, ui| match parts[i] {
+        TitlePart::Title => {
+            // `.rowbtn`: the title opens the drawer, which marks it read. `n.fw`:
+            // 600 while unread.
+            let weight = if n.unread { 600.0 } else { 500.0 };
+            if row_button(ui, &n.title, weight).clicked() {
+                view.open = Some(n.id.clone());
+                if n.unread {
+                    *intent = Some(Intent::SetNotificationRead {
+                        id: n.id.clone(),
+                        unread: false,
+                    });
+                }
+            }
         }
-    }
-    if n.unread {
-        badge::badge(ui, Tone::Info, None, "New");
-    }
-    if n.pinned {
-        badge::badge(
-            ui,
-            Tone::Neutral,
-            Some(Lead::Icon(Icon::Pin, 11.0)),
-            "Pinned",
-        );
-    }
-    badge::badge(ui, prio_tone(n.priority), None, n.priority.label());
+        TitlePart::New => {
+            badge::badge(ui, Tone::Info, None, "New");
+        }
+        TitlePart::Pinned => {
+            let pin = Some(Lead::Icon(Icon::Pin, 11.0));
+            badge::badge(ui, Tone::Neutral, pin, "Pinned");
+        }
+        TitlePart::Priority => {
+            // `{{n.prio}} priority`: the binding is its own flex item.
+            let label = format!("{}{BINDING}priority", n.priority.label());
+            badge::badge(ui, prio_tone(n.priority), None, &label);
+        }
+    });
+}
+
+/// What the title line holds.
+#[derive(Clone, Copy)]
+enum TitlePart {
+    Title,
+    New,
+    Pinned,
+    Priority,
 }
 
 /// The row's trailing icon buttons, left to right as the mockup lists them (pin,
-/// read, delete), centered on the row's line.
+/// read, delete), against each other.
 fn actions(ui: &mut Ui, n: &Notification, intent: &mut Option<Intent>) {
-    ui.spacing_mut().item_spacing.x = ACTIONS_GAP;
-    if button::icon_button(ui, Icon::Pin, ROW_BTN_ICON)
-        .on_hover_text(if n.pinned { "Unpin" } else { "Pin" })
-        .clicked()
-    {
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let pin = if n.pinned { "Unpin" } else { "Pin" };
+    if button::named_icon_button(ui, Icon::Pin, ROW_BTN_ICON, pin, pin).clicked() {
         *intent = Some(Intent::ToggleNotificationPin(n.id.clone()));
     }
     let (read_icon, read_label) = if n.unread {
@@ -313,32 +308,16 @@ fn actions(ui: &mut Ui, n: &Notification, intent: &mut Option<Intent>) {
     } else {
         (Icon::Bell, "Mark as unread")
     };
-    if button::icon_button(ui, read_icon, ROW_BTN_ICON)
-        .on_hover_text(read_label)
-        .clicked()
-    {
+    if button::named_icon_button(ui, read_icon, ROW_BTN_ICON, read_label, read_label).clicked() {
         *intent = Some(Intent::SetNotificationRead {
             id: n.id.clone(),
             unread: !n.unread,
         });
     }
-    if button::icon_button(ui, Icon::Trash, ROW_BTN_ICON)
-        .on_hover_text("Delete")
-        .clicked()
-    {
+    let name = "Delete notification";
+    if button::named_icon_button(ui, Icon::Trash, ROW_BTN_ICON, name, "Delete").clicked() {
         *intent = Some(Intent::DeleteNotification(n.id.clone()));
     }
-}
-
-/// The three icon buttons and their gaps.
-fn actions_width() -> f32 {
-    3.0 * 32.0 + 2.0 * ACTIONS_GAP
-}
-
-/// The row height: the title (18px), the body's wrapped galley and the caption
-/// (15px), each `BODY_LEAD` apart.
-fn row_height(body_height: f32) -> f32 {
-    18.0 + BODY_LEAD + body_height + BODY_LEAD + 15.0
 }
 
 /// The drawer for `view.open`: header tile and title, body and key-value rows, then
@@ -356,7 +335,7 @@ fn drawer(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) -> Opt
             // The tile shows the priority tone; the kind only picks the glyph.
             let (_, icon) = kind_icon(n.kind);
             surface::ico(ui, prio_tone(n.priority), icon, DRAWER_ICO, DRAWER_ICON);
-            let width = ui.available_width() - SPACE_2 - 24.0;
+            let width = ui.available_width() - SPACE_2 - DRAWER_CLOSE;
             ui.allocate_ui_with_layout(
                 vec2(width, DRAWER_HEAD),
                 Layout::top_down(Align::Min),
@@ -372,12 +351,14 @@ fn drawer(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) -> Opt
                     );
                 },
             );
-            if button::icon_button(ui, Icon::X, DRAWER_ICON).clicked() {
+            let x = button::icon_button(ui, Icon::X, DRAWER_ICON);
+            button_name(&x, "Close");
+            if x.clicked() {
                 close = true;
             }
         });
         overlay::drawer_body(ui, |ui| {
-            text::text(ui, typography::T_SUB, p.text2, &n.body);
+            text::text(ui, typography::T_BODY, p.text, &n.body);
             surface::kv(ui, KV_LABEL, |kv| {
                 kv.text("Priority", n.priority.label());
                 kv.text("Status", if n.unread { "Unread" } else { "Read" });
@@ -388,8 +369,13 @@ fn drawer(ui: &mut Ui, view: &mut NotificationsView, ws: &WorkspaceState) -> Opt
             if Button::new("Close").show(ui).clicked() {
                 close = true;
             }
-            let label = format!("Open {}", n.target.0.label());
-            if Button::new(&label).primary().show(ui).clicked() {
+            // `Open {{dr.target}}`: the binding is its own flex item.
+            let target = n.target.0.label();
+            let open = Button::new(&format!("Open{BINDING}{target}"))
+                .primary()
+                .show(ui);
+            button_name(&open, &format!("Open {target}"));
+            if open.clicked() {
                 go = Some(n.target);
             }
         });
@@ -451,9 +437,7 @@ fn navigate(
 #[cfg(test)]
 mod tests {
     use eframe::egui::epaint::Shape;
-    use eframe::egui::{
-        Context, FullOutput, RawInput, Rect, ThemePreference, UiBuilder, pos2, vec2,
-    };
+    use eframe::egui::{Context, FullOutput, RawInput, ThemePreference};
 
     use super::*;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
@@ -853,12 +837,12 @@ mod tests {
         assert!(t.iter().any(|s| s == "Unread"));
         assert!(t.iter().any(|s| s == "Related screen"));
         assert!(t.iter().any(|s| s == "Migration"));
-        assert!(t.iter().any(|s| s == "Open Migration"));
+        assert!(t.iter().any(|s| s == "Open") && t.iter().any(|s| s == "Migration"));
         // Open leads to the Recovery screen of Migration (`go('migration', 'recovery')`).
         // The button's label is its own text shape; click it there.
         let at = texts(&shapes(view, state))
             .into_iter()
-            .find(|(t, _)| t == "Open Migration")
+            .find(|(t, _)| t == "Open")
             .map(|(_, r)| r.center())
             .expect("the drawer has an Open Migration button");
         let intent = click(view, state, at);
@@ -908,5 +892,138 @@ mod tests {
         ] {
             assert!(!page.label().is_empty());
         }
+    }
+
+    // ---- edge boxes --------------------------------------------------------
+
+    fn assert_boxes(what: &str, shapes: &[Shape], boxes: &[[f32; 4]]) {
+        let painted = rects(shapes);
+        for &want in boxes {
+            let found = painted.iter().any(|r| {
+                let r = r.rect;
+                [r.min.x, r.min.y, r.width(), r.height()]
+                    .iter()
+                    .zip(want)
+                    .all(|(a, e)| (a - e).abs() <= 0.1)
+            });
+            assert!(found, "{what}: no rect {want:?}");
+        }
+    }
+
+    /// Edge (`board_probe.py Notifications.dc.html 1176`): boxes to 0.1.
+    #[test]
+    fn the_list_matches_edge() {
+        let ws = ws();
+        let s = shapes(&mut NotificationsView::default(), ws.state());
+        assert_boxes(
+            "list",
+            &s,
+            &[
+                // The chips on one line, 6 apart.
+                [0.0, 74.0, 55.58, 26.0],
+                [61.58, 74.0, 79.94, 26.0],
+                [345.05, 74.0, 64.53, 26.0],
+                // Ten 83px rows; the first row's tile, badges and buttons from its top.
+                [0.0, 120.0, 1152.0, 832.0],
+                [17.0, 133.0, 30.0, 30.0],
+                [227.25, 133.0, 41.89, 20.0],
+                [277.14, 133.0, 70.64, 20.0],
+                [355.78, 133.0, 88.05, 20.0],
+                [1039.0, 133.0, 32.0, 32.0],
+                [1103.0, 133.0, 32.0, 32.0],
+                [1103.0, 880.0, 32.0, 32.0],
+            ],
+        );
+        // Rects miss the text: the body and caption under the title.
+        let find = |label: &str| crate::ui::pages::test_support::text(&s, label);
+        let caption = find("Job \u{b7} 14:31").min;
+        assert!(
+            (caption.x - 59.0).abs() <= 0.1 && (caption.y - 175.0).abs() <= 1.0,
+            "{caption:?}"
+        );
+    }
+
+    /// Edge with Do not disturb on: the callout takes its line above the chips.
+    #[test]
+    fn do_not_disturb_matches_edge() {
+        let mut ws = ws();
+        ws.set_do_not_disturb(true);
+        let s = shapes(&mut NotificationsView::default(), ws.state());
+        assert_boxes(
+            "dnd",
+            &s,
+            &[
+                [0.0, 74.0, 1152.0, 44.0],
+                [0.0, 138.0, 55.58, 26.0],
+                [0.0, 184.0, 1152.0, 832.0],
+            ],
+        );
+    }
+
+    /// Edge with no row to show (`--replace "(s.ui || {}).notifFilter || 'all'"
+    /// "'zzz'"`): here the one plugin notification is deleted and Plugins picked.
+    #[test]
+    fn the_empty_list_matches_edge() {
+        let mut ws = ws();
+        let id = ws
+            .state()
+            .notifications
+            .iter()
+            .find(|n| n.kind == NotificationKind::Plugin)
+            .map(|n| n.id.clone())
+            .expect("fixture has a plugin notification");
+        ws.delete_notification(&id);
+        let view = &mut NotificationsView {
+            filter: 7,
+            ..NotificationsView::default()
+        };
+        let s = shapes(view, ws.state());
+        assert_boxes(
+            "empty",
+            &s,
+            &[
+                [0.0, 120.0, 1152.0, 212.0],
+                [556.0, 161.0, 40.0, 40.0],
+                [498.75, 263.0, 154.5, 28.0],
+            ],
+        );
+    }
+
+    /// Edge with a drawer open (`--replace "open: ''" "open: 'n1'"`): nothing past the
+    /// window's right edge, the 14px body and the footer's two buttons.
+    #[test]
+    fn the_drawer_matches_edge() {
+        let ws = ws();
+        let view = &mut NotificationsView {
+            open: Some(ws.state().notifications[0].id.clone()),
+            ..NotificationsView::default()
+        };
+        let s = shapes(view, ws.state());
+        // The test window is 312 wider than the page.
+        let left = PAGE + 312.0 - 460.0;
+        assert_boxes(
+            "drawer",
+            &s,
+            &[
+                [left + 17.0, 16.0, 32.0, 32.0],
+                [left + 250.3, 2956.0, 61.31, 32.0],
+                [left + 319.61, 2956.0, 124.39, 32.0],
+            ],
+        );
+        let find = |label: &str| crate::ui::pages::test_support::text(&s, label);
+        let value = find("Migration").min;
+        assert!((value.x - (left + 193.0)).abs() <= 0.1, "{value:?}");
+        assert!((value.y - 206.0).abs() <= 0.1, "{value:?}");
+    }
+
+    /// The words beside the switch flip it, as a `<label>`'s do.
+    #[test]
+    fn the_do_not_disturb_words_flip_the_switch() {
+        let ws = ws();
+        let view = &mut NotificationsView::default();
+        let s = shapes(view, ws.state());
+        let at = crate::ui::pages::test_support::text(&s, "Do not disturb").center();
+        let intent = click(view, ws.state(), at);
+        assert_eq!(intent, Some(Intent::SetDoNotDisturb(true)));
     }
 }

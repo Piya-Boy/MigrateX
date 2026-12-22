@@ -340,7 +340,7 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                                         );
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                            if table::row_button(ui, &d.name).clicked() {
+                                            if table::row_button(ui, &d.name, 600.0).clicked() {
                                                 intent = Some(Intent::OpenDevice(d.id.clone()));
                                             }
                                             text::text(ui, typography::T_CAP, p.text3, &d.os);

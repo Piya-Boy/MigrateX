@@ -318,7 +318,7 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
                     let pkg = list[r];
                     match c {
                         0 => {
-                            if row_button(ui, &pkg.name).clicked() {
+                            if row_button(ui, &pkg.name, 600.0).clicked() {
                                 opened = Some(pkg.id.clone());
                             }
                             text::text(ui, typography::T_CAP, p.text3, &items_caption(pkg));
