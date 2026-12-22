@@ -1,0 +1,33 @@
+# ADR 0008: Git for Windows User Configuration
+
+- Status: Accepted. The application and its two locations: owner, 2026-12-22, `QUESTIONS.md` Q-020. The file names, include rule and secret rules below are autonomous decisions (`AUTONOMOUS_MODE.md` §3). Reading and classifying implemented 2026-12-23 in `src/migration/strategies/git.rs`.
+- Date: 2026-12-23
+
+## Context
+
+The first file-based strategy (Q-015) is Git for Windows' user configuration: `%USERPROFILE%\.gitconfig` and `%USERPROFILE%\.config\git\`. Git can also keep a credential store in that folder.
+
+## Decision
+
+**Files, by name.** `.gitconfig`, and `config`, `ignore` and `attributes` in `.config\git\`. The folder is listed and never copied. `credentials` and `.git-credentials` are never opened.
+
+**Includes.** A file named by `include.path` or `includeIf.<condition>.path` is read only when it is inside `.config\git\`, under the same rules. Every other include is reported. A path with `~` in a name is refused: a Windows short name would reach the credential store. At most 32 includes.
+
+**Redirections.** `HOME`, `HOMEDRIVE` with `HOMEPATH`, `XDG_CONFIG_HOME` and `GIT_CONFIG_GLOBAL` can make Git use other files. They are reported, not followed.
+
+**Secrets.** A file is sensitive when any setting or section name may hold one, and when it is not text or does not parse. Sensitive files are exported only with the secrets authorization and are encrypted (`SECURITY.md` §7.2).
+
+**Reading.** No link or junction is followed; a file is at most 1 MiB; nothing is written.
+
+## Consequences
+
+- A secret under a key none of the rules know is not detected. Detection is where technically possible (`SECURITY.md` §7.2).
+- Not built yet: the scan area (under the scan screen's development tools row), packaging, restore. `FileBased` is not offered until an executor exists.
+- Restore (later) takes target paths from the strategy, never from the package, backs up before overwriting, shows settings that run programs (`alias.* = !…`, `core.sshCommand`, `core.hooksPath`, `credential.helper`) in the approval, and reports absolute paths from the old PC without rewriting them.
+
+## Sources (read 2026-12-23)
+
+- https://git-scm.com/docs/git-config (FILES, includes; read in part)
+- https://git-scm.com/docs/git (`HOME` on Windows; read in part)
+- https://git-scm.com/docs/git-credential-store (`$XDG_CONFIG_HOME/git/credentials`)
+- https://git-scm.com/docs/gitignore (default `core.excludesFile`)
