@@ -4,17 +4,19 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 use std::time::SystemTime;
 
 use super::device_registry::{ConnectionKind, DeviceRegistry, ManualDevice, RegisteredDevice};
 use super::device_store::DeviceStore;
+use super::discovery_service::{DeviceScan, DiscoveryService, DiscoveryServiceError};
 use super::workspace::{
-    AgentSummary, CatalogItem, CategoryKind, CheckOutcome, ConflictResolution, Decision,
-    DeviceDetails, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind,
-    JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice, Notification,
-    NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan, ScanCategory,
-    Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage, Volume, Workspace,
-    WorkspaceState,
+    AgentSummary, CatalogItem, CategoryKind, CheckOutcome, ConflictResolution, DISCOVERY_STEPS,
+    Decision, DeviceDetails, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
+    EventKind, FoundDevice, JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
+    Notification, NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan,
+    ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage, Volume,
+    Workspace, WorkspaceState,
 };
 use crate::application::use_cases::scan_device::scan_snapshot;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
@@ -24,6 +26,7 @@ use crate::domain::entities::migration_candidate::{AreaGap, candidates};
 use crate::domain::entities::migration_item::{MigrationMethod, SupportLevel};
 use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
 use crate::domain::errors::MigrationItemError;
+use crate::infrastructure::networking::discovery::FoundDevice as Announcement;
 use crate::migration::strategies::offered_items;
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
@@ -52,6 +55,11 @@ pub struct LocalWorkspace {
     /// What the pages call the last snapshot: its number here and when it was taken.
     scans: u32,
     taken: String,
+    /// The network scan, started on the first use so that nothing touches the network
+    /// before the user asks.
+    discovery: Option<Box<dyn DeviceScan>>,
+    /// A host was ignored this session, so an empty result may only be missing it.
+    ignored_hosts: bool,
     state: WorkspaceState,
     registry: DeviceRegistry,
     store: DeviceStore,
@@ -79,6 +87,8 @@ impl LocalWorkspace {
             diagnosing: None,
             scanning: None,
             snapshot: None,
+            discovery: None,
+            ignored_hosts: false,
             scans: 0,
             taken: String::new(),
             adapter,
@@ -190,6 +200,32 @@ impl LocalWorkspace {
         self.show_items(&snapshot);
         self.snapshot = Some(snapshot);
         self.show_devices();
+    }
+
+    /// Moves a running network scan on, and takes in its result once it has finished.
+    fn collect_discovery(&mut self, seconds: u64) {
+        if self.state.discovery.status != RunStatus::Running {
+            return;
+        }
+        let Some(result) = self.discovery.as_mut().and_then(|scan| scan.finished()) else {
+            // The last step is the result's: time alone does not finish a scan.
+            let step = usize::try_from(seconds).unwrap_or(usize::MAX);
+            let done = self.state.discovery.completed.saturating_add(step);
+            self.state.discovery.completed = done.min(DISCOVERY_STEPS - 1);
+            return;
+        };
+        match result {
+            Ok(found) => {
+                self.state.found_nothing = found.is_empty() && !self.ignored_hosts;
+                self.state.found = found.into_iter().map(announced).collect();
+                self.state.discovery.status = RunStatus::Done;
+                self.state.discovery.completed = DISCOVERY_STEPS;
+            }
+            Err(e) => {
+                self.state.discovery = JobRun::default();
+                self.pending.push(scan_failed(&e));
+            }
+        }
     }
 
     /// Offers what `snapshot` found, keeping the choices already made for what is
@@ -392,6 +428,27 @@ fn method(method: MigrationMethod) -> Option<Method> {
         MigrationMethod::PackageBased
         | MigrationMethod::DependencyReconstruction
         | MigrationMethod::PluginProvided => None,
+    }
+}
+
+fn scan_failed(error: &DiscoveryServiceError) -> Notice {
+    Notice {
+        text: format!("The network could not be scanned: {error}."),
+        kind: EventKind::Err,
+    }
+}
+
+/// A host as it announced itself: a name and an address, neither of them checked
+/// (`SECURITY.md` §5.2).
+fn announced(host: Announcement) -> FoundDevice {
+    FoundDevice {
+        id: host.instance.clone(),
+        name: host.instance,
+        os: UNKNOWN.to_owned(),
+        connection: "Local network".to_owned(),
+        address: host.address.to_string(),
+        agent: UNKNOWN.to_owned(),
+        compatible: None,
     }
 }
 
@@ -708,6 +765,7 @@ fn empty_state() -> WorkspaceState {
         details: Vec::new(),
         discovery: JobRun::default(),
         found: Vec::new(),
+        found_nothing: false,
         checkpoint_validation: JobRun::default(),
         verification: JobRun::default(),
         retried: Vec::new(),
@@ -730,6 +788,7 @@ impl Workspace for LocalWorkspace {
     fn advance(&mut self, seconds: u64) -> Vec<Notice> {
         self.state.tick += seconds;
         self.collect();
+        self.collect_discovery(seconds);
         std::mem::take(&mut self.pending)
     }
 
@@ -904,11 +963,36 @@ impl Workspace for LocalWorkspace {
         };
     }
 
-    // Discovery and validation have no backend here yet: they stay not run
-    // (`ROADMAP.md` item 16).
-    fn start_discovery(&mut self) {}
+    fn start_discovery(&mut self) {
+        if self.state.discovery.status == RunStatus::Running {
+            return;
+        }
+        let started = match &mut self.discovery {
+            Some(scan) => Ok(scan),
+            none => DiscoveryService::new().map(|service| none.insert(Box::new(service))),
+        }
+        .and_then(|scan| {
+            let timeout = Duration::from_secs(DISCOVERY_STEPS as u64);
+            scan.start(timeout)
+        });
+        match started {
+            Ok(()) => {
+                self.state.found.clear();
+                self.state.found_nothing = false;
+                self.state.discovery.status = RunStatus::Running;
+                self.state.discovery.completed = 0;
+            }
+            Err(e) => self.pending.push(scan_failed(&e)),
+        }
+    }
 
-    fn ignore_found(&mut self, _id: &str) {}
+    fn ignore_found(&mut self, id: &str) {
+        if let Some(scan) = &mut self.discovery {
+            scan.ignore(id);
+            self.ignored_hosts = true;
+        }
+        self.state.found.retain(|f| f.id != id);
+    }
 
     fn grant_elevation(&mut self) -> Notice {
         unavailable("Administrator access")
@@ -1067,11 +1151,13 @@ mod tests {
     use crate::domain::entities::inventory::{
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
+    use crate::infrastructure::networking::discovery::Discovery;
     use crate::platform::abstraction::PlatformCapability;
     use crate::platform::abstraction::fixture::FixtureAdapter;
     use std::fs;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     /// An adapter that reports nothing, as on an unsupported platform.
@@ -1787,6 +1873,177 @@ mod tests {
         );
         // Said once.
         assert!(scan(&mut ws).is_empty());
+    }
+
+    type Answer = Result<Vec<Announcement>, DiscoveryServiceError>;
+
+    /// A network scan the test finishes by hand.
+    #[derive(Clone, Default)]
+    struct FakeScan {
+        /// How many scans were started.
+        started: Arc<AtomicUsize>,
+        answer: Arc<Mutex<Option<Answer>>>,
+        ignored: Arc<Mutex<Vec<String>>>,
+        refuses: Arc<AtomicBool>,
+    }
+
+    impl FakeScan {
+        fn open(&self, folder: &Path) -> LocalWorkspace {
+            let mut ws = open_with(folder, fixture());
+            settle(&mut ws);
+            ws.discovery = Some(Box::new(self.clone()));
+            ws
+        }
+
+        fn answers(&self, answer: Result<Vec<Announcement>, DiscoveryServiceError>) {
+            *self.answer.lock().expect("answer") = Some(answer);
+        }
+    }
+
+    impl DeviceScan for FakeScan {
+        fn start(&mut self, timeout: Duration) -> Result<(), DiscoveryServiceError> {
+            assert_eq!(timeout, Duration::from_secs(DISCOVERY_STEPS as u64));
+            if self.refuses.load(Ordering::SeqCst) {
+                return Err(DiscoveryServiceError::ScanRunning);
+            }
+            self.started.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn finished(&mut self) -> Option<Result<Vec<Announcement>, DiscoveryServiceError>> {
+            let answer = self.answer.lock().expect("answer").take()?;
+            // Ignored hosts are left out, as the real service leaves them out.
+            let ignored = self.ignored.lock().expect("ignored").clone();
+            Some(answer.map(|mut found| {
+                found.retain(|host| !ignored.contains(&host.instance));
+                found
+            }))
+        }
+
+        fn ignore(&mut self, instance: &str) {
+            self.ignored
+                .lock()
+                .expect("ignored")
+                .push(instance.to_owned());
+        }
+    }
+
+    fn host(name: &str) -> Announcement {
+        Announcement {
+            instance: name.to_owned(),
+            address: std::net::IpAddr::from([192, 0, 2, 7]),
+            port: 47_821,
+        }
+    }
+
+    #[test]
+    fn a_network_scan_shows_what_announced_itself_and_vouches_for_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        ws.start_discovery();
+        ws.start_discovery();
+        assert_eq!(scan.started.load(Ordering::SeqCst), 1);
+        // However long it takes, only the result finishes it.
+        assert!(ws.advance(100).is_empty());
+        assert_eq!(ws.state().discovery.status, RunStatus::Running);
+        assert_eq!(ws.state().discovery.completed, DISCOVERY_STEPS - 1);
+
+        scan.answers(Ok(vec![host("OTHER-PC")]));
+        assert!(ws.advance(0).is_empty());
+        let state = ws.state();
+        assert_eq!(state.discovery.status, RunStatus::Done);
+        assert_eq!(state.discovery.completed, DISCOVERY_STEPS);
+        assert!(!state.found_nothing);
+        assert_eq!(
+            state.found,
+            [FoundDevice {
+                id: "OTHER-PC".to_owned(),
+                name: "OTHER-PC".to_owned(),
+                os: UNKNOWN.to_owned(),
+                connection: "Local network".to_owned(),
+                address: "192.0.2.7".to_owned(),
+                agent: UNKNOWN.to_owned(),
+                compatible: None,
+            }]
+        );
+
+        // Ignored, it is gone, but the scan did find it.
+        ws.ignore_found("OTHER-PC");
+        assert_eq!(*scan.ignored.lock().expect("ignored"), ["OTHER-PC"]);
+        assert!(ws.state().found.is_empty() && !ws.state().found_nothing);
+
+        // The next scan starts from an empty list, and an ignored host that is all
+        // that answers is not "nothing".
+        scan.answers(Ok(vec![host("THIRD-PC")]));
+        ws.start_discovery();
+        ws.advance(0);
+        assert_eq!(ws.state().found.len(), 1);
+        ws.start_discovery();
+        assert!(ws.state().found.is_empty());
+        scan.answers(Ok(vec![host("OTHER-PC")]));
+        ws.advance(0);
+        assert!(ws.state().found.is_empty() && !ws.state().found_nothing);
+    }
+
+    #[test]
+    fn a_network_scan_that_no_host_answers_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        scan.answers(Ok(Vec::new()));
+        ws.start_discovery();
+        ws.advance(0);
+        assert!(ws.state().found_nothing);
+        ws.start_discovery();
+        assert!(!ws.state().found_nothing);
+    }
+
+    /// The real scan, on this machine's interfaces: it needs multicast, as the
+    /// discovery service's own tests do.
+    #[test]
+    fn a_network_scan_finds_an_announced_device() {
+        let advertiser = Discovery::new().expect("daemon");
+        let _ad = advertiser
+            .advertise("Local Workspace PC", 5_360)
+            .expect("advertise");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), fixture());
+        settle(&mut ws);
+        ws.start_discovery();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while ws.state().discovery.status == RunStatus::Running {
+            assert!(std::time::Instant::now() < deadline, "the scan never ended");
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(ws.advance(0).is_empty(), "the scan failed");
+        }
+        assert!(
+            ws.state()
+                .found
+                .iter()
+                .any(|f| f.name == "Local Workspace PC"),
+            "not found (does this environment allow multicast?): {:?}",
+            ws.state().found
+        );
+    }
+
+    #[test]
+    fn a_network_scan_that_fails_says_so_and_is_not_finished() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        ws.start_discovery();
+        scan.answers(Err(DiscoveryServiceError::Thread("no network".to_owned())));
+        let raised = ws.advance(1);
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].kind, EventKind::Err);
+        assert!(raised[0].text.contains("no network"), "{}", raised[0].text);
+        assert_eq!(ws.state().discovery.status, RunStatus::Idle);
+
+        scan.refuses.store(true, Ordering::SeqCst);
+        ws.start_discovery();
+        assert_eq!(ws.advance(1)[0].kind, EventKind::Err);
+        assert_eq!(ws.state().discovery.status, RunStatus::Idle);
     }
 
     #[test]

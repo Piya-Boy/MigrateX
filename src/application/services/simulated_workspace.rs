@@ -1602,6 +1602,7 @@ impl SimulatedWorkspace {
                 })
                 .collect(),
             discovery: JobRun::default(),
+            found_nothing: false,
             found: FOUND
                 .iter()
                 .map(|f| FoundDevice {
@@ -1611,7 +1612,7 @@ impl SimulatedWorkspace {
                     connection: f.connection.to_owned(),
                     address: f.address.to_owned(),
                     agent: f.agent.to_owned(),
-                    compatible: f.compatible,
+                    compatible: Some(f.compatible),
                 })
                 .collect(),
             packages: PACKAGES
