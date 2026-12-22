@@ -465,6 +465,21 @@ mod tests {
         );
         assert!(!details.volumes.is_empty());
         assert!(ws.state().devices[0].free_gb.is_some());
+
+        ws.start_scan("local");
+        while ws.state().scan.status == RunStatus::Running {
+            assert!(std::time::Instant::now() < deadline, "the scan never ended");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(ws.advance(1).is_empty(), "nothing failed");
+        }
+        let counts: Vec<_> = ws.state().scan.categories.iter().map(|c| c.count).collect();
+        // The date's shape only: the clock is the computer's own.
+        println!(
+            "scan counts: {counts:?}, taken: {} characters",
+            ws.state().scan.taken.len()
+        );
+        assert!(matches!(counts[..], [Some(_), Some(_), None]));
+        assert_eq!(ws.state().scan.taken.len(), "0000-00-00 00:00".len());
     }
 
     /// Every host variable can be packaged in memory except a sensitive one. Nothing

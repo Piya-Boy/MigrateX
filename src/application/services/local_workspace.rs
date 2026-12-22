@@ -4,19 +4,23 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::SystemTime;
 
 use super::device_registry::{ConnectionKind, DeviceRegistry, ManualDevice, RegisteredDevice};
 use super::device_store::DeviceStore;
 use super::workspace::{
-    AgentSummary, CheckOutcome, ConflictResolution, Decision, DeviceDetails, DeviceKind,
-    DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobRun, Method, Metric,
-    Metrics, NewDevice, NewDeviceError, Notice, Notification, NotificationKind, PackageValidation,
-    PluginAction, Priority, RunStatus, Scan, Setting, SettingFlag, Settings, StartBlocker,
-    TargetPage, Volume, Workspace, WorkspaceState,
+    AgentSummary, CategoryKind, CheckOutcome, ConflictResolution, Decision, DeviceDetails,
+    DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, JobRun, Method,
+    Metric, Metrics, NewDevice, NewDeviceError, Notice, Notification, NotificationKind,
+    PackageValidation, PluginAction, Priority, RunStatus, Scan, ScanCategory, Setting, SettingFlag,
+    Settings, StartBlocker, TargetPage, Volume, Workspace, WorkspaceState,
 };
+use crate::application::use_cases::scan_device::scan_snapshot;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
-use crate::domain::entities::scan_snapshot::Findings;
+use crate::domain::entities::inventory::ComponentKind;
+use crate::domain::entities::migration_candidate::{AreaGap, candidates};
+use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
 const UNKNOWN: &str = "—";
@@ -37,6 +41,13 @@ pub struct LocalWorkspace {
     /// drops its result, so a run that was reset cannot report.
     reading: Option<Receiver<Read>>,
     diagnosing: Option<Receiver<Read>>,
+    /// The source scan under way, and the last one's snapshot of this computer, which
+    /// the next one refreshes.
+    scanning: Option<Receiver<ScanSnapshot>>,
+    snapshot: Option<ScanSnapshot>,
+    /// What the pages call the last snapshot: its number here and when it was taken.
+    scans: u32,
+    taken: String,
     state: WorkspaceState,
     registry: DeviceRegistry,
     store: DeviceStore,
@@ -62,6 +73,10 @@ impl LocalWorkspace {
         let mut ws = Self {
             reading: Some(read(&adapter)),
             diagnosing: None,
+            scanning: None,
+            snapshot: None,
+            scans: 0,
+            taken: String::new(),
             adapter,
             state: empty_state(),
             registry,
@@ -97,6 +112,72 @@ impl LocalWorkspace {
     fn show_devices(&mut self) {
         self.state.devices = self.registry.devices().iter().map(summary).collect();
         self.state.details = self.registry.devices().iter().filter_map(details).collect();
+        self.show_snapshot();
+    }
+
+    /// What the last snapshot says about this computer.
+    fn show_snapshot(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        self.state.devices[0].snapshot = format!("SNAP-{} \u{b7} {}", self.scans, self.taken);
+        let local = &self.state.devices[0].id;
+        if let Some(details) = self.state.details.iter_mut().find(|d| &d.id == local) {
+            details.apps = read_count(snapshot, ScanArea::Applications, || {
+                snapshot.applications().len()
+            });
+        }
+    }
+
+    /// Takes in a finished scan of this computer.
+    fn collect_scan(&mut self) {
+        let Some(receiver) = &self.scanning else {
+            return;
+        };
+        let snapshot = match receiver.try_recv() {
+            Ok(snapshot) => snapshot,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.reset_scan();
+                self.pending.push(unread("the scanner stopped"));
+                return;
+            }
+        };
+        self.scanning = None;
+        let categories = categories(&snapshot);
+        let read = categories.iter().filter(|c| c.count.is_some()).count();
+        // Not a finished scan: it would read as one that found nothing to migrate.
+        if read == 0 {
+            let why: Vec<_> = categories
+                .iter()
+                .filter(|c| c.kind != CategoryKind::DevTools)
+                .map(|c| format!("{}: {}", c.title, c.detail))
+                .collect();
+            self.reset_scan();
+            self.pending.push(unread(&why.join("; ")));
+            return;
+        }
+        self.scans += 1;
+        self.taken = self.adapter.local_time(SystemTime::now()).map_or_else(
+            |_| UNKNOWN.to_owned(),
+            |t| {
+                format!(
+                    "{:04}-{:02}-{:02} {:02}:{:02}",
+                    t.year, t.month, t.day, t.hour, t.minute
+                )
+            },
+        );
+        self.state.scan = Scan {
+            device: self.registry.devices()[0].device.id.as_str().to_owned(),
+            status: RunStatus::Done,
+            completed: read,
+            stale: false,
+            categories,
+            snapshot: format!("SNAP-{}", self.scans),
+            taken: self.taken.clone(),
+        };
+        self.snapshot = Some(snapshot);
+        self.show_devices();
     }
 
     /// Takes in a finished read of this computer.
@@ -109,6 +190,7 @@ impl LocalWorkspace {
     }
 
     fn collect(&mut self) {
+        self.collect_scan();
         if let Some(result) = finished(&mut self.reading) {
             match result {
                 Ok(findings) => self.record(findings.found),
@@ -178,6 +260,106 @@ fn unread(why: &str) -> Notice {
         text: format!("This computer could not be read: {why}."),
         kind: EventKind::Err,
     }
+}
+
+/// Scans this computer on a thread of its own.
+fn scan_on_thread(
+    adapter: &Arc<dyn PlatformAdapter>,
+    device: DeviceId,
+    previous: Option<ScanSnapshot>,
+) -> Receiver<ScanSnapshot> {
+    let (send, receive) = mpsc::channel();
+    let adapter = Arc::clone(adapter);
+    std::thread::spawn(move || {
+        let _ = send.send(scan_snapshot(adapter.as_ref(), device, previous.as_ref()));
+    });
+    receive
+}
+
+/// How many `area` holds, or `None` when it was not read: an empty list would then not
+/// mean that there is nothing.
+fn read_count(
+    snapshot: &ScanSnapshot,
+    area: ScanArea,
+    found: impl FnOnce() -> usize,
+) -> Option<u32> {
+    let found = u32::try_from(found()).unwrap_or(u32::MAX);
+    match gap(snapshot, area) {
+        // What an earlier scan found is not what is there now.
+        Some(AreaGap::Unsupported | AreaGap::Failed) => None,
+        Some(AreaGap::Incomplete) | None => Some(found),
+    }
+}
+
+fn gap(snapshot: &ScanSnapshot, area: ScanArea) -> Option<AreaGap> {
+    candidates(snapshot)
+        .gaps
+        .into_iter()
+        .find_map(|(a, gap)| (a == area).then_some(gap))
+}
+
+/// What a category's row says under its title: what was read, and what is missing.
+fn detail(snapshot: &ScanSnapshot, area: ScanArea, read: &str) -> String {
+    match gap(snapshot, area) {
+        None => read.to_owned(),
+        Some(AreaGap::Unsupported) => "Not supported on this computer".to_owned(),
+        Some(AreaGap::Failed) => {
+            let why = snapshot
+                .problems()
+                .iter()
+                .find(|p| p.area == area && p.scope == ProblemScope::Area)
+                .map_or(UNKNOWN, |p| p.message.as_str());
+            format!("Could not be read: {why}")
+        }
+        Some(AreaGap::Incomplete) => {
+            let missing = snapshot
+                .problems()
+                .iter()
+                .filter(|p| p.area == area && p.scope == ProblemScope::Entry)
+                .count();
+            format!("{read}. Entries that could not be read: {missing}")
+        }
+    }
+}
+
+fn categories(snapshot: &ScanSnapshot) -> Vec<ScanCategory> {
+    let category = |kind, title: &str, count, detail| ScanCategory {
+        kind,
+        title: title.to_owned(),
+        count,
+        detail,
+        changed_by_source: false,
+    };
+    let variables = || {
+        snapshot
+            .environment()
+            .iter()
+            .filter(|c| c.kind == ComponentKind::EnvironmentVariable)
+            .count()
+    };
+    vec![
+        category(
+            CategoryKind::Applications,
+            "Installed applications",
+            read_count(snapshot, ScanArea::Applications, || {
+                snapshot.applications().len()
+            }),
+            detail(snapshot, ScanArea::Applications, "Installed programs"),
+        ),
+        category(
+            CategoryKind::Environment,
+            "Environment variables",
+            read_count(snapshot, ScanArea::Environment, variables),
+            detail(snapshot, ScanArea::Environment, "Variables of this user"),
+        ),
+        // Said, so that its absence does not read as nothing to migrate.
+        category(
+            CategoryKind::DevTools,
+            "Everything else",
+            None,
+            "Not scanned by this version: development tools, settings and user files".to_owned(),
+        ),
+    ]
 }
 
 /// The diagnostics checks, by title; the adapter only reports facts, so none passes.
@@ -316,6 +498,18 @@ fn summary(stored: &RegisteredDevice) -> DeviceSummary {
     }
 }
 
+fn no_scan() -> Scan {
+    Scan {
+        device: String::new(),
+        status: RunStatus::Idle,
+        completed: 0,
+        stale: false,
+        categories: Vec::new(),
+        snapshot: String::new(),
+        taken: String::new(),
+    }
+}
+
 fn empty_state() -> WorkspaceState {
     let unread = || Metric {
         samples: Vec::new(),
@@ -360,14 +554,7 @@ fn empty_state() -> WorkspaceState {
             checks: Vec::new(),
         },
         elevated: false,
-        scan: Scan {
-            status: RunStatus::Idle,
-            completed: 0,
-            stale: false,
-            categories: Vec::new(),
-            snapshot: String::new(),
-            taken: String::new(),
-        },
+        scan: no_scan(),
         validation: PackageValidation {
             status: RunStatus::Idle,
             completed: 0,
@@ -583,7 +770,7 @@ impl Workspace for LocalWorkspace {
         };
     }
 
-    // Discovery, the scan and validation have no backend here yet: they stay not run
+    // Discovery and validation have no backend here yet: they stay not run
     // (`ROADMAP.md` item 16).
     fn start_discovery(&mut self) {}
 
@@ -593,14 +780,37 @@ impl Workspace for LocalWorkspace {
         unavailable("Administrator access")
     }
 
-    fn start_scan(&mut self, _device: &str) {}
+    fn start_scan(&mut self, device: &str) {
+        let local = self.registry.devices()[0].device.id.clone();
+        if device != local.as_str() {
+            self.pending.push(Notice {
+                text: "Only this computer can be scanned.".to_owned(),
+                kind: EventKind::Warn,
+            });
+            return;
+        }
+        self.state.scan = Scan {
+            device: device.to_owned(),
+            status: RunStatus::Running,
+            ..no_scan()
+        };
+        self.scanning = Some(scan_on_thread(&self.adapter, local, self.snapshot.clone()));
+    }
 
-    fn reset_scan(&mut self) {}
+    fn reset_scan(&mut self) {
+        self.scanning = None;
+        self.state.scan = no_scan();
+    }
 
     fn mark_source_changed(&mut self) {}
 
     fn revalidate_scan(&mut self) -> Notice {
-        unavailable("Scanning")
+        let local = self.state.devices[0].id.clone();
+        self.start_scan(&local);
+        Notice {
+            text: "Scanning again\u{2026}".to_owned(),
+            kind: EventKind::Info,
+        }
     }
 
     // There are no scanned items, so no selection, dependencies or conflicts.
@@ -694,9 +904,14 @@ impl Workspace for LocalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::entities::inventory::{
+        ApplicationInfo, ComponentValue, EnvironmentComponent, Freshness,
+    };
+    use crate::platform::abstraction::PlatformCapability;
     use crate::platform::abstraction::fixture::FixtureAdapter;
     use std::fs;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     /// An adapter that reports nothing, as on an unsupported platform.
@@ -738,7 +953,7 @@ mod tests {
     fn settle(ws: &mut LocalWorkspace) -> Vec<Notice> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut raised = ws.advance(1);
-        while ws.reading.is_some() || ws.diagnosing.is_some() {
+        while ws.reading.is_some() || ws.diagnosing.is_some() || ws.scanning.is_some() {
             assert!(Instant::now() < deadline, "the read never ended");
             std::thread::yield_now();
             raised.extend(ws.advance(1));
@@ -1021,5 +1236,235 @@ mod tests {
             Err(StartBlocker::Unavailable)
         );
         assert!(ws.state().jobs.is_empty());
+    }
+
+    fn scannable() -> FixtureAdapter {
+        let app = |key: &str| ApplicationInfo {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            version: None,
+            publisher: None,
+            install_location: None,
+            size_bytes: None,
+            freshness: Freshness::Current,
+        };
+        let variable = EnvironmentComponent {
+            kind: ComponentKind::EnvironmentVariable,
+            key: "editor".to_owned(),
+            name: "EDITOR".to_owned(),
+            version: None,
+            value: Some(ComponentValue::Text("s3cret-value".to_owned())),
+            sensitive: true,
+            freshness: Freshness::Current,
+        };
+        FixtureAdapter {
+            applications: Some(Findings {
+                found: vec![app("a"), app("b")],
+                unreadable: vec!["one entry".to_owned()],
+            }),
+            environment: Some(Findings::complete(vec![variable])),
+            ..fixture()
+        }
+    }
+
+    fn rows(ws: &LocalWorkspace) -> Vec<(Option<u32>, &str)> {
+        ws.state()
+            .scan
+            .categories
+            .iter()
+            .map(|c| (c.count, c.detail.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_scan_runs_in_the_background_and_counts_what_it_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), scannable());
+        settle(&mut ws);
+        assert_eq!(ws.state().details[0].apps, None);
+        ws.start_scan("local");
+        assert_eq!(ws.state().scan.status, RunStatus::Running);
+        assert!(ws.state().scan.categories.is_empty());
+        assert!(settle(&mut ws).is_empty());
+        let scan = &ws.state().scan;
+        assert_eq!((scan.status, scan.completed), (RunStatus::Done, 2));
+        assert_eq!(scan.snapshot, "SNAP-1");
+        // The fixture has no clock.
+        assert_eq!(scan.taken, "\u{2014}");
+        assert_eq!(
+            rows(&ws)[..2],
+            [
+                (
+                    Some(2),
+                    "Installed programs. Entries that could not be read: 1"
+                ),
+                (Some(1), "Variables of this user"),
+            ]
+        );
+        assert_eq!(rows(&ws)[2].0, None);
+        assert_eq!(ws.state().details[0].apps, Some(2));
+        assert_eq!(ws.state().devices[0].snapshot, "SNAP-1 \u{b7} \u{2014}");
+        // No value reaches the view (`SECURITY.md` §15).
+        assert!(!format!("{:?}", ws.state()).contains("s3cret"));
+
+        // A later change to the devices keeps what the snapshot said.
+        ws.add_device(entry("192.168.1.30")).expect("added");
+        assert_eq!(ws.state().details[0].apps, Some(2));
+    }
+
+    /// The fixture, except that an area fails to read while its flag is set.
+    #[derive(Clone)]
+    struct Failing {
+        inner: FixtureAdapter,
+        applications: Arc<AtomicBool>,
+        environment: Arc<AtomicBool>,
+    }
+
+    impl Failing {
+        fn new() -> Self {
+            Self {
+                inner: scannable(),
+                applications: Arc::default(),
+                environment: Arc::default(),
+            }
+        }
+
+        fn open(&self, folder: &Path) -> LocalWorkspace {
+            let adapter = Arc::new(self.clone());
+            let mut ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(folder), adapter);
+            settle(&mut ws);
+            ws
+        }
+    }
+
+    fn denied(capability: PlatformCapability) -> PlatformError {
+        PlatformError::Failed {
+            capability,
+            message: "access denied".to_owned(),
+        }
+    }
+
+    impl PlatformAdapter for Failing {
+        fn supports(&self, capability: PlatformCapability) -> bool {
+            self.inner.supports(capability)
+        }
+
+        fn discover_applications(&self) -> Result<Findings<Vec<ApplicationInfo>>, PlatformError> {
+            if self.applications.load(Ordering::SeqCst) {
+                return Err(denied(PlatformCapability::DiscoverApplications));
+            }
+            self.inner.discover_applications()
+        }
+
+        fn inspect_environment(
+            &self,
+        ) -> Result<Findings<Vec<EnvironmentComponent>>, PlatformError> {
+            if self.environment.load(Ordering::SeqCst) {
+                return Err(denied(PlatformCapability::InspectEnvironment));
+            }
+            self.inner.inspect_environment()
+        }
+
+        fn collect_system_diagnostics(
+            &self,
+        ) -> Result<Findings<DeviceCapabilities>, PlatformError> {
+            self.inner.collect_system_diagnostics()
+        }
+    }
+
+    fn scan(ws: &mut LocalWorkspace) -> Vec<Notice> {
+        ws.start_scan("local");
+        settle(ws)
+    }
+
+    #[test]
+    fn an_area_that_cannot_be_read_has_no_count_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.environment.store(true, Ordering::SeqCst);
+        let mut ws = adapter.open(dir.path());
+        assert!(scan(&mut ws).is_empty());
+        assert_eq!(ws.state().scan.completed, 1);
+        let (count, detail) = rows(&ws)[1];
+        assert_eq!(count, None);
+        assert!(
+            detail.starts_with("Could not be read: ") && detail.contains("access denied"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_failed_rescan_does_not_show_the_earlier_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        assert_eq!(rows(&ws)[0].0, Some(2));
+        adapter.applications.store(true, Ordering::SeqCst);
+        assert!(scan(&mut ws).is_empty());
+        assert_eq!(rows(&ws)[0].0, None);
+        assert_eq!(ws.state().details[0].apps, None);
+        assert_eq!(rows(&ws)[1].0, Some(1));
+    }
+
+    #[test]
+    fn a_scan_that_read_nothing_is_not_shown_as_finished() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.applications.store(true, Ordering::SeqCst);
+        adapter.environment.store(true, Ordering::SeqCst);
+        let mut ws = adapter.open(dir.path());
+        let raised = scan(&mut ws);
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].kind, EventKind::Err);
+        assert!(
+            raised[0].text.contains("access denied"),
+            "{}",
+            raised[0].text
+        );
+        assert_eq!(ws.state().scan.status, RunStatus::Idle);
+        assert_eq!(ws.state().devices[0].snapshot, "No snapshot yet");
+
+        // The next scan that reads something is the first.
+        adapter.applications.store(false, Ordering::SeqCst);
+        adapter.environment.store(false, Ordering::SeqCst);
+        scan(&mut ws);
+        assert_eq!(ws.state().scan.snapshot, "SNAP-1");
+
+        // Nor is a platform that supports neither.
+        let mut ws = open_with(dir.path(), fixture());
+        settle(&mut ws);
+        assert_eq!(scan(&mut ws)[0].kind, EventKind::Err);
+        assert_eq!(ws.state().scan.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn a_scan_that_was_reset_does_not_report_and_other_devices_are_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), scannable());
+        settle(&mut ws);
+        ws.start_scan("local");
+        ws.reset_scan();
+        std::thread::sleep(Duration::from_millis(50));
+        ws.advance(1);
+        assert_eq!(ws.state().scan.status, RunStatus::Idle);
+        assert_eq!(ws.state().devices[0].snapshot, "No snapshot yet");
+
+        ws.start_scan("manual-1");
+        assert_eq!(ws.advance(1)[0].kind, EventKind::Warn);
+        assert_eq!(ws.state().scan.status, RunStatus::Idle);
+    }
+
+    #[test]
+    fn a_scan_counts_only_for_the_device_it_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = open_with(dir.path(), scannable());
+        ws.start_scan("local");
+        settle(&mut ws);
+        let scan = &ws.state().scan;
+        assert_eq!(scan.of(Some("local")), *scan);
+        let other = scan.of(Some("manual-1"));
+        assert_eq!(other.status, RunStatus::Idle);
+        assert!(other.categories.is_empty() && other.snapshot.is_empty());
     }
 }

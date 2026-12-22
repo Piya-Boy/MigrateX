@@ -3564,6 +3564,7 @@ mod tests {
                 disks: vec![disk("C:", 500 << 30, true), disk("E:", 512 << 20, false)],
                 agent_version: None,
             })),
+            applications: Some(Findings::complete(Vec::new())),
             ..FixtureAdapter::default()
         }
     }
@@ -3631,6 +3632,59 @@ mod tests {
         let other = draw(&mut ws, "diagnostics", 0);
         assert!(!has(&other, "Test CPU"), "{other:?}");
         assert!(has(&other, "Diagnostics have not run yet"), "{other:?}");
+    }
+
+    /// The Scanner page shows a scan only under the source it read.
+    #[test]
+    fn the_scanner_shows_a_scan_only_under_its_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            Arc::new(read_computer()),
+        );
+        ws.add_device(NewDevice {
+            name: "REMOTE-PC".to_owned(),
+            address: "192.168.1.30".to_owned(),
+            connection: "LAN".to_owned(),
+            role: DeviceRole::Source,
+        })
+        .expect("added");
+        ws.start_scan("local");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.state().scan.status != RunStatus::Done {
+            assert!(Instant::now() < deadline, "the scan never ended");
+            std::thread::yield_now();
+            ws.advance(1);
+        }
+        let remote = ws.state().devices[1].id.clone();
+        let mut draw = |source: &str| {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.pages.migration.use_as_source(ws.state(), source);
+            shell.go(Route::new(Page::Migration, "scan"));
+            let mut shapes = vec![];
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            texts(&shapes)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+        let has = |drawn: &[String], text: &str| drawn.iter().any(|t| t == text);
+        let own = draw("local");
+        assert!(has(&own, "Installed applications"), "{own:?}");
+        assert!(has(&own, "SNAP-1"), "{own:?}");
+        let other = draw(&remote);
+        assert!(!has(&other, "Installed applications"), "{other:?}");
+        assert!(has(&other, "No snapshot yet"), "{other:?}");
     }
 
     /// A new installation has nothing in it: every screen must still draw, and one that

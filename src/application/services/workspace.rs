@@ -1300,8 +1300,8 @@ pub enum CategoryKind {
 pub struct ScanCategory {
     pub kind: CategoryKind,
     pub title: String,
-    /// Entries found once scanned.
-    pub count: u32,
+    /// Entries found once scanned, `None` when the category was not read.
+    pub count: Option<u32>,
     pub detail: String,
     /// Whether a change on the source after the snapshot touches it.
     pub changed_by_source: bool,
@@ -1321,6 +1321,8 @@ pub enum CategoryState {
 /// category a second, then a snapshot that a change on the source makes stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scan {
+    /// The device the scan reads, by id: it counts for no other one.
+    pub device: String,
     pub status: RunStatus,
     /// Categories scanned so far; while running, the index of the current one.
     pub completed: usize,
@@ -1333,6 +1335,23 @@ pub struct Scan {
 }
 
 impl Scan {
+    /// The scan as it stands for `device`: not run, if it read another one. A scan that
+    /// has not started has no findings, so it stands for any device.
+    pub fn of(&self, device: Option<&str>) -> Scan {
+        if self.status == RunStatus::Idle || device == Some(self.device.as_str()) {
+            return self.clone();
+        }
+        Scan {
+            device: String::new(),
+            status: RunStatus::Idle,
+            completed: 0,
+            stale: false,
+            categories: Vec::new(),
+            snapshot: String::new(),
+            taken: String::new(),
+        }
+    }
+
     pub fn states(&self) -> Vec<CategoryState> {
         let done = self.status == RunStatus::Done;
         self.categories
@@ -2418,11 +2437,12 @@ mod tests {
         let category = |changed_by_source| ScanCategory {
             kind: CategoryKind::Applications,
             title: String::new(),
-            count: 1,
+            count: Some(1),
             detail: String::new(),
             changed_by_source,
         };
         let mut scan = Scan {
+            device: String::new(),
             status: RunStatus::Done,
             completed: 0,
             stale: false,
@@ -2492,6 +2512,7 @@ mod tests {
             },
             elevated: false,
             scan: Scan {
+                device: String::new(),
                 status: RunStatus::Idle,
                 completed: 0,
                 stale: false,
