@@ -17,7 +17,7 @@ use crate::ui::components::form::Input;
 use crate::ui::components::overlay::{self, TipSide};
 use crate::ui::components::{Lead, button_name, text};
 use crate::ui::navigation::{self, NARROW_WIDTH, Page, Route};
-use crate::ui::pages::{self, Confirmation, Intent, Pages, dashboard, migration};
+use crate::ui::pages::{self, Confirmation, Intent, Pages, dashboard, discovery, migration};
 use crate::ui::theme::icons::{self, Icon};
 use crate::ui::theme::{self, colors, typography};
 
@@ -344,6 +344,14 @@ impl Shell {
                 self.go(Route::new(Page::Devices, "details"));
             }
             Intent::StartDiscovery => ws.start_discovery(),
+            Intent::AnswerPairing(matches) => {
+                if let Some(notice) = ws.answer_pairing(matches) {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
             Intent::SetDiscoverable(on) => {
                 if let Some(notice) = ws.set_discoverable(on) {
                     self.toasts.push(Toast {
@@ -728,6 +736,14 @@ impl Shell {
         }
         if let Some(intent) = self.content(ui, content, ws.state()) {
             self.apply(intent, ws);
+        }
+        // Another computer's request waits for the shell's own dialog to close.
+        let request = ws.state().pairing_request.clone();
+        if self.dialog.is_none()
+            && let Some(request) = request
+            && let Some(matches) = discovery::incoming_pairing(ui, &request)
+        {
+            self.apply(Intent::AnswerPairing(matches), ws);
         }
         if let Some(intent) = self.dialog(ui, ws.state()) {
             self.apply(intent, ws);
@@ -1903,6 +1919,60 @@ mod tests {
                 frame(&mut shell, &mut ws, vec![Event::Text("x".to_owned())]);
             }
             assert_eq!(ws.state().validation.status, RunStatus::Idle, "{target}");
+        }
+    }
+
+    /// The request is shown with its code on whatever page is open, once the shell's own
+    /// dialog is out of the way; either button answers it.
+    #[test]
+    fn a_pairing_request_is_shown_and_answered() {
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let mut ws = SimulatedWorkspace::new(1);
+        let frame = |shell: &mut Shell, ws: &mut SimulatedWorkspace, events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| shell.show(ui, ws));
+            output.textures_delta.clear();
+            let shapes: Vec<Shape> = output.shapes.into_iter().map(|c| c.shape).collect();
+            shapes
+        };
+        let shown = |shapes: &[Shape], label: &str| texts(shapes).iter().any(|t| t.0 == label);
+        for label in ["Codes match, pair", "Codes differ, cancel"] {
+            ws.ask_pairing(crate::application::services::workspace::PairingRequest {
+                name: "Laptop".to_owned(),
+                address: "192.168.1.30".to_owned(),
+                code: "ABCD-1234".to_owned(),
+            });
+            shell.dialog = Some(Dialog::About);
+            frame(&mut shell, &mut ws, vec![]);
+            let shapes = frame(&mut shell, &mut ws, vec![]);
+            assert!(!shown(&shapes, "Laptop wants to pair"), "behind About");
+
+            shell.dialog = None;
+            frame(&mut shell, &mut ws, vec![]);
+            let shapes = frame(&mut shell, &mut ws, vec![]);
+            assert!(shown(&shapes, "Laptop wants to pair"));
+            assert!(shown(&shapes, "ABCD-1234"));
+            let at = text_rect(&shapes, label).center();
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut shell, &mut ws, vec![Event::PointerMoved(at)]);
+            frame(&mut shell, &mut ws, vec![button(true)]);
+            frame(&mut shell, &mut ws, vec![button(false)]);
+            assert_eq!(ws.state().pairing_request, None, "{label}");
+            assert_eq!(
+                ws.answered,
+                Some(label.starts_with("Codes match")),
+                "{label}"
+            );
         }
     }
 

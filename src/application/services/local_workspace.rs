@@ -2,6 +2,7 @@
 //! platform adapter on a worker thread, and the devices stored on it. It never falls back to sample data: what has not been read is shown as
 //! unknown, and an action without a backend says so or does nothing.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -15,9 +16,10 @@ use super::workspace::{
     AgentSummary, CatalogItem, CategoryKind, CheckOutcome, ConflictResolution, DISCOVERY_STEPS,
     Decision, DeviceDetails, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
     EventKind, FoundDevice, JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
-    Notification, NotificationKind, PackageRequest, PackageValidation, PluginAction, Priority,
-    RunStatus, Scan, ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support,
-    TargetPage, ValidationCheck, ValidationOutcome, Volume, Workspace, WorkspaceState, format_size,
+    Notification, NotificationKind, PackageRequest, PackageValidation, PairingRequest,
+    PluginAction, Priority, RunStatus, Scan, ScanCategory, Setting, SettingFlag, Settings,
+    StartBlocker, Support, TargetPage, ValidationCheck, ValidationOutcome, Volume, Workspace,
+    WorkspaceState, format_size,
 };
 use crate::application::use_cases::plan_migration::{Selection, plan_migration};
 use crate::application::use_cases::scan_device::scan_snapshot;
@@ -33,6 +35,10 @@ use crate::domain::entities::package_manifest::PackageLimits;
 use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
 use crate::domain::errors::MigrationItemError;
 use crate::infrastructure::networking::discovery::FoundDevice as Announcement;
+use crate::infrastructure::networking::pairing_session::{
+    PAIRING_PORT, PAIRING_TIMEOUT, PairingListener, PairingOffer,
+};
+use crate::infrastructure::security::identity_store::IdentityStore;
 use crate::infrastructure::security::package_crypto::Passphrase;
 use crate::migration::packages::{PackageBuildError, build_package};
 use crate::migration::packages::{
@@ -75,6 +81,12 @@ pub struct LocalWorkspace {
     discovery: Option<Box<dyn DeviceScan>>,
     /// A host was ignored this session, so an empty result may only be missing it.
     ignored_hosts: bool,
+    /// Where pairing attempts are taken while this computer may be found, and what
+    /// takes them.
+    listen_on: SocketAddr,
+    listener: Option<PairingListener>,
+    /// The offer `state.pairing_request` shows.
+    offer: Option<PairingOffer>,
     state: WorkspaceState,
     registry: DeviceRegistry,
     store: DeviceStore,
@@ -104,6 +116,9 @@ impl LocalWorkspace {
             snapshot: None,
             discovery: None,
             ignored_hosts: false,
+            listen_on: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PAIRING_PORT)),
+            listener: None,
+            offer: None,
             scans: 0,
             taken: String::new(),
             writing: None,
@@ -552,6 +567,41 @@ impl LocalWorkspace {
                 kind: EventKind::Err,
             });
         }
+    }
+
+    /// Starts taking pairing attempts, with this installation's identity, which is
+    /// kept beside the stored devices.
+    fn listen(&mut self, name: &str) -> Result<(), String> {
+        let folder = self
+            .store
+            .path()
+            .parent()
+            .ok_or("there is no data folder")?;
+        let identity = IdentityStore::new(folder)
+            .and_then(|mut store| store.load_or_create(name))
+            .map_err(|e| e.to_string())?;
+        let socket = TcpListener::bind(self.listen_on).map_err(|e| e.to_string())?;
+        let listener = PairingListener::start(socket, Arc::new(identity), PAIRING_TIMEOUT)
+            .map_err(|e| e.to_string())?;
+        self.listener = Some(listener);
+        Ok(())
+    }
+
+    /// Shows the next offer. One that arrives while another is shown is dropped: it
+    /// would be stale by the time the user came to it.
+    fn collect_pairing(&mut self) {
+        let Some(offer) = self.listener.as_ref().and_then(PairingListener::next_offer) else {
+            return;
+        };
+        if self.state.pairing_request.is_some() {
+            return;
+        }
+        self.state.pairing_request = Some(PairingRequest {
+            name: offer.peer_name.clone(),
+            address: offer.peer_address.to_string(),
+            code: offer.code.display_form(),
+        });
+        self.offer = Some(offer);
     }
 
     /// The network service, started on first use.
@@ -1201,6 +1251,7 @@ fn empty_state() -> WorkspaceState {
         found: Vec::new(),
         found_nothing: false,
         discoverable: false,
+        pairing_request: None,
         checkpoint_validation: JobRun::default(),
         verification: JobRun::default(),
         retried: Vec::new(),
@@ -1224,6 +1275,7 @@ impl Workspace for LocalWorkspace {
         self.state.tick += seconds;
         self.collect();
         self.collect_discovery(seconds);
+        self.collect_pairing();
         std::mem::take(&mut self.pending)
     }
 
@@ -1424,17 +1476,29 @@ impl Workspace for LocalWorkspace {
             return None;
         }
         let name = self.registry.devices()[0].device.name.clone();
-        let done = self
-            .network()
-            .and_then(|scan| scan.announce(on.then_some(name.as_str())));
+        // Listening first: what is announced must be there to connect to.
+        let done = match on {
+            true => self.listen(&name),
+            false => Ok(()),
+        }
+        .and_then(|()| {
+            self.network()
+                .and_then(|scan| scan.announce(on.then_some(name.as_str())))
+                .map_err(|e| e.to_string())
+        });
+        if done.is_err() || !on {
+            self.listener = None;
+            self.offer = None;
+            self.state.pairing_request = None;
+        }
         match done {
             Ok(()) => {
                 self.state.discoverable = on;
                 Some(Notice {
                     text: match on {
                         true => format!(
-                            "{name} is announced on the local network. Pairing requests are \
-                             not accepted yet."
+                            "{name} is announced on the local network and takes pairing \
+                             requests."
                         ),
                         false => format!("{name} is no longer announced."),
                     },
@@ -1446,6 +1510,48 @@ impl Workspace for LocalWorkspace {
                 kind: EventKind::Err,
             }),
         }
+    }
+
+    fn answer_pairing(&mut self, matches: bool) -> Option<Notice> {
+        self.state.pairing_request = None;
+        let offer = self.offer.take()?;
+        let name = offer.peer_name;
+        if !matches {
+            return Some(Notice {
+                text: format!("{name} was not paired."),
+                kind: EventKind::Info,
+            });
+        }
+        let address = match offer.peer_address {
+            IpAddr::V4(address) => Some(address),
+            IpAddr::V6(_) => None,
+        };
+        let mut registry = self.registry.clone();
+        // The computer that asks is the one being migrated from: the user pairs from
+        // the source toward the destination they found.
+        let stored = registry
+            .pair(offer.peer_id, &name, address, Role::Source)
+            .map_err(|e| e.to_string())
+            .and_then(|()| self.commit(registry));
+        // A device entered by hand may have just become the paired one.
+        if !self
+            .state
+            .devices
+            .iter()
+            .any(|d| d.id == self.state.selected_device)
+        {
+            self.state.selected_device = self.registry.devices()[0].device.id.as_str().to_owned();
+        }
+        Some(match stored {
+            Ok(()) => Notice {
+                text: format!("{name} is paired."),
+                kind: EventKind::Ok,
+            },
+            Err(why) => Notice {
+                text: format!("{name} could not be paired: {why}."),
+                kind: EventKind::Err,
+            },
+        })
     }
 
     fn ignore_found(&mut self, id: &str) {
@@ -1656,6 +1762,9 @@ mod tests {
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
     use crate::infrastructure::networking::discovery::Discovery;
+    use crate::infrastructure::networking::pairing_session::pair_as_client;
+    use crate::infrastructure::security::device_identity::DeviceIdentity;
+    use crate::infrastructure::security::pairing::PairingCode;
     use crate::platform::abstraction::PlatformCapability;
     use crate::platform::abstraction::fixture::FixtureAdapter;
     use std::fs;
@@ -1679,6 +1788,8 @@ mod tests {
 
     /// Keeps the packages of a test in its own folder, never in the default store.
     fn in_folder(folder: &Path, mut ws: LocalWorkspace) -> LocalWorkspace {
+        // A loopback port of its own: no test listens on the network.
+        ws.listen_on = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         ws.state.settings.store_path = folder.join("packages").display().to_string();
         ws
     }
@@ -2453,6 +2564,148 @@ mod tests {
         }
     }
 
+    /// The address the workspace under test listens on.
+    fn listening(ws: &mut LocalWorkspace) -> SocketAddr {
+        let taken = TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
+        let address = taken.local_addr().expect("address");
+        drop(taken);
+        ws.listen_on = address;
+        address
+    }
+
+    fn requested(ws: &mut LocalWorkspace) -> PairingRequest {
+        let started = Instant::now();
+        loop {
+            ws.advance(0);
+            if let Some(request) = ws.state().pairing_request.clone() {
+                return request;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no request");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Trust is stored only when the user says the codes match (`SECURITY.md` §5.2).
+    #[test]
+    fn an_incoming_pairing_is_trusted_only_once_confirmed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let address = listening(&mut ws);
+        ws.set_discoverable(true);
+        let peer = DeviceIdentity::generate("Laptop").expect("identity");
+        let peer_id = peer.device_id().as_str().to_owned();
+
+        let theirs = pair_as_client(address, &peer).expect("session");
+        let request = requested(&mut ws);
+        assert_eq!(request.name, "Laptop");
+        assert_eq!(request.address, "127.0.0.1");
+        assert_eq!(request.code, theirs.code.display_form());
+        let notice = ws.answer_pairing(false).expect("notice");
+        assert_eq!(notice.text, "Laptop was not paired.");
+        assert_eq!(ws.state().devices.len(), 1);
+        assert_eq!(ws.answer_pairing(true), None, "answered already");
+
+        let theirs = pair_as_client(address, &peer).expect("session");
+        assert_eq!(requested(&mut ws).code, theirs.code.display_form());
+        let notice = ws.answer_pairing(true).expect("notice");
+        assert_eq!(notice.kind, EventKind::Ok, "{}", notice.text);
+        assert_eq!(ws.state().pairing_request, None);
+        let paired = |ws: &LocalWorkspace| {
+            let device = &ws.registry.devices()[1];
+            assert_eq!(device.device.id.as_str(), peer_id);
+            assert_eq!(device.device.trust, TrustState::Trusted);
+            assert_eq!(device.device.role, Role::Source);
+            // A loopback address is not another device's, so it is not stored.
+            assert_eq!(device.address, None);
+        };
+        paired(&ws);
+        // The trust and this computer's identity outlive the session.
+        drop(ws);
+        paired(&scan.open(dir.path()));
+        assert!(dir.path().join("identity.state").exists());
+    }
+
+    /// A second computer cannot take the place of the request on screen, nor queue up
+    /// behind it.
+    #[test]
+    fn a_request_on_screen_is_not_replaced_or_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let address = listening(&mut ws);
+        ws.set_discoverable(true);
+        let identity = |name| DeviceIdentity::generate(name).expect("identity");
+        pair_as_client(address, &identity("First")).expect("session");
+        let shown = requested(&mut ws);
+        pair_as_client(address, &identity("Second")).expect("session");
+        let pause = || std::thread::sleep(Duration::from_millis(200));
+        pause();
+        ws.advance(0);
+        assert_eq!(ws.state().pairing_request.as_ref(), Some(&shown));
+        ws.answer_pairing(false);
+        ws.advance(0);
+        assert_eq!(ws.state().pairing_request, None);
+    }
+
+    /// A computer added by hand that then pairs is one device, in a file that still
+    /// opens.
+    #[test]
+    fn pairing_a_device_added_by_hand_keeps_the_file_readable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        ws.add_device(entry("192.168.1.20")).expect("added");
+        let entered = ws.state().devices[1].id.clone();
+        ws.select_device(&entered);
+        // The address is a network one, which a loopback test cannot connect from.
+        ws.offer = Some(PairingOffer {
+            peer_address: IpAddr::from([192, 168, 1, 20]),
+            peer_id: DeviceId::new("ab12").expect("id"),
+            peer_name: "Laptop".to_owned(),
+            code: PairingCode::generate().expect("code"),
+        });
+        assert_eq!(ws.answer_pairing(true).expect("notice").kind, EventKind::Ok);
+        assert_eq!(ws.state().selected_device, ws.state().devices[0].id);
+        let reopened = scan.open(dir.path());
+        assert_eq!(reopened.state().devices.len(), 2);
+        assert_eq!(reopened.state().devices[1].id, "ab12");
+    }
+
+    #[test]
+    fn turning_the_switch_off_closes_the_port_and_drops_the_request() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let address = listening(&mut ws);
+        ws.set_discoverable(true);
+        let peer = DeviceIdentity::generate("Laptop").expect("identity");
+        pair_as_client(address, &peer).expect("session");
+        requested(&mut ws);
+
+        ws.set_discoverable(false);
+        assert_eq!(ws.state().pairing_request, None);
+        assert_eq!(ws.answer_pairing(true), None);
+        assert_eq!(ws.state().devices.len(), 1);
+        assert!(pair_as_client(address, &peer).is_err());
+
+        // A port someone else holds keeps the switch off and announces nothing.
+        let _held = TcpListener::bind(address).expect("free");
+        let notice = ws.set_discoverable(true).expect("notice");
+        assert_eq!(notice.kind, EventKind::Err);
+        assert!(!ws.state().discoverable);
+        assert_eq!(*scan.announced.lock().expect("announced"), None);
+        drop(_held);
+
+        // Nor does a port stay open when the announcement fails.
+        scan.refuses.store(true, Ordering::SeqCst);
+        assert_eq!(
+            ws.set_discoverable(true).expect("notice").kind,
+            EventKind::Err
+        );
+        TcpListener::bind(address).expect("closed again");
+    }
+
     /// Q-021: announced only while the user has the switch on, and off at every start.
     #[test]
     fn this_computer_is_announced_only_while_allowed() {
@@ -2467,7 +2720,11 @@ mod tests {
         let notice = ws.set_discoverable(true).expect("notice");
         assert_eq!(announced().as_deref(), Some("THIS-PC"));
         assert!(ws.state().discoverable);
-        assert!(notice.text.contains("not accepted yet"), "{}", notice.text);
+        assert!(
+            notice.text.contains("takes pairing requests"),
+            "{}",
+            notice.text
+        );
         assert_eq!(ws.set_discoverable(true), None);
 
         ws.set_discoverable(false);

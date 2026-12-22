@@ -1443,6 +1443,9 @@ const OTHER_MB: u64 = 214_000;
 pub struct SimulatedWorkspace {
     state: WorkspaceState,
     rng: SplitMix64,
+    /// The last answer to a pairing request, which sample data does nothing with.
+    #[cfg(test)]
+    pub answered: Option<bool>,
 }
 
 /// The fixture's software rows: how many of the catalog a device has installed.
@@ -1604,6 +1607,7 @@ impl SimulatedWorkspace {
             discovery: JobRun::default(),
             found_nothing: false,
             discoverable: false,
+            pairing_request: None,
             found: FOUND
                 .iter()
                 .map(|f| FoundDevice {
@@ -1805,6 +1809,8 @@ impl SimulatedWorkspace {
         let mut ws = Self {
             state,
             rng: SplitMix64(seed),
+            #[cfg(test)]
+            answered: None,
         };
         ws.refresh_tasks();
         list_software(&mut ws.state);
@@ -2099,6 +2105,14 @@ fn walk(metric: &mut Metric, target: f32, spread: f32, min: f32, max: f32, rng: 
     metric.samples.push(next);
 }
 
+#[cfg(test)]
+impl SimulatedWorkspace {
+    /// Shows a pairing request, which the sample data itself never has.
+    pub fn ask_pairing(&mut self, request: super::workspace::PairingRequest) {
+        self.state.pairing_request = Some(request);
+    }
+}
+
 impl Workspace for SimulatedWorkspace {
     fn state(&self) -> &WorkspaceState {
         &self.state
@@ -2291,6 +2305,16 @@ impl Workspace for SimulatedWorkspace {
 
     fn set_discoverable(&mut self, on: bool) -> Option<Notice> {
         self.state.discoverable = on;
+        None
+    }
+
+    fn answer_pairing(&mut self, _matches: bool) -> Option<Notice> {
+        // Sample data: no computer ever asks.
+        #[cfg(test)]
+        {
+            self.answered = Some(_matches);
+        }
+        self.state.pairing_request = None;
         None
     }
 
