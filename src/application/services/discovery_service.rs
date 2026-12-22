@@ -94,6 +94,10 @@ pub trait DeviceScan {
 
     /// Announces this computer as `name` on the pairing port, or stops (`None`).
     fn announce(&mut self, name: Option<&str>) -> Result<(), DiscoveryServiceError>;
+
+    /// The name this computer is announced under now: the network changes one another
+    /// device already holds. `None` while it is not announced.
+    fn announced_as(&mut self) -> Option<String>;
 }
 
 impl DeviceScan for DiscoveryService {
@@ -129,6 +133,11 @@ impl DeviceScan for DiscoveryService {
             }
         }
         Ok(())
+    }
+
+    fn announced_as(&mut self) -> Option<String> {
+        self.follow_renames();
+        self.announced.clone()
     }
 }
 

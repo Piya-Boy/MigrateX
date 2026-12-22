@@ -84,6 +84,8 @@ pub struct LocalWorkspace {
     /// The network scan, started on the first use so that nothing touches the network
     /// before the user asks.
     discovery: Option<Box<dyn DeviceScan>>,
+    /// The name the user was last told this computer is announced under.
+    announced_as: String,
     /// A host was ignored this session, so an empty result may only be missing it.
     ignored_hosts: bool,
     /// Where pairing attempts are taken while this computer may be found, and what
@@ -130,6 +132,7 @@ impl LocalWorkspace {
             scanning: None,
             snapshot: None,
             discovery: None,
+            announced_as: String::new(),
             ignored_hosts: false,
             listen_on: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PAIRING_PORT)),
             listener: None,
@@ -688,6 +691,31 @@ impl LocalWorkspace {
     }
 
     /// The network service, started on first use.
+    /// Says so when the network has given this computer's announcement another name:
+    /// that is the one the other PC's user has to look for.
+    fn collect_rename(&mut self) {
+        if !self.state.discoverable {
+            return;
+        }
+        let Some(now) = self.discovery.as_mut().and_then(|scan| scan.announced_as()) else {
+            return;
+        };
+        if now == self.announced_as {
+            return;
+        }
+        let name = &self.registry.devices()[0].device.name;
+        // Made from network text: shown cleaned.
+        let shown = readable(&now).unwrap_or_else(|| "Unnamed".to_owned());
+        self.pending.push(Notice {
+            text: format!(
+                "Another device already uses the name {name}, so this PC is announced as \
+                 {shown}."
+            ),
+            kind: EventKind::Warn,
+        });
+        self.announced_as = now;
+    }
+
     fn network(&mut self) -> Result<&mut Box<dyn DeviceScan>, DiscoveryServiceError> {
         Ok(match &mut self.discovery {
             Some(scan) => scan,
@@ -1382,6 +1410,7 @@ impl Workspace for LocalWorkspace {
         self.collect();
         self.collect_discovery(seconds);
         self.collect_pairing();
+        self.collect_rename();
         std::mem::take(&mut self.pending)
     }
 
@@ -1636,6 +1665,7 @@ impl Workspace for LocalWorkspace {
         match done {
             Ok(()) => {
                 self.state.discoverable = on;
+                self.announced_as = name.clone();
                 Some(Notice {
                     text: match on {
                         true => format!(
@@ -2665,6 +2695,8 @@ mod tests {
         refuses: Arc<AtomicBool>,
         /// The name announced now.
         announced: Arc<Mutex<Option<String>>>,
+        /// The name the network gave instead.
+        renamed: Arc<Mutex<Option<String>>>,
     }
 
     impl FakeScan {
@@ -2713,6 +2745,11 @@ mod tests {
             }
             *self.announced.lock().expect("announced") = name.map(str::to_owned);
             Ok(())
+        }
+
+        fn announced_as(&mut self) -> Option<String> {
+            let renamed = self.renamed.lock().expect("renamed").clone();
+            renamed.or_else(|| self.announced.lock().expect("announced").clone())
         }
     }
 
@@ -2795,6 +2832,33 @@ mod tests {
         assert!(!ws.state().discoverable);
         assert_eq!(*scan.announced.lock().expect("announced"), None);
         TcpListener::bind(address).expect("the pairing port is closed again");
+    }
+
+    #[test]
+    fn a_rename_by_the_network_is_told_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        listening(&mut ws);
+        ws.set_discoverable(true);
+        assert!(ws.advance(1).is_empty(), "announced under its own name");
+
+        *scan.renamed.lock().expect("renamed") = Some("Desk\u{202e} (2)".to_owned());
+        let notices = ws.advance(1);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, EventKind::Warn);
+        assert!(
+            notices[0].text.ends_with("announced as Desk (2)."),
+            "{}",
+            notices[0].text
+        );
+        assert!(ws.advance(1).is_empty(), "told once");
+
+        // Switched off and on: announced afresh, so a new rename is told again.
+        ws.set_discoverable(false);
+        assert!(ws.advance(1).is_empty(), "nothing while off");
+        ws.set_discoverable(true);
+        assert_eq!(ws.advance(1).len(), 1);
     }
 
     fn requested(ws: &mut LocalWorkspace) -> PairingRequest {
