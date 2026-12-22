@@ -124,7 +124,17 @@ pub(super) fn summary(job: &JobSummary, counts: ResultCounts, unsupported: usize
 }
 
 pub(super) fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
-    let job = focused(ws)?;
+    let Some(job) = focused(ws) else {
+        surface::empty(
+            ui,
+            Icon::Jobs,
+            Tone::Neutral,
+            "No results yet",
+            "Results appear when a migration has run.",
+            |_| {},
+        );
+        return None;
+    };
     let results = job_results(ws, job);
     let counts = ResultCounts::of(&results);
     let unsupported: Vec<(&str, &str)> = ws

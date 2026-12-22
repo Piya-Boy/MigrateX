@@ -103,7 +103,19 @@ impl Default for ReportsView {
 }
 
 pub fn show(ui: &mut Ui, view: &mut ReportsView, ws: &WorkspaceState) -> Option<Intent> {
-    let job = ws.jobs.iter().find(|j| j.id == ws.focus_job)?;
+    let Some(job) = ws.jobs.iter().find(|j| j.id == ws.focus_job) else {
+        ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
+        page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |_| {});
+        surface::empty(
+            ui,
+            Icon::Jobs,
+            Tone::Neutral,
+            "No report yet",
+            "Reports are generated from job records. Start a migration to get one.",
+            |_| {},
+        );
+        return None;
+    };
     let results = job_results(ws, job);
     let counts = ResultCounts::of(&results);
     let unsupported = ws.items.iter().filter(|i| i.locked()).count();

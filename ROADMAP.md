@@ -40,7 +40,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 | 13 | Restore engine | In Progress |
 | 14 | Verification and reporting | In Progress |
 | 15 | Plugin infrastructure | In Progress |
-| 16 | UI integration with real data and refinement | Pending |
+| 16 | UI integration with real data and refinement | In Progress |
 
 ### Item 1 progress
 
@@ -257,6 +257,10 @@ Q-018 and Q-007 to Q-014 were answered 2026-12-15, so real-data wiring is unbloc
 | Report export: write the file | Completed | 2026-12-15. `reporting::export::write_report(report, format, path)` writes the CSV, HTML or JSON body whole through `infrastructure::persistence::write_atomic`, so no half-written export appears, an existing file is replaced in one step, and a failed write leaves no file. CSV gets a UTF-8 BOM (Thai names open correctly in Excel); HTML and JSON are plain. `ReportFormat::file_name` builds `MigrateX-<job>-report.<ext>`, replacing every character but ASCII letters, digits, `-` and `_`, so a job id can never add a path separator or traverse out of the folder. PDF is not a variant: Q-005 leaves it out of Phase 1, and the page keeps that choice visibly unsupported. `expect(dead_code)` lifts when the Reports page's Generate button calls it. Hand-off: that wiring still needs a destination for the file (a save dialog, which needs a crate, or a chosen folder, which the mockup does not show) — a decision for the owner. |
 | Reports folder | Completed | 2026-12-22 (Q-018 a). `services::state_folder::reports` creates and returns `MigrateX\reports` under the user's documents, which the platform adapter names (`PlatformAdapter::documents_folder`; Windows `SHGetKnownFolderPath`, so a moved or OneDrive-redirected folder is followed, and reports, which include paths, are then synced with it). A file in the way is refused, never replaced. Not wired yet: the Reports page's Generate button (needs real jobs). |
 | Local time | Completed | 2026-12-22 (Q-018 c). `PlatformAdapter::local_time` turns a stored UTC time into year, month, day, hour and minute on this computer's clock. On Windows it uses `SystemTimeToTzSpecificLocalTime`, not `GetLocalTime` as Q-018 worded it, because the rows show stored times, and `GetLocalTime` only reads the present. Exported reports stay UTC. Not wired to the shell yet; the wording of "Queued 14:20" and "Yesterday 16:05" comes with real jobs. |
+| Empty states | Completed | 2026-12-22. A test draws every screen with nothing in the workspace but this computer. Reports and Results drew nothing without a job; they now say there is none. |
+| Local workspace: this computer, stored devices, diagnostics, scan | Pending | A separate `LocalWorkspace` behind the `Workspace` trait, never falling back to fixtures; not switched on. Diagnostics and scans on a worker; an unreadable device file is reported and left unchanged; unknown values shown as unavailable, never as a number; actions without a backend say so. Needs neither Q-019 nor Q-020. |
+| Jobs, packages and reports in the local workspace | Pending | Includes the job title of Q-018 (b), "`<n>` items to `<destination name>`", and the hand-offs to item 16 noted in the rows of items 4, 9, 12, 13 and 14. |
+| Switch the app to the local workspace | Pending | After the two rows above. Also fixture text in the UI that would then be false, such as Discovery's "192.168.1.0/24" and the Dashboard's "Data shown is simulated". |
 
 ### Item 10 progress
 
