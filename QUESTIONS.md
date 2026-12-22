@@ -45,7 +45,8 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Blocks: showing paired devices as Online in the local workspace. Answering their probes is built and follows the switch.
 - Context: `ConnectionMonitor` connects to port 47822 of each paired device's stored address. It sends nothing but the pinned TLS handshake, which shows that device this computer's certificate.
 - Question: should the probes run (a) only while "Allow this PC to be found" is on; (b) while the Device Manager page is open; or (c) whenever the app runs?
-- Recommendation: (a). One switch then means all of MigrateX's own network traffic apart from actions the user takes.
+- Downside of (a): with the switch off, every paired device shows Offline, even right after pairing one. Choosing devices blocks an offline source or destination, so the source PC must also turn the switch on before it can pick a destination.
+- Recommendation: (a), accepting that downside. One switch then means all of MigrateX's own network traffic apart from actions the user takes.
 
 ### Q-020 — Which application gets the first file-based strategy?
 

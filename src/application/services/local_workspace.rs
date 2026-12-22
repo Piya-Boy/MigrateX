@@ -2749,6 +2749,9 @@ mod tests {
         assert!(asked(&peer).is_err(), "not paired yet");
 
         requested(&mut ws);
+        // Anyone on the network can hold a connection open while the port reopens.
+        let _held = std::net::TcpStream::connect(presence).expect("connected");
+        std::thread::sleep(Duration::from_millis(200));
         ws.answer_pairing(true);
         asked(&peer).expect("paired");
         let stranger = DeviceIdentity::generate("Stranger").expect("identity");
