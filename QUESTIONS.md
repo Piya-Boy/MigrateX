@@ -6,6 +6,16 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-022 — Should "Data to write" count items that carry no data?
+
+- Raised: 2026-12-22
+- Trigger: §4.5 (changes figures on approved screens)
+- Blocks: one point of the local jobs row (size totals). The rest of that row continues.
+- Context: Migration Preview and Final Confirmation count every selected item not set to Skip, as the mockups do, so an item installed by hand counts too, although its method says "No automatic change". With the sample data that is 9.3 GB of 182.3 GB. With this computer's real data, installed applications offer only that method, so the figure would be mostly their install size, none of which is written.
+- Question: should those two screens (a) leave out items installed by hand; (b) also leave out "Reinstall + restore settings", which writes settings but not the application's size; or (c) stay as the mockups are?
+- Recommendation: (a). It is certainly right for manual installs. A reinstall's settings size is not known separately, so (b) would understate it. The selection total on the Items step stays as it is.
+- Answer:
+
 ### Q-021 — When may this computer announce itself and accept connections?
 
 - Raised: 2026-12-22
