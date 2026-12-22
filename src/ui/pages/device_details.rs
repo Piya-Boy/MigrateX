@@ -50,9 +50,9 @@ const VOLUME_NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 const COLUMNS: [Col; 6] = [
     Col::AUTO,
     Col::AUTO,
-    Col::AUTO,
-    Col::AUTO,
-    Col::AUTO,
+    Col::AUTO.right(),
+    Col::AUTO.right(),
+    Col::AUTO.right(),
     Col::AUTO.width(Width::Percent(30.0)),
 ];
 const APP_COLUMNS: [Col; 4] = [Col::AUTO, Col::AUTO, Col::AUTO, Col::AUTO];
@@ -443,17 +443,6 @@ fn software_card(
             surface::card_title(ui, "Software (from last snapshot)")
         });
         surface::card_body(ui, true, |ui| {
-            if apps.is_empty() {
-                surface::empty(
-                    ui,
-                    Icon::Package,
-                    Tone::Neutral,
-                    "No software inventory",
-                    "Storage devices and unscanned PCs have no snapshot.",
-                    |_| {},
-                );
-                return;
-            }
             Table::new(&APP_COLUMNS, apps.len()).show(
                 ui,
                 |ui, c| {
@@ -484,6 +473,16 @@ fn software_card(
                     }
                 },
             );
+            if apps.is_empty() {
+                surface::empty_bare(ui, "No software inventory", |ui| {
+                    text::text(
+                        ui,
+                        typography::T_SUB,
+                        p.text2,
+                        "Storage devices and unscanned PCs have no snapshot.",
+                    );
+                });
+            }
         });
     });
 }
@@ -536,11 +535,7 @@ impl surface::Kv<'_> {
     fn mono(&mut self, label: &str, value: &str) {
         self.row(label, |ui| {
             let p = theme::palette(ui);
-            let spec = TextSpec {
-                face: Face::Mono,
-                ..typography::T_BODY13
-            };
-            text::text(ui, spec, p.text, value);
+            text::text(ui, table::T_MONO, p.text, value);
         });
     }
 }
@@ -890,5 +885,56 @@ mod tests {
                 assert!(found, "tab {tab}: no rect {want:?}");
             }
         }
+    }
+
+    fn shapes_of(tab: usize, ws: &WorkspaceState) -> Vec<Shape> {
+        let ctx = ctx();
+        let view = &mut DetailsView { tab };
+        run(&ctx, view, ws, PAGE);
+        let (out, _) = run(&ctx, view, ws, PAGE);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// Edge's text boxes, which the painted rects cannot show: the `.num` columns end
+    /// 12 inside their cells, a `.t-mono` value is 12px, and the empty inventory sits
+    /// under the table's header.
+    #[test]
+    fn device_details_text_matches_edge() {
+        use crate::ui::pages::test_support::text;
+
+        let mut ws = ws();
+        let s = shapes_of(3, ws.state());
+        for (label, right) in [
+            ("Size", 458.69),
+            ("512 GB", 458.69),
+            ("Used", 626.33),
+            ("318 GB", 626.33),
+            ("Free", 794.0),
+            ("194 GB", 794.0),
+        ] {
+            let at = text(&s, label).max.x;
+            assert!(
+                (at - right).abs() <= 0.1,
+                "{label} ends at {at}, not {right}"
+            );
+        }
+        let build = text(&shapes_of(0, ws.state()), "19045.4780").width();
+        assert!((build - 72.0).abs() <= 0.1, "{build}");
+
+        ws.select_device("d5");
+        let s = shapes_of(4, ws.state());
+        // `.empty b` at 278 under the 36.5px header, and the card 199 high.
+        let title = text(&s, "No software inventory");
+        // A centered galley is placed by its middle: 501.02 + 149.97 / 2.
+        assert!((title.min.x - 576.0).abs() <= 0.5, "{title:?}");
+        assert!((title.min.y - 278.0).abs() <= 0.5, "{title:?}");
+        text(&s, "Migration support");
+        assert!(
+            crate::ui::pages::test_support::rects(&s)
+                .iter()
+                .any(|r| (r.rect.min.y - 166.0).abs() <= 0.1
+                    && (r.rect.height() - 199.0).abs() <= 0.1),
+            "no 199px card"
+        );
     }
 }

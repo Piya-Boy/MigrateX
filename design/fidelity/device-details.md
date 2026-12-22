@@ -1,6 +1,6 @@
 # Device Details (`DeviceDetails.dc.html`)
 
-Measured 2026-12-22 with `board_probe.py DeviceDetails.dc.html 1176`, `--replace "tab: 'overview'"` per tab (the 1152px page, Light), Edge 159.0.4402.72. Test: `src/ui/pages/device_details.rs`, `device_details_matches_edge`.
+Measured 2026-12-22 with `board_probe.py DeviceDetails.dc.html 1176`, `--replace "tab: 'overview'"` per tab (the 1152px page, Light), Edge 159.0.4402.72. Test: `src/ui/pages/device_details.rs`, `device_details_matches_edge` (boxes) and `device_details_text_matches_edge` (text).
 
 | Region | Result |
 |---|---|
@@ -17,3 +17,6 @@ Fixed by this measurement:
 - The snapshot card lacked the 8px `.col` gap above its button.
 - The connection badge joined its text nodes with spaces; in the mockup they are flex items 4px apart (`badge::badge_parts`).
 - The Device select is sized in whole pixels, as Edge does.
+- The Storage table's Size, Used and Free columns were left-aligned; they are `.num`.
+- Mono facts (`.t-mono`) were 13px instead of 12px.
+- The empty software inventory dropped the table header and added a package icon.
