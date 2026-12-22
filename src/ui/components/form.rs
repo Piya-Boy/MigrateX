@@ -435,6 +435,11 @@ pub fn check(ui: &mut Ui, checked: &mut bool, label: &[Run<'_>], enabled: bool) 
         *checked = !*checked;
         response.mark_changed();
     }
+    let name: String = label.iter().map(|run| run.text).collect();
+    let on = *checked;
+    response.widget_info(|| {
+        eframe::egui::WidgetInfo::selected(eframe::egui::Role::CheckBox, enabled, on, &name)
+    });
     let boxed = Rect::from_min_size(rect.min + vec2(0.0, 1.0), Vec2::splat(CHECKBOX));
     paint_checkbox(ui, boxed, *checked, enabled);
     ui.painter()

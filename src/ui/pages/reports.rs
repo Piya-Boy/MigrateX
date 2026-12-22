@@ -4,14 +4,14 @@
 //! follows the focused job, `focus`), and Export writes nothing: it says what it would
 //! generate (item 14 owns the formats).
 
-use eframe::egui::{Align, Layout, Sense, Ui, vec2};
+use eframe::egui::{Align, Frame, Layout, Margin, Response, Role, Ui, WidgetInfo, vec2};
 
 use crate::application::services::workspace::{
     CatalogItem, EventKind, ItemOutcome, JobResult, JobStatus, PackageSummary, ResultCounts,
     RunStatus, Support, Validation, WorkspaceState, format_size, job_results,
 };
 use crate::ui::components::badge::{self, Tone};
-use crate::ui::components::button::Button;
+use crate::ui::components::button::{self, Button};
 use crate::ui::components::form::{self, Input, Tab};
 use crate::ui::components::table::{Col, Table};
 use crate::ui::components::{surface, table, text};
@@ -27,6 +27,8 @@ const SUBTITLE: &str = "Evidence of what was migrated, verified and changed. Rep
      generated from job records and are never edited afterwards.";
 /// The header's Job select and Export button (`size="14"` icons).
 const HEADER_ICON: f32 = 14.0;
+/// `.field` in a row: the label and its select 6 apart.
+const FIELD_GAP: f32 = 6.0;
 /// The seven tabs, in the mockup's order (`names`).
 const TABS: [&str; 7] = [
     "Summary",
@@ -40,8 +42,8 @@ const TABS: [&str; 7] = [
 /// The summary tiles: `repeat(auto-fit,minmax(150px,1fr))`, 16 apart.
 const STAT_MIN: f32 = 150.0;
 const GRID_GAP: f32 = SPACE_4;
-/// The job card's `.kv` label column (the mockup's default `minmax(110px,160px)`).
-const KV_LABEL: f32 = 110.0;
+/// The job card's `.kv` label column: the mockup's `minmax(110px,160px)` at rest.
+const KV_LABEL: f32 = 160.0;
 /// The Items table's Detail cells (`max-width:340px`).
 const DETAIL_MAX: f32 = 340.0;
 /// The Verification rows: a 26px tile with a 14px glyph, 12 apart from the text.
@@ -54,11 +56,18 @@ const CHECK_PAD: f32 = 10.0;
 const SEARCH_WIDTH: f32 = 260.0;
 /// The timeline rows' tile: a 12px glyph in its 26px disc.
 const TL_ICON: f32 = 12.0;
+/// The audit card's body: `.card-b` with `padding-top:12px`.
+const AUDIT_PADDING: Margin = Margin {
+    left: 16,
+    right: 16,
+    top: 12,
+    bottom: 16,
+};
 /// The export card's body is `max-width:560px`.
 const EXPORT_MAX: f32 = 560.0;
+const CARD_PADDING: f32 = 16.0;
 /// The bold 13px titles of the check rows and the mockup's `.t-sub` captions.
 const ROW_TITLE: TextSpec = typography::T_BODY13;
-const NOTE_GAP: f32 = 2.0;
 
 /// The export formats (`Format`).
 const FORMATS: [&str; 4] = ["PDF", "HTML", "JSON", "CSV (items only)"];
@@ -142,17 +151,28 @@ fn job_select(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         .unwrap_or(0);
     // The mockup puts the label beside the select (`flex-direction:row`), not above it.
     let p = theme::palette(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    let width = form::select_width(ui, &options);
+    let label = typography::T_LABEL
+        .galley(ui, "Job", p.text2, None)
+        .size()
+        .x;
+    let size = vec2(label + FIELD_GAP + width, button::HEIGHT);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = FIELD_GAP;
         text::text(ui, typography::T_LABEL, p.text2, "Job");
-        let width = form::select_width(ui, &options);
         let response = form::select(ui, "rp-job", &mut picked, &options, Some(width), true);
+        name(&response, Role::ComboBox, "Job");
         if response.changed()
             && let Some(job) = ws.jobs.get(picked)
         {
             *intent = Some(Intent::FocusJob(job.id.clone()));
         }
     });
+}
+
+/// Names a control whose visible label is separate or absent, with its role.
+fn name(response: &Response, role: Role, label: &str) {
+    response.widget_info(|| WidgetInfo::labeled(role, true, label));
 }
 
 /// Summary (`t.summary`): the five count tiles, the outcome callout, and the job card.
@@ -294,7 +314,7 @@ fn items(ui: &mut Ui, results: &[JobResult]) {
                         table::td(ui, p.text2, result.method.label());
                     }
                     3 => {
-                        table::td(ui, p.text2, &format_size(result.size_mb));
+                        table::td_num(ui, &format_size(result.size_mb));
                     }
                     4 => {
                         let (label, tone, icon) = status_look(result.outcome);
@@ -380,6 +400,7 @@ fn verify_look(result: &JobResult) -> (Tone, Icon) {
 /// pad above and below and a border below (`t.verify`).
 fn check_row(ui: &mut Ui, result: &JobResult, tone: Tone, icon: Icon) {
     let p = theme::palette(ui);
+    ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(CHECK_PAD);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -388,19 +409,14 @@ fn check_row(ui: &mut Ui, result: &JobResult, tone: Tone, icon: Icon) {
             ui.set_min_height(CHECK_ICO);
             surface::ico(ui, tone, icon, CHECK_ICO, CHECK_ICON);
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = NOTE_GAP;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 text::text(ui, ROW_TITLE.with_weight(600.0), p.text, &result.name);
                 text::text(ui, typography::T_SUB, p.text2, result.message);
             });
         });
     });
     ui.add_space(CHECK_PAD);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top(),
-        eframe::epaint::Stroke::new(1.0, p.border),
-    );
+    surface::hr(ui);
 }
 
 /// Inventory (`t.inventory`): the snapshot's applications with their support.
@@ -442,7 +458,7 @@ fn inventory(ui: &mut Ui, ws: &WorkspaceState) {
                         table::td(ui, p.text2, &item.publisher);
                     }
                     3 => {
-                        table::td(ui, p.text2, &format_size(item.size_mb));
+                        table::td_num(ui, &format_size(item.size_mb));
                     }
                     _ => support_badge(ui, item),
                 }
@@ -493,7 +509,7 @@ fn packages(ui: &mut Ui, ws: &WorkspaceState) {
                         table::td(ui, p.text2, &package.source);
                     }
                     2 => {
-                        table::td(ui, p.text2, &format_size(package.size_mb));
+                        table::td_num(ui, &format_size(package.size_mb));
                     }
                     3 => {
                         table::td(ui, p.text2, &package.created);
@@ -519,11 +535,12 @@ fn audit(ui: &mut Ui, view: &mut ReportsView, ws: &WorkspaceState) {
     let p = theme::palette(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        Input::new(&mut view.query)
+        let search = Input::new(&mut view.query)
             .placeholder("Filter the audit log")
             .search()
             .width(SEARCH_WIDTH)
             .show(ui);
+        name(&search, Role::TextInput, "Filter the audit log");
         text::text(
             ui,
             typography::T_CAP,
@@ -550,20 +567,27 @@ fn audit(ui: &mut Ui, view: &mut ReportsView, ws: &WorkspaceState) {
         })
         .collect();
     surface::card(ui, |ui| {
-        surface::card_body(ui, false, |ui| {
-            if entries.is_empty() {
-                text::text(ui, typography::T_SUB, p.text3, "No entries match.");
-                return;
-            }
-            for (i, (kind, entry, caption)) in entries.iter().enumerate() {
-                let (tone, icon) = event_look(*kind);
-                let last = i + 1 == entries.len();
-                surface::timeline_item(ui, tone, icon, TL_ICON, last, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    text::text(ui, ROW_TITLE.with_weight(600.0), p.text, entry);
-                    text::text(ui, typography::T_CAP, p.text3, caption);
-                });
-            }
+        let body = Frame::new().inner_margin(AUDIT_PADDING);
+        surface::card_body(ui, true, |ui| {
+            body.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if entries.is_empty() {
+                    // An inline `<span>` in the card body sits on its 20px line.
+                    surface::row(ui, 20.0, 0.0, |ui| {
+                        text::text(ui, typography::T_SUB, p.text2, "No entries match.");
+                    });
+                    return;
+                }
+                for (i, (kind, entry, caption)) in entries.iter().enumerate() {
+                    let (tone, icon) = event_look(*kind);
+                    let last = i + 1 == entries.len();
+                    surface::timeline_item(ui, tone, icon, TL_ICON, last, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        text::text(ui, ROW_TITLE.with_weight(600.0), p.text, entry);
+                        text::text(ui, typography::T_CAP, p.text3, caption);
+                    });
+                }
+            })
         });
     });
 }
@@ -592,49 +616,50 @@ fn export(
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| surface::card_title(ui, "Export report"));
         surface::card_body(ui, false, |ui| {
-            ui.set_max_width(EXPORT_MAX);
-            ui.spacing_mut().item_spacing.y = 14.0;
-            form::field(ui, &[Run::plain("Format")], |ui| {
-                form::select(ui, "rp-fmt", &mut view.format, &FORMATS, None, true);
-            });
+            // A child of its own: the card's body has already taken the full width.
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                text::text(ui, typography::T_CAP, p.text3, "Include");
-                for (i, label) in INCLUDES.iter().enumerate() {
-                    surface::row(ui, 20.0, 8.0, |ui| {
-                        form::checkbox(ui, &mut view.include[i], true);
-                        text::text(ui, typography::T_BODY13, p.text, label);
-                    });
-                }
-            });
-            surface::callout(ui, Tone::Info, Icon::Shield, |ui| {
-                surface::callout_text(
-                    ui,
-                    &[Run::plain(
-                        "Reports never include passwords, tokens, private keys or file \
-                     contents. Paths are included.",
-                    )],
-                );
-            });
-            surface::row(ui, crate::ui::components::button::HEIGHT, SPACE_2, |ui| {
-                if Button::new("Generate report")
-                    .icon(Icon::Download, HEADER_ICON)
-                    .primary()
-                    .show(ui)
-                    .clicked()
-                {
-                    *intent = Some(Intent::GenerateReport {
-                        job: job.id.clone(),
-                        format: FORMATS[view.format],
-                    });
-                }
-                if Button::new("Copy summary")
-                    .icon(Icon::Copy, HEADER_ICON)
-                    .show(ui)
-                    .clicked()
-                {
-                    ui.ctx().copy_text(copy_text(job, counts, unsupported));
-                }
+                ui.set_max_width(EXPORT_MAX - 2.0 * CARD_PADDING);
+                ui.spacing_mut().item_spacing.y = 14.0;
+                form::field(ui, &[Run::plain("Format")], |ui| {
+                    let format = form::select(ui, "rp-fmt", &mut view.format, &FORMATS, None, true);
+                    name(&format, Role::ComboBox, "Format");
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    text::text(ui, typography::T_CAP, p.text3, "Include");
+                    for (on, label) in view.include.iter_mut().zip(INCLUDES) {
+                        form::check(ui, on, &[Run::plain(label)], true);
+                    }
+                });
+                surface::callout(ui, Tone::Info, Icon::Shield, |ui| {
+                    surface::callout_text(
+                        ui,
+                        &[Run::plain(
+                            "Reports never include passwords, tokens, private keys or file \
+                         contents. Paths are included.",
+                        )],
+                    );
+                });
+                surface::row(ui, button::HEIGHT, SPACE_2, |ui| {
+                    if Button::new("Generate report")
+                        .icon(Icon::Download, HEADER_ICON)
+                        .primary()
+                        .show(ui)
+                        .clicked()
+                    {
+                        *intent = Some(Intent::GenerateReport {
+                            job: job.id.clone(),
+                            format: FORMATS[view.format],
+                        });
+                    }
+                    if Button::new("Copy summary")
+                        .icon(Icon::Copy, HEADER_ICON)
+                        .show(ui)
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(copy_text(job, counts, unsupported));
+                    }
+                });
             });
         });
     });
@@ -884,5 +909,200 @@ mod tests {
         assert_eq!(view.format, 0);
         assert_eq!(view.include, [true, true, true, false]);
         assert_eq!(FORMATS[view.format], "PDF");
+    }
+
+    /// An include row is a `<label>`: its words tick the box too.
+    #[test]
+    fn an_include_rows_words_tick_it() {
+        let w = ws();
+        let view = &mut ReportsView {
+            tab: 6,
+            ..ReportsView::default()
+        };
+        let s = settle(&ctx(), view, w.state());
+        let words = text(&s, "Audit log entries").center();
+        click(view, w.state(), words);
+        assert_eq!(view.include, [true, true, true, true]);
+    }
+
+    /// Edge (`board_probe.py Reports.dc.html 1176`, one `tab:` per probe, the mockup's
+    /// focused job MX-2039 verified): boxes and the text beside them.
+    #[test]
+    fn reports_tabs_match_edge() {
+        let mut state = ws().state().clone();
+        state.focus_job = "MX-2039".into();
+        state.verification = crate::application::services::workspace::JobRun {
+            job: "MX-2039".into(),
+            status: RunStatus::Done,
+            completed: 4,
+        };
+        type Spots = &'static [(&'static str, f32, f32)];
+        let mut unrun = state.clone();
+        unrun.verification = Default::default();
+        let cases: [(usize, &[[f32; 4]], Spots); 7] = [
+            (
+                0,
+                // The tiles, the callout and the job card.
+                &[
+                    [0.0, 178.0, 217.59, 74.0],
+                    [0.0, 272.0, 1152.0, 44.0],
+                    [0.0, 336.0, 1152.0, 254.0],
+                ],
+                &[("Job", 0.0, 76.0), ("MX-2039 · Laptop", 42.56, 78.0)],
+            ),
+            (
+                1,
+                &[[0.0, 178.0, 1152.0, 225.0], [609.33, 226.0, 94.64, 20.0]],
+                &[("412 MB", 536.3, 226.5)],
+            ),
+            (
+                2,
+                &[
+                    [0.0, 178.0, 1152.0, 304.0],
+                    [17.0, 239.0, 26.0, 26.0],
+                    // The first row's `border-bottom`.
+                    [17.0, 287.0, 1118.0, 1.0],
+                    [17.0, 416.0, 26.0, 26.0],
+                ],
+                &[("9 extensions need", 55.0, 436.0)],
+            ),
+            (
+                3,
+                &[[0.0, 178.0, 1152.0, 786.0], [1000.81, 261.0, 76.34, 20.0]],
+                &[("SNAP-0412", 1004.81, 195.0), ("412 MB", 927.8, 260.5)],
+            ),
+            (
+                4,
+                &[[0.0, 178.0, 1152.0, 248.0], [973.02, 227.0, 44.16, 20.0]],
+                &[("40.2 GB", 0.0, 0.0)],
+            ),
+            (
+                5,
+                &[[0.0, 230.0, 1152.0, 366.0]],
+                &[("MX-2038 interrupted", 53.0, 243.0)],
+            ),
+            (
+                6,
+                &[
+                    [0.0, 178.0, 1152.0, 382.0],
+                    [17.0, 326.0, 16.0, 16.0],
+                    [17.0, 404.0, 16.0, 16.0],
+                    [17.0, 435.0, 528.0, 62.0],
+                    [17.0, 511.0, 144.55, 32.0],
+                ],
+                &[("Audit log entries", 41.0, 403.0)],
+            ),
+        ];
+        for (tab, boxes, spots) in cases {
+            let view = &mut ReportsView {
+                tab,
+                ..ReportsView::default()
+            };
+            let s = settle(&ctx(), view, &state);
+            let painted = crate::ui::pages::test_support::rects(&s);
+            for &want in boxes {
+                let found = painted.iter().any(|r| {
+                    let r = r.rect;
+                    [r.min.x, r.min.y, r.width(), r.height()]
+                        .iter()
+                        .zip(want)
+                        .all(|(a, e)| (a - e).abs() <= 0.1)
+                });
+                assert!(found, "tab {tab}: no rect {want:?}");
+            }
+            let said = texts(&s);
+            for &(start, x, y) in spots {
+                // (0, 0) asks only that the text is there.
+                let found = said.iter().any(|(t, r)| {
+                    t.starts_with(start)
+                        && ((x, y) == (0.0, 0.0)
+                            || ((r.min.x - x).abs() <= 0.1 && (r.min.y - y).abs() <= 0.1))
+                });
+                let got: Vec<_> = said.iter().filter(|(t, _)| t.starts_with(start)).collect();
+                assert!(found, "tab {tab}: {start:?} not at ({x}, {y}): {got:?}");
+            }
+        }
+        // The two empty states, each with its own probe.
+        let none = &mut ReportsView {
+            tab: 5,
+            query: "zzz".into(),
+            ..ReportsView::default()
+        };
+        let not_run = &mut ReportsView {
+            tab: 2,
+            ..ReportsView::default()
+        };
+        for (view, state, card, line, at) in [
+            (
+                none,
+                &state,
+                [0.0, 230.0, 1152.0, 50.0],
+                "No entries",
+                pos2(17.0, 253.0),
+            ),
+            (
+                not_run,
+                &unrun,
+                [0.0, 178.0, 1152.0, 94.0],
+                "Verification has not",
+                pos2(17.0, 246.0),
+            ),
+        ] {
+            let s = settle(&ctx(), view, state);
+            assert!(
+                crate::ui::pages::test_support::rects(&s).iter().any(|r| {
+                    let r = r.rect;
+                    [r.min.x, r.min.y, r.width(), r.height()]
+                        .iter()
+                        .zip(card)
+                        .all(|(a, e)| (a - e).abs() <= 0.1)
+                }),
+                "{line}: no card {card:?}"
+            );
+            let said = texts(&s);
+            let (_, r) = said
+                .iter()
+                .find(|(t, _)| t.starts_with(line))
+                .expect("the empty line");
+            assert!((r.min.x - at.x).abs() <= 0.1, "{line}: {r:?}");
+            assert!((r.center().y - at.y).abs() <= 1.0, "{line}: {r:?}");
+        }
+    }
+
+    /// The controls with no label of their own say what they are: the name is on the
+    /// control's node, not only on the words beside it.
+    #[test]
+    fn the_controls_have_accessible_names() {
+        let w = ws();
+        for (tab, names) in [
+            (0, &[(Role::ComboBox, "Job")][..]),
+            (5, &[(Role::TextInput, "Filter the audit log")]),
+            (
+                6,
+                &[
+                    (Role::ComboBox, "Format"),
+                    (Role::CheckBox, "Item results"),
+                    (Role::CheckBox, "Audit log entries"),
+                ],
+            ),
+        ] {
+            let view = &mut ReportsView {
+                tab,
+                ..ReportsView::default()
+            };
+            let ctx = ctx();
+            ctx.enable_accesskit();
+            run(&ctx, view, w.state(), vec![]);
+            let (out, _) = run(&ctx, view, w.state(), vec![]);
+            let update = out.platform_output.accesskit_update.expect("accesskit");
+            let said: Vec<_> = update
+                .nodes
+                .iter()
+                .map(|(_, n)| (n.role(), n.label()))
+                .collect();
+            for &(role, name) in names {
+                assert!(said.contains(&(role, Some(name))), "{name} in {said:?}");
+            }
+        }
     }
 }

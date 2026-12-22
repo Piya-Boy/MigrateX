@@ -21,6 +21,7 @@ import argparse
 import json
 import pathlib
 import subprocess
+import sys
 
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -71,6 +72,8 @@ def main() -> None:
                          encoding="utf-8").stdout
     start = dom.find("<title>") + len("<title>")
     title = dom[start:dom.find("</title>", start)]
+    # A Windows console codec stops the dump at the first Thai text.
+    sys.stdout.reconfigure(encoding="utf-8")
     for line in title.split(" ;; "):
         print(line.replace("&amp;", "&"))
     if a.shot:
