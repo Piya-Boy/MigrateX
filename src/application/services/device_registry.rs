@@ -238,7 +238,12 @@ impl DeviceRegistry {
             }
         }
         self.devices.truncate(1);
-        self.devices.extend(devices);
+        // A stored status is history: only a probe makes a device Online
+        // (`connection_monitor`).
+        self.devices.extend(devices.into_iter().map(|mut d| {
+            d.device.status = ConnectionStatus::Offline;
+            d
+        }));
         self.next_manual = next_manual;
         Ok(())
     }

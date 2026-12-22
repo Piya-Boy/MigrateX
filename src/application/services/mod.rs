@@ -18,6 +18,15 @@ pub mod backup_registry;
     )
 )]
 pub mod device_registry;
+// Probing paired devices (roadmap item 4). The real shell wires it by item 16.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired into the real shell by item 16; device status is a simulation until then"
+    )
+)]
+pub mod connection_monitor;
 #[cfg_attr(
     not(test),
     expect(
