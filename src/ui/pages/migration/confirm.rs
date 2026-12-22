@@ -7,8 +7,8 @@ use eframe::egui::{Align, Layout, Sense, Ui, vec2};
 
 use super::{MigrationPage, destination_device};
 use crate::application::services::workspace::{
-    ConflictResolution, Decision, Method, WorkspaceState, conflicts_for, format_size,
-    needed_dependencies, start_blocker,
+    ConflictResolution, Decision, Method, WorkspaceState, conflicts_for, needed_dependencies,
+    start_blocker, total_size,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
@@ -111,7 +111,7 @@ pub(super) fn facts(page: &MigrationPage, ws: &WorkspaceState) -> Facts {
             active.len(),
             selected.len() - active.len()
         ),
-        size: format_size(active.iter().map(|i| i.size_mb).sum()),
+        size: total_size(active.iter().map(|i| &***i)),
         methods: if methods.is_empty() {
             "—".to_owned()
         } else {

@@ -8,7 +8,8 @@ use eframe::egui::{Align, Frame, Layout, Margin, Ui, vec2};
 
 use crate::application::services::workspace::{
     CatalogItem, EventKind, ItemOutcome, JobResult, JobStatus, PackageSummary, ResultCounts,
-    RunStatus, Support, Validation, WorkspaceState, format_size, job_results,
+    RunStatus, Support, Validation, WorkspaceState, format_size, item_size, job_results,
+    total_size,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
@@ -223,17 +224,17 @@ fn summary(
     // The job card: route, transfer, started, duration, source changes and data.
     // The mockup only reports a size when at least one item did not skip; otherwise
     // it reads 0 B.
-    let size: u64 = if results.iter().any(|r| r.outcome != ItemOutcome::Skip) {
-        job.items
-            .iter()
-            .filter_map(|(id, _)| ws.items.iter().find(|i| &i.id == id))
-            .map(|i| i.size_mb)
-            .sum()
+    let size = if results.iter().any(|r| r.outcome != ItemOutcome::Skip) {
+        total_size(
+            job.items
+                .iter()
+                .filter_map(|(id, _)| ws.items.iter().find(|i| &i.id == id)),
+        )
     } else {
-        0
+        format_size(0)
     };
     let duration = format!("{} min {} s", job.elapsed / 60, job.elapsed % 60);
-    let data = format!("{} across {} items", format_size(size), job.items.len());
+    let data = format!("{size} across {} items", job.items.len());
     let route = format!(
         "{} to {}",
         jobs::device_name(&ws.devices, &job.source),
@@ -328,7 +329,7 @@ fn items(ui: &mut Ui, results: &[JobResult]) {
                         table::td(ui, p.text2, result.method.label());
                     }
                     3 => {
-                        table::td_num(ui, &format_size(result.size_mb));
+                        table::td_num(ui, &item_size(result.size_mb));
                     }
                     4 => {
                         let (label, tone, icon) = status_look(result.outcome);
@@ -472,7 +473,7 @@ fn inventory(ui: &mut Ui, ws: &WorkspaceState) {
                         table::td(ui, p.text2, &item.publisher);
                     }
                     3 => {
-                        table::td_num(ui, &format_size(item.size_mb));
+                        table::td_num(ui, &item_size(item.size_mb));
                     }
                     _ => support_badge(ui, item),
                 }

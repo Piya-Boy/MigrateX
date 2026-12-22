@@ -480,6 +480,14 @@ mod tests {
         );
         assert!(matches!(counts[..], [Some(_), Some(_), None]));
         assert_eq!(ws.state().scan.taken.len(), "0000-00-00 00:00".len());
+
+        // One item per finding, and no id twice: a choice goes by id.
+        let items = &ws.state().items;
+        let found: u32 = counts.iter().flatten().sum();
+        println!("items: {}", items.len());
+        assert_eq!(items.len(), found as usize);
+        let ids: std::collections::HashSet<_> = items.iter().map(|i| &i.id).collect();
+        assert_eq!(ids.len(), items.len());
     }
 
     /// Every host variable can be packaged in memory except a sensitive one. Nothing

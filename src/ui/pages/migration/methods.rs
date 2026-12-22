@@ -5,7 +5,7 @@
 use eframe::egui::{Align, Layout, Ui, Vec2, vec2};
 
 use crate::application::services::workspace::{
-    CatalogItem, Method, WorkspaceState, format_size, unset_methods,
+    CatalogItem, Method, WorkspaceState, item_size, unset_methods,
 };
 use crate::ui::components::badge::Tone;
 use crate::ui::components::button::Button;
@@ -138,7 +138,7 @@ fn table_card(ui: &mut Ui, rows: &[&CatalogItem]) -> Option<Intent> {
                         ui.vertical(|ui| {
                             text::text(ui, NAME_TEXT, p.text, &item.name);
                             let caption =
-                                format!("{} · {}", item.category, format_size(item.size_mb));
+                                format!("{} · {}", item.category, item_size(item.size_mb));
                             text::text(ui, typography::T_CAP, p.text3, &caption);
                         });
                     }

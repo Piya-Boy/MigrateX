@@ -8,7 +8,7 @@ use eframe::egui::{
 
 use super::{MigrationPage, PROGRESS};
 use crate::application::services::workspace::{
-    ItemState, JobItem, JobStatus, JobSummary, WorkspaceState, format_size, job_items,
+    ItemState, JobItem, JobStatus, JobSummary, WorkspaceState, item_size, job_items,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{Button, Kind};
@@ -482,7 +482,7 @@ fn item_row(ui: &mut Ui, item: &JobItem) {
             ui.spacing_mut().item_spacing = vec2(0.0, ROW_BAR_GAP);
             surface::row(ui, ROW_LINE, NAME_GAP, |ui| {
                 text::text(ui, NAME_TEXT, p.text, &item.name);
-                let method = format!("{} · {}", item.method.label(), format_size(item.size_mb));
+                let method = format!("{} · {}", item.method.label(), item_size(item.size_mb));
                 text::text(ui, typography::T_CAP, p.text3, &method);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     text::text(ui, CAP_NUM, p.text3, &format!("{pct}% · {label}"));

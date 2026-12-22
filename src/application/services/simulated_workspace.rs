@@ -1445,6 +1445,30 @@ pub struct SimulatedWorkspace {
     rng: SplitMix64,
 }
 
+/// The fixture's software rows: how many of the catalog a device has installed.
+const DESTINATION_APPS: usize = 5;
+const SOURCE_APPS: usize = 14;
+
+fn list_software(state: &mut WorkspaceState) {
+    for details in &mut state.details {
+        let Some(device) = state.devices.iter().find(|d| d.id == details.id) else {
+            continue;
+        };
+        let installed = match device.role {
+            _ if details.apps.is_none_or(|n| n == 0) => 0,
+            DeviceRole::Storage => 0,
+            DeviceRole::Destination => DESTINATION_APPS,
+            DeviceRole::Source => SOURCE_APPS,
+        };
+        details.software = state
+            .items
+            .iter()
+            .take(installed)
+            .map(|i| i.id.clone())
+            .collect();
+    }
+}
+
 impl SimulatedWorkspace {
     /// A workspace with nothing in it but this computer, which a workspace always knows,
     /// as a new installation has: for the UI's tests of its empty states.
@@ -1573,6 +1597,7 @@ impl SimulatedWorkspace {
                         })
                         .collect(),
                     apps: Some(d.apps),
+                    software: Vec::new(),
                     pending_restart: d.pending_restart.to_owned(),
                 })
                 .collect(),
@@ -1726,13 +1751,13 @@ impl SimulatedWorkspace {
                             name: name.to_owned(),
                             version: version.to_owned(),
                             category: category.to_owned(),
-                            size_mb,
+                            size_mb: Some(size_mb),
                             publisher: publisher.to_owned(),
                             support,
                             methods: methods.to_vec(),
                             recommended,
                             note: note.to_owned(),
-                            risk: risk_of(id, category),
+                            risk: Some(risk_of(id, category)),
                             selected: false,
                             method: None,
                         }
@@ -1779,6 +1804,7 @@ impl SimulatedWorkspace {
             rng: SplitMix64(seed),
         };
         ws.refresh_tasks();
+        list_software(&mut ws.state);
         ws.state.diagnostics.checks = checks_for(ws.state.devices.first());
         ws.state.validation.checks = validation_checks(&ws.state, None);
         ws
@@ -2550,25 +2576,13 @@ impl Workspace for SimulatedWorkspace {
     fn toggle_item(&mut self, id: &str) {
         // What the validation checked has changed: it must run again.
         self.reset_validation();
-        if let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) {
-            item.selected = !item.selected && !item.locked();
-            if !item.selected {
-                item.method = None;
-            }
-        }
+        self.state.toggle_item(id);
     }
 
     fn set_selected(&mut self, ids: &[String], on: bool) {
         // What the validation checked has changed: it must run again.
         self.reset_validation();
-        for item in &mut self.state.items {
-            if ids.contains(&item.id) {
-                item.selected = on && !item.locked();
-                if !item.selected {
-                    item.method = None;
-                }
-            }
-        }
+        self.state.set_selected(ids, on);
     }
 
     fn select_recommended(&mut self) -> Notice {
@@ -2588,10 +2602,7 @@ impl Workspace for SimulatedWorkspace {
     fn clear_selection(&mut self) {
         // What the validation checked has changed: it must run again.
         self.reset_validation();
-        for item in &mut self.state.items {
-            item.selected = false;
-            item.method = None;
-        }
+        self.state.clear_selection();
     }
 
     fn set_dependency(&mut self, id: &str, decision: Decision) {
@@ -2713,23 +2724,13 @@ impl Workspace for SimulatedWorkspace {
     fn set_method(&mut self, id: &str, method: Option<Method>) {
         // What the validation checked has changed: it must run again.
         self.reset_validation();
-        let Some(item) = self.state.items.iter_mut().find(|i| i.id == id) else {
-            return;
-        };
-        let offered = method.is_none_or(|m| item.methods.contains(&m));
-        if item.selected && offered {
-            item.method = method;
-        }
+        self.state.set_method(id, method);
     }
 
     fn apply_recommended_methods(&mut self) -> Notice {
         // What the validation checked has changed: it must run again.
         self.reset_validation();
-        for item in &mut self.state.items {
-            if item.selected && item.method.is_none() {
-                item.method = item.recommended;
-            }
-        }
+        self.state.apply_recommended_methods();
         Notice {
             text: RECOMMENDED_METHODS.to_owned(),
             kind: EventKind::Info,
@@ -2917,7 +2918,7 @@ fn validation_checks(
         .items
         .iter()
         .filter(|i| i.selected && i.method != Some(Method::Skip))
-        .map(|i| i.size_mb)
+        .filter_map(|i| i.size_mb)
         .sum();
     let need = (active_mb as f64 * ROOM_FACTOR).round() as u64;
     let free = destination.and_then(|d| d.free_gb).unwrap_or(0) * 1024;
@@ -3191,7 +3192,7 @@ mod tests {
         ws.apply_recommended_methods();
         let s = preview_summary(ws.state());
         assert_eq!(
-            (s.items, format_size(s.size_mb), s.installs, s.changes),
+            (s.items, s.size.clone(), s.installs, s.changes),
             (14, "182.3 GB".to_owned(), 5, 14)
         );
         assert!(!s.restart);
@@ -3227,12 +3228,18 @@ mod tests {
     fn risk_follows_the_mockup() {
         let ws = SimulatedWorkspace::new(1);
         let risk = |id: &str| ws.state().items.iter().find(|i| i.id == id).expect(id).risk;
-        assert_eq!(risk("ssh"), Risk::High);
+        assert_eq!(risk("ssh"), Some(Risk::High));
         for id in ["docs", "projects", "pg", "docker"] {
-            assert_eq!(risk(id), Risk::Medium, "{id}");
+            assert_eq!(risk(id), Some(Risk::Medium), "{id}");
         }
-        assert_eq!(risk("vscode"), Risk::Low);
-        let counts = Risk::ALL.map(|r| ws.state().items.iter().filter(|i| i.risk == r).count());
+        assert_eq!(risk("vscode"), Some(Risk::Low));
+        let counts = Risk::ALL.map(|r| {
+            ws.state()
+                .items
+                .iter()
+                .filter(|i| i.risk == Some(r))
+                .count()
+        });
         assert_eq!(counts, [1, 4, 12]);
     }
 
@@ -3748,7 +3755,7 @@ mod tests {
         let items = job_items(ws.state(), &mx2041);
         assert_eq!(
             (items[3].name.as_str(), items[3].method, items[3].size_mb),
-            ("PostgreSQL 16", Method::Dump, 18400)
+            ("PostgreSQL 16", Method::Dump, Some(18400))
         );
         let at = |status, pct| JobSummary {
             status,
@@ -4410,7 +4417,12 @@ mod tests {
             assert!(!all.iter().any(|s| s == id), "{id}");
         }
         assert_eq!(
-            crate::application::services::workspace::selected_size_mb(&ws.state().items),
+            ws.state()
+                .items
+                .iter()
+                .filter(|i| i.selected)
+                .filter_map(|i| i.size_mb)
+                .sum::<u64>(),
             412 + 310
                 + 960
                 + 1900

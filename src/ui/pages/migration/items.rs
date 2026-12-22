@@ -5,7 +5,7 @@ use eframe::egui::{Align, CursorIcon, Id, Layout, Response, Sense, Ui, Vec2, vec
 
 use super::MigrationPage;
 use crate::application::services::workspace::{
-    CatalogItem, Method, Support, WorkspaceState, format_size, selected_size_mb,
+    CatalogItem, Method, Support, WorkspaceState, item_size, total_size,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
@@ -387,7 +387,7 @@ fn table_card(
                         table::td(ui, p.text2, &item.version);
                     }
                     4 => {
-                        table::td_num(ui, &format_size(item.size_mb));
+                        table::td_num(ui, &item_size(item.size_mb));
                     }
                     5 => {
                         let (tone, icon, label) = support_badge(item.support);
@@ -418,7 +418,7 @@ fn table_card(
             );
         }
         surface::card_footer(ui, FOOTER_LINE, |ui| {
-            let size = format_size(selected_size_mb(items));
+            let size = total_size(items.iter().filter(|i| i.selected));
             let n = count.to_string();
             text::rich(
                 ui,
@@ -490,7 +490,7 @@ fn drawer(ui: &mut Ui, view: &mut ItemsView, items: &[CatalogItem]) -> Option<In
             let recommended = item.recommended.map_or("Not available", Method::label);
             surface::kv(ui, KV_LABEL, |kv| {
                 kv.text("Category", &item.category);
-                kv.text("Size", &format_size(item.size_mb));
+                kv.text("Size", &item_size(item.size_mb));
                 kv.text("Available methods", &methods);
                 kv.text("Recommended", recommended);
             });

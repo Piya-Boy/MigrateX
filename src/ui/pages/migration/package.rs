@@ -13,7 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::MigrationPage;
 use crate::application::services::workspace::{
     ARGON2_LANES, ARGON2_MEMORY_KIB, ARGON2_PASSES, MIN_PASSPHRASE_CHARS, Method, WorkspaceState,
-    format_size,
+    total_size,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
@@ -272,11 +272,18 @@ fn summary(form: &PackageForm, ws: &WorkspaceState) -> Summary {
         .iter()
         .filter(|i| i.method == Some(Method::Skip))
         .count();
-    let active_mb: u64 = selected
+    let active: Vec<_> = selected
         .iter()
+        .copied()
         .filter(|i| i.method != Some(Method::Skip))
-        .map(|i| i.size_mb)
-        .sum();
+        .collect();
+    let active_mb: u64 = active.iter().filter_map(|i| i.size_mb).sum();
+    // With sizes missing, what follows from the total is only a lower bound.
+    let bound = |text: String| match active.iter().filter(|i| i.size_mb.is_none()).count() {
+        0 => text,
+        missing if missing == active.len() => "\u{2014}".to_owned(),
+        _ => format!("at least {text}"),
+    };
     let factor = COMPRESSIONS
         .iter()
         .find(|c| c.0 == form.compression)
@@ -284,9 +291,13 @@ fn summary(form: &PackageForm, ws: &WorkspaceState) -> Summary {
     let estimate = active_mb as f64 * factor;
     Summary {
         items: format!("{} ({skipped} skipped)", selected.len()),
-        size: format_size(active_mb),
-        estimate: format_estimate(estimate),
-        parts: parts(form.structure, estimate),
+        size: total_size(active.iter().copied()),
+        estimate: bound(format_estimate(estimate)),
+        // Only a split package's number of files follows from its size.
+        parts: match form.structure {
+            Structure::Split => bound(parts(form.structure, estimate)),
+            _ => parts(form.structure, estimate),
+        },
         secrets: form.secrets,
     }
 }
@@ -521,4 +532,49 @@ fn baseline(g: &Galley) -> f32 {
         .first()
         .and_then(|row| row.glyphs.first().map(|glyph| row.pos.y + glyph.pos.y))
         .unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::services::simulated_workspace::SimulatedWorkspace;
+    use crate::application::services::workspace::{Workspace, format_size};
+
+    /// The summary of two selected items with these sizes.
+    fn summarized(sizes: [Option<u64>; 2], structure: Structure) -> (String, String, String) {
+        let mut ws = SimulatedWorkspace::new(1).state().clone();
+        ws.items.truncate(2);
+        for (item, size) in ws.items.iter_mut().zip(sizes) {
+            item.selected = true;
+            item.size_mb = size;
+        }
+        let form = PackageForm {
+            structure,
+            ..PackageForm::default()
+        };
+        let s = summary(&form, &ws);
+        (s.size, s.estimate, s.parts)
+    }
+
+    #[test]
+    fn a_missing_size_makes_the_totals_a_lower_bound_or_unknown() {
+        let known = summarized([Some(8192), Some(8192)], Structure::Split);
+        assert!(!format!("{known:?}").contains("at least"), "{known:?}");
+        let (size, estimate, parts) = summarized([Some(8192), None], Structure::Split);
+        assert_eq!(size, "at least 8.0 GB");
+        assert!(estimate.starts_with("at least "), "{estimate}");
+        assert!(parts.starts_with("at least "), "{parts}");
+        let dash = "\u{2014}".to_owned();
+        assert_eq!(
+            summarized([None, None], Structure::Split),
+            (dash.clone(), dash.clone(), dash)
+        );
+        // One file is one file, whatever the size.
+        assert_eq!(summarized([None, None], Structure::Single).2, "1");
+    }
+
+    #[test]
+    fn nothing_selected_is_zero_not_unknown() {
+        assert_eq!(total_size([].into_iter()), format_size(0));
+    }
 }
