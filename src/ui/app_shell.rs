@@ -325,6 +325,10 @@ impl Shell {
                         text: format!("Another device already uses {address}."),
                         kind: EventKind::Err,
                     },
+                    Err(NewDeviceError::NotSaved(why)) => Notice {
+                        text: format!("The device was not saved: {why}."),
+                        kind: EventKind::Err,
+                    },
                     Err(NewDeviceError::UnsupportedRole) => Notice {
                         text: "Storage is added with packages, not by hand.".to_owned(),
                         kind: EventKind::Err,
@@ -1763,8 +1767,11 @@ mod tests {
     };
 
     use super::*;
+    use crate::application::services::device_store::DeviceStore;
+    use crate::application::services::local_workspace::LocalWorkspace;
     use crate::application::services::simulated_workspace::SimulatedWorkspace;
     use crate::application::services::workspace::RunStatus;
+    use crate::application::services::workspace::{DeviceRole, NewDevice};
     use crate::ui::theme::colors::LIGHT;
 
     fn ctx() -> Context {
@@ -3420,6 +3427,111 @@ mod tests {
 
     /// Every screen's painted texts and boxes with their colors, in both themes, for
     /// `scripts/fidelity/colors.py`. Writes to the file `MIGRATEX_COLOR_DUMP` names.
+    /// The workspace of real data draws every screen, and shows what it has not read as
+    /// unknown rather than as zero.
+    #[test]
+    fn every_screen_draws_the_local_workspace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()));
+        for (_, _, route) in crate::ui::navigation::SCREENS {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.go(route);
+            let mut shapes = vec![];
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
+            let has = |needle: &str| drawn.iter().any(|t| t.contains(needle));
+            match (route.page, route.sub) {
+                (Page::Dashboard, _) => {
+                    // CPU, RAM, disk activity and network.
+                    let unread = drawn.iter().filter(|t| *t == "Unavailable").count();
+                    assert_eq!(unread, 4, "{drawn:?}");
+                    assert!(has("Not installed"), "{drawn:?}");
+                    assert!(!has("Simulated metrics") && !has("0 of 0 GB"), "{drawn:?}");
+                }
+                (Page::Devices, "details") => assert!(!has("0 detected"), "{drawn:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Every tab that shows a device or the store: nothing unread reads as a fact.
+    #[test]
+    fn the_local_workspace_claims_nothing_it_has_not_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()));
+        ws.add_device(NewDevice {
+            name: "REMOTE-PC".to_owned(),
+            address: "192.168.1.30".to_owned(),
+            connection: "LAN".to_owned(),
+            role: DeviceRole::Destination,
+        })
+        .expect("added");
+        let remote = ws.state().devices[1].id.clone();
+        ws.select_device(&remote);
+        let mut draw = |page, sub, tab| {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.go(Route::new(page, sub));
+            let mut shapes = vec![];
+            for i in 0..3 {
+                // The first frame resets the views of the pages not shown.
+                if i == 1 {
+                    shell.pages.device_details.tab = tab;
+                    shell.pages.packages.tab = tab;
+                }
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            texts(&shapes)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+        let mut all = vec![];
+        for tab in 0..7 {
+            all.push((
+                format!("details {tab}"),
+                draw(Page::Devices, "details", tab),
+            ));
+        }
+        for tab in 0..4 {
+            all.push((format!("packages {tab}"), draw(Page::Packages, "", tab)));
+        }
+        all.push(("dashboard".to_owned(), draw(Page::Dashboard, "", 0)));
+        let of = |screen: &str| &all.iter().find(|(s, _)| s == screen).expect("drawn").1;
+        let after = |screen: &str, label: &str| {
+            let drawn = of(screen);
+            let at = drawn.iter().position(|t| t == label).expect(label);
+            drawn[at + 1].clone()
+        };
+        assert_eq!(after("details 0", "Agent"), "\u{2014}");
+        assert_eq!(after("details 2", "Pending restart"), "\u{2014}");
+        assert_eq!(after("dashboard", "Available"), "\u{2014}");
+        for (screen, drawn) in &all {
+            assert!(
+                !drawn
+                    .iter()
+                    .any(|t| t.contains("Available 0") || t == "Capacity 0 MB"),
+                "{screen}: {drawn:?}"
+            );
+        }
+        assert!(of("packages 3").iter().any(|t| t == "Capacity \u{2014}"));
+    }
+
     /// A new installation has nothing in it: every screen must still draw, and one that
     /// shows a job must say there is none rather than stay blank.
     #[test]

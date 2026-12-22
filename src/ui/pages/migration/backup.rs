@@ -114,7 +114,8 @@ fn places(page: &MigrationPage, ws: &WorkspaceState) -> [Place; 3] {
     let ssd = storage_device(ws, DeviceKind::Drive);
     let nas = storage_device(ws, DeviceKind::Server);
     let free = |d: Option<&DeviceSummary>| {
-        d.map_or_else(|| "—".to_owned(), |d| format!("{} GB free", d.free_gb))
+        d.and_then(|d| d.free_gb)
+            .map_or_else(|| "—".to_owned(), |gb| format!("{gb} GB free"))
     };
     let name = |d: Option<&DeviceSummary>, fallback: &str| {
         d.map_or_else(|| fallback.to_owned(), |d| d.name.clone())

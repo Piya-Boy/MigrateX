@@ -59,5 +59,12 @@ pub mod discovery_service;
 )]
 pub mod state_folder;
 
+// The workspace of real data (`ROADMAP.md` item 16). The app switches to it once it
+// covers what the shell needs; until then only tests build it.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the app switches to it by item 16")
+)]
+pub mod local_workspace;
 pub mod simulated_workspace;
 pub mod workspace;

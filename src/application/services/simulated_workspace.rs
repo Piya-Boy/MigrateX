@@ -1550,7 +1550,7 @@ impl SimulatedWorkspace {
                     build: d.build.to_owned(),
                     agent: d.agent.to_owned(),
                     snapshot: d.snapshot.to_owned(),
-                    free_gb: d.free_gb,
+                    free_gb: Some(d.free_gb),
                     seen: d.seen.to_owned(),
                     trusted: true,
                 })
@@ -2243,7 +2243,7 @@ impl Workspace for SimulatedWorkspace {
             build: "—".to_owned(),
             agent: "Not installed".to_owned(),
             snapshot: "No snapshot yet".to_owned(),
-            free_gb: 0,
+            free_gb: None,
             seen: "Never".to_owned(),
             trusted: false,
         });
@@ -2364,7 +2364,7 @@ impl Workspace for SimulatedWorkspace {
             build: "—".to_owned(),
             agent: found.agent.clone(),
             snapshot: "No snapshot yet".to_owned(),
-            free_gb: 0,
+            free_gb: None,
             seen: "Now".to_owned(),
             trusted: true,
         });
@@ -2441,9 +2441,7 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn set_parallel(&mut self, jobs: u8) {
-        if (1..=3).contains(&jobs) {
-            self.state.parallel_jobs = jobs;
-        }
+        self.state.set_parallel(jobs);
     }
 
     fn resume_from(&mut self, id: &str) -> Option<Notice> {
@@ -2754,10 +2752,7 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn set_setting(&mut self, setting: Setting, label: &str) -> bool {
-        if setting == Setting::Parallel {
-            self.state.parallel_jobs = Settings::parallel_slots(label);
-        }
-        self.state.settings.set(setting, label)
+        self.state.set_setting(setting, label)
     }
 
     fn set_flag(&mut self, flag: SettingFlag, on: bool) {
@@ -2769,48 +2764,27 @@ impl Workspace for SimulatedWorkspace {
     }
 
     fn reset_settings(&mut self) {
-        self.state.settings.reset_to_defaults();
-        self.state.parallel_jobs = 2;
+        self.state.reset_settings();
     }
 
     fn restore_settings(&mut self, settings: Settings) {
-        self.state.parallel_jobs = Settings::parallel_slots(&settings.parallel);
-        self.state.settings = settings;
+        self.state.restore_settings(settings);
     }
 
     fn set_notification_read(&mut self, id: &str, unread: bool) {
-        let notification = match self.state.notifications.iter_mut().find(|n| n.id == id) {
-            Some(n) => n,
-            None => return,
-        };
-        if unread && !notification.unread {
-            self.state.unread_notifications += 1;
-        } else if !unread && notification.unread {
-            self.state.unread_notifications = self.state.unread_notifications.saturating_sub(1);
-        }
-        notification.unread = unread;
+        self.state.set_notification_read(id, unread);
     }
 
     fn mark_all_notifications_read(&mut self) {
-        for n in &mut self.state.notifications {
-            n.unread = false;
-        }
-        self.state.unread_notifications = 0;
+        self.state.mark_all_notifications_read();
     }
 
     fn toggle_notification_pin(&mut self, id: &str) {
-        if let Some(n) = self.state.notifications.iter_mut().find(|n| n.id == id) {
-            n.pinned = !n.pinned;
-        }
+        self.state.toggle_notification_pin(id);
     }
 
     fn delete_notification(&mut self, id: &str) {
-        if let Some(position) = self.state.notifications.iter().position(|n| n.id == id) {
-            let removed = self.state.notifications.remove(position);
-            if removed.unread {
-                self.state.unread_notifications = self.state.unread_notifications.saturating_sub(1);
-            }
-        }
+        self.state.delete_notification(id);
     }
 
     fn apply_plugin_action(&mut self, id: &str, action: &PluginAction) -> Option<Notice> {
@@ -2941,7 +2915,7 @@ fn validation_checks(
         .map(|i| i.size_mb)
         .sum();
     let need = (active_mb as f64 * ROOM_FACTOR).round() as u64;
-    let free = destination.map_or(0, |d| d.free_gb * 1024);
+    let free = destination.and_then(|d| d.free_gb).unwrap_or(0) * 1024;
     let name = destination.map_or("destination", |d| d.name.as_str());
     let space = if free >= need {
         (
