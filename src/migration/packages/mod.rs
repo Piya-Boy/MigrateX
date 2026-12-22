@@ -1,8 +1,9 @@
 //! Build a migration package's contents in memory (`SPEC.md` §9, `ARCHITECTURE.md` §8).
 //!
-//! Only environment variables exported with `ConfigurationExportImport` have a payload
-//! today; every other method either needs none (`Manual`) or has no producer yet and is
-//! refused, never dropped. A plan that does not authorize secrets is blocked at the
+//! Environment variables exported with `ConfigurationExportImport` and Git's settings
+//! copied with `FileBased` have a payload today; every other method either needs none
+//! (`Manual`) or has no producer yet and is refused, never dropped. The registry does
+//! not offer `FileBased` until restore can write the files (ADR 0008). A plan that does not authorize secrets is blocked at the
 //! plan gate. An authorized sensitive item is marked encrypted here and sealed by
 //! [`store::write_package`] (`SECURITY.md` §6.1, §7.2). Building never touches the
 //! disk; only the store writes, into a folder the caller supplies or a new one in the
@@ -13,6 +14,7 @@ use std::fmt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::domain::entities::configuration::{ConfigFile, Configuration};
 use crate::domain::entities::inventory::{ComponentKind, ComponentValue};
 use crate::domain::entities::migration_item::{
     ItemId, MethodChoice, MigrationMethod, SupportLevel,
@@ -41,6 +43,8 @@ pub enum PackageBuildError {
     UnsupportedMethod(ItemId),
     /// The item's value cannot be exported as it was found.
     UnsupportedValue(ItemId),
+    /// Part of the item was not read, so a copy would miss it.
+    IncompleteRead(ItemId),
 }
 
 impl fmt::Display for PackageBuildError {
@@ -50,6 +54,7 @@ impl fmt::Display for PackageBuildError {
             Self::NoMethod(_) => "an item has no migration method yet",
             Self::UnsupportedMethod(_) => "an item's migration method cannot be packaged yet",
             Self::UnsupportedValue(_) => "an item's value cannot be exported as found",
+            Self::IncompleteRead(_) => "part of an item could not be read, so it is not copied",
         })
     }
 }
@@ -110,7 +115,7 @@ pub fn build_package(
             MigrationMethod::Manual => {}
             MigrationMethod::ConfigurationExportImport => {
                 let (bytes, sensitive) = variable_payload(item.id(), snapshot)?;
-                let path = entry_path(files.len());
+                let path = entry_path(entries.len());
                 entries.push(ManifestEntry {
                     path: path.clone(),
                     size: bytes.len() as u64,
@@ -119,6 +124,25 @@ pub fn build_package(
                     encrypted: sensitive,
                 });
                 files.push(PackageFile { path, bytes });
+            }
+            MigrationMethod::FileBased if item.id() == &Configuration::item_id() => {
+                for file in git_files(item.id(), snapshot)? {
+                    // The restore side takes this path only after checking it against
+                    // the names it may write.
+                    let path = EntryPath::new(format!("{GIT_ENTRIES}{}", file.path.as_str()))
+                        .map_err(|_| PackageBuildError::UnsupportedValue(item.id().clone()))?;
+                    entries.push(ManifestEntry {
+                        path: path.clone(),
+                        size: file.bytes.len() as u64,
+                        sha256: sha256(&file.bytes),
+                        item: item.id().clone(),
+                        encrypted: file.sensitive,
+                    });
+                    files.push(PackageFile {
+                        path,
+                        bytes: file.bytes.clone(),
+                    });
+                }
             }
             _ => return Err(PackageBuildError::UnsupportedMethod(item.id().clone())),
         }
@@ -133,7 +157,27 @@ pub fn build_package(
     })
 }
 
-/// Entry paths are numbered, never named after a variable: names are untrusted text.
+/// Where Git's files sit in a package, each under its own path from the profile
+/// folder.
+const GIT_ENTRIES: &str = "configurations/git/";
+
+/// Git's files as the scan read them. Refused when a file is there and could not be
+/// read, or when there is none: the item would arrive as less than the user chose.
+fn git_files<'a>(
+    id: &ItemId,
+    snapshot: &'a ScanSnapshot,
+) -> Result<&'a [ConfigFile], PackageBuildError> {
+    let (found, _) = snapshot
+        .configuration()
+        .ok_or_else(|| PackageBuildError::UnsupportedMethod(id.clone()))?;
+    match found.unread().next().is_some() || found.files.is_empty() {
+        true => Err(PackageBuildError::IncompleteRead(id.clone())),
+        false => Ok(&found.files),
+    }
+}
+
+/// Variables' entry paths are numbered, never named after them: names are untrusted
+/// text. Git's files keep their paths, which restore has to know and must check.
 fn entry_path(index: usize) -> EntryPath {
     // `environments/<digits>.json` always passes `EntryPath::new`.
     EntryPath::new(format!("environments/{index}.json")).unwrap_or_else(|_| unreachable!())
@@ -173,6 +217,7 @@ fn variable_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::entities::configuration::{Left, Skipped};
     use crate::domain::entities::device::{
         ConnectionStatus, Device, DeviceId, DeviceRole, TrustState,
     };
@@ -181,6 +226,7 @@ mod tests {
     use crate::domain::entities::package_manifest::PackageLimits;
     use crate::domain::entities::scan_snapshot::{AreaScan, Findings, ScanArea, ScanResults};
     use crate::domain::errors::FreshnessBlocker;
+    use crate::infrastructure::security::package_crypto::Passphrase;
 
     fn device(id: &str, role: DeviceRole) -> Device {
         Device {
@@ -258,6 +304,132 @@ mod tests {
 
     fn id(s: &str) -> ItemId {
         ItemId::new(s).expect("id")
+    }
+
+    /// A source whose Git settings are `files` (path, content, may hold a secret), with
+    /// `skipped` left out.
+    fn git_snapshot(files: &[(&str, &str, bool)], skipped: &[Left]) -> ScanSnapshot {
+        let found = Configuration {
+            files: files
+                .iter()
+                .map(|&(path, text, sensitive)| ConfigFile {
+                    path: EntryPath::new(path).expect("path"),
+                    bytes: text.as_bytes().to_vec(),
+                    sensitive,
+                })
+                .collect(),
+            skipped: skipped
+                .iter()
+                .map(|&why| Skipped {
+                    path: "x".to_owned(),
+                    why,
+                })
+                .collect(),
+            redirected: Vec::new(),
+        };
+        ScanSnapshot::first(
+            DeviceId::new("old").expect("id"),
+            ScanResults {
+                configuration: AreaScan::Scanned(Findings::complete(found)),
+                applications: AreaScan::Scanned(Findings::complete(Vec::new())),
+                // A variable beside them, to show that only Git's item takes its files.
+                environment: AreaScan::Scanned(Findings::complete(vec![variable(
+                    "EDITOR",
+                    ComponentValue::Text("code".to_owned()),
+                    false,
+                )])),
+                capabilities: AreaScan::Unsupported,
+                fingerprints: Vec::new(),
+            },
+        )
+    }
+
+    /// The registry does not offer this yet; restore comes first.
+    fn copy_git() -> MigrationPlan {
+        let copy = MigrationMethod::FileBased;
+        plan(vec![item(
+            "config:git",
+            copy,
+            Some(MethodChoice::Migrate(copy)),
+        )])
+    }
+
+    const GIT_FILES: [(&str, &str, bool); 2] = [
+        (".gitconfig", "[github]\n token = s3cret\n", true),
+        (".config/git/ignore", "*.log\n", false),
+    ];
+
+    #[test]
+    fn git_files_are_packaged_under_their_own_paths_and_secret_ones_sealed() {
+        let snapshot = git_snapshot(&GIT_FILES, &[Left::Credentials, Left::OutsideFolder]);
+        let contents = build_package(&copy_git(), &snapshot).expect("built");
+        let entries: Vec<_> = contents
+            .manifest
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.item.as_str(), e.encrypted))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("configurations/git/.gitconfig", "config:git", true),
+                ("configurations/git/.config/git/ignore", "config:git", false),
+            ]
+        );
+        assert_eq!(contents.files[1].bytes, b"*.log\n");
+
+        // Through the store and back, the secret sealed on disk.
+        let store = tempfile::tempdir().expect("store");
+        let key = Passphrase::new("correct horse battery".to_owned()).expect("passphrase");
+        let written =
+            write_into_store(store.path(), "work", &contents, Some(&key)).expect("written");
+        let sealed =
+            std::fs::read(written.dir().join("configurations/git/.gitconfig")).expect("entry");
+        assert!(!sealed.windows(6).any(|w| w == b"s3cret"));
+        let limits = PackageLimits {
+            max_entries: 10,
+            max_entry_size: 4096,
+            max_total_size: 65536,
+        };
+        assert_eq!(
+            read_package(written.dir(), &limits, Some(&key)),
+            Ok(contents)
+        );
+    }
+
+    #[test]
+    fn git_files_need_the_secret_authorization_and_a_complete_read() {
+        let mut unauthorized = copy_git();
+        unauthorized.include_secrets = false;
+        assert_eq!(
+            build_package(&unauthorized, &git_snapshot(&GIT_FILES, &[])),
+            Err(PackageBuildError::Snapshot(vec![
+                PlanBlocker::SecretNotAuthorized(id("config:git"))
+            ]))
+        );
+        let refused = Err(PackageBuildError::IncompleteRead(id("config:git")));
+        for why in [
+            Left::Unreadable,
+            Left::Link,
+            Left::TooLarge,
+            Left::TooManyIncludes,
+        ] {
+            let snapshot = git_snapshot(&GIT_FILES, &[why]);
+            assert_eq!(build_package(&copy_git(), &snapshot), refused, "{why:?}");
+        }
+        // Git's files are never put under another item's name.
+        let copy = MigrationMethod::FileBased;
+        let other = plan(vec![item(
+            "var:editor",
+            copy,
+            Some(MethodChoice::Migrate(copy)),
+        )]);
+        assert_eq!(
+            build_package(&other, &git_snapshot(&GIT_FILES, &[])),
+            Err(PackageBuildError::UnsupportedMethod(id("var:editor")))
+        );
+        let nothing = git_snapshot(&[], &[Left::OutsideFolder]);
+        assert_eq!(build_package(&copy_git(), &nothing), refused);
     }
 
     fn payload(file: &PackageFile) -> serde_json::Value {
@@ -435,7 +607,11 @@ mod tests {
         // `Display` reaches the user through toasts and reports: every variant must
         // carry its own text, not a default.
         use std::fmt::Write as _;
-        let cases: [(PackageBuildError, &str); 4] = [
+        let cases: [(PackageBuildError, &str); 5] = [
+            (
+                PackageBuildError::IncompleteRead(id("x")),
+                "could not be read",
+            ),
             (
                 PackageBuildError::Snapshot(vec![]),
                 "the plan does not match the latest scan",

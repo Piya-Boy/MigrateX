@@ -487,6 +487,11 @@ impl LocalWorkspace {
             PackageBuildError::UnsupportedMethod(id) => {
                 format!("{}: its method cannot be packaged yet.", name(id))
             }
+            PackageBuildError::IncompleteRead(id) => format!(
+                "{}: part of it could not be read, so it cannot be copied. Scan again, or \
+                 skip it.",
+                name(id)
+            ),
             PackageBuildError::UnsupportedValue(id) => {
                 format!(
                     "{}: its value is not text and cannot be packaged.",
