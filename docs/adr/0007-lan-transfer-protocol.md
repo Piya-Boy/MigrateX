@@ -42,7 +42,11 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 - Delete `.stream` only after unpacking succeeds, and decide when abandoned `.part`, `.stream` and `.incoming` items are removed: all can hold unencrypted entries.
 - `room` covers the stream and the unpacked folder together.
 - Done in the listener: one at a time; stop and a new trusted list cut open sessions. The receiving socket is polled for this, because Windows leaves a blocked read waiting through a `shutdown` from another thread.
-- Call `set_config` after every pairing and removal.
+- Call `set_config` after every removal. It cuts every open session, so a pairing made during a transfer must add the device without cutting, which the listener cannot do yet.
+- Read `room` for each offer: the figure given at start is out of date after the first transfer.
+- Hold `busy` until unpacking ends and `.stream` is deleted: an offer of the same package would rename the file being read.
+- Time one large transfer in a release build: the polled socket sleeps at least 1 ms whenever it has nothing to read, which may limit a gigabit link.
+- Pause on the sending side by giving `send` the same cancel flag (`Deadline::cancel_on`).
 - The receiving side words its own refusals: the messages of `TransferError` speak of the other PC.
 
 ## Consequences

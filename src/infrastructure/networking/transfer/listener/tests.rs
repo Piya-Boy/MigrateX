@@ -84,11 +84,10 @@ fn a_new_list_of_paired_devices_cuts_what_is_open_and_applies_at_once() {
     let (listener, address) = listening(&pair, into.path());
     let _open = half_sent(&pair, address);
 
-    // The sender is no longer paired.
-    let receiver = DeviceIdentity::generate("Destination").expect("identity");
+    // The sender is no longer paired: the same receiver, another list.
     let others = DeviceIdentity::generate("Other").expect("identity");
     listener.set_config(Arc::new(
-        server_config(&receiver, &[others.device_id().clone()]).expect("config"),
+        server_config(&pair.receiver, &[others.device_id().clone()]).expect("config"),
     ));
     let started = Instant::now();
     assert!(next(&listener).is_err(), "cut");

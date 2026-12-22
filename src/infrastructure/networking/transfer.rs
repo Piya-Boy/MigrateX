@@ -225,6 +225,24 @@ fn digest(from: &mut impl Read) -> io::Result<(u64, String)> {
     Ok((size, hex))
 }
 
+/// A reader that ends once `cancel` is set: the hash of a large file takes long, and
+/// whoever stops the session waits for it.
+struct Cancellable<'a>(File, &'a AtomicBool);
+
+impl Read for Cancellable<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.0.read(buf)
+    }
+}
+
+/// The SHA-256 of the whole file at `path`, unless `cancel` is set first.
+fn file_digest(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
+    Ok(digest(&mut Cancellable(File::open(path)?, cancel))?.1)
+}
+
 /// Sends `source`, from its beginning, as `name` to the pinned device of `config`
 /// (`secure_channel::client_config`). Succeeds only when the receiver says it holds the
 /// whole, matching stream. A repeated call resumes where an interrupted one stopped.
@@ -377,7 +395,7 @@ pub fn receive(
     file.sync_all()?;
     drop(file);
 
-    if digest(&mut File::open(&part)?)?.1 != offer.sha256 {
+    if file_digest(&part, &session.cancel)? != offer.sha256 {
         fs::remove_file(&part)?;
         write_control(&mut tls, RESULT, json!({ "ok": false }))?;
         close(&mut tls);
@@ -447,6 +465,7 @@ mod tests {
     pub(super) struct Pair {
         pub(super) client: Arc<ClientConfig>,
         pub(super) server: Arc<ServerConfig>,
+        pub(super) receiver: DeviceIdentity,
     }
 
     pub(super) fn pair() -> Pair {
@@ -457,6 +476,7 @@ mod tests {
             server: Arc::new(
                 server_config(&receiver, &[sender.device_id().clone()]).expect("server config"),
             ),
+            receiver,
         }
     }
 
@@ -703,6 +723,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_session_does_not_finish_hashing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("held");
+        fs::write(&path, contents()).expect("held");
+        let cancel = AtomicBool::new(false);
+        assert_eq!(file_digest(&path, &cancel).expect("hashed"), sha());
+        cancel.store(true, Ordering::Relaxed);
+        let stopped = file_digest(&path, &cancel).map_err(|e| e.kind());
+        assert_eq!(stopped, Err(io::ErrorKind::ConnectionAborted));
+        assert!(path.exists(), "what arrived stays for the retry");
+    }
+
+    #[test]
     fn a_frame_is_bounded_before_its_body_is_read() {
         let frame = |length: u32, kind: u8| {
             let mut bytes = length.to_be_bytes().to_vec();
@@ -750,6 +783,7 @@ mod tests {
             server: Arc::new(
                 server_config(&receiver, &[member.device_id().clone()]).expect("server config"),
             ),
+            receiver,
         };
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
         assert!(send(address, pair.client.clone(), source(dir.path()), "x").is_err());
