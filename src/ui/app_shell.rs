@@ -3793,6 +3793,41 @@ mod tests {
         let Ok(path) = std::env::var("MIGRATEX_COLOR_DUMP") else {
             return;
         };
+        /// The state the mockup boards are drawn in: the wizard's picks made and
+        /// every run finished.
+        fn as_the_mockups(shell: &mut Shell, ws: &mut SimulatedWorkspace) {
+            use crate::application::services::workspace::Method::{
+                Copy, Dump, Export, Reinstall, Skip,
+            };
+            let picks = [
+                ("vscode", Reinstall),
+                ("git", Reinstall),
+                ("docker", Reinstall),
+                ("pg", Dump),
+                ("docs", Copy),
+                ("node", Reinstall),
+                ("ssh", Skip),
+                ("rust", Reinstall),
+                ("chrome", Export),
+            ];
+            for (id, method) in picks {
+                ws.set_selected(&[id.to_owned()], true);
+                ws.set_method(id, Some(method));
+            }
+            let choice = &mut shell.pages.migration.choice;
+            choice.source = Some("d1".into());
+            choice.destination = Some("d3".into());
+            ws.start_discovery();
+            ws.start_diagnostics("d1");
+            ws.start_scan("d1");
+            ws.start_validation(Some("d3"), false);
+            ws.validate_checkpoint("MX-2038");
+            ws.verify_job("MX-2041");
+            shell.pages.migration.transfer.method =
+                Some(crate::ui::pages::migration::TransferMethod::Lan);
+            ws.advance(60);
+        }
+        let mockup_state = std::env::var_os("MIGRATEX_COLOR_STATE").is_some();
         // A 1152px page (or `MIGRATEX_PAGE_WIDTH`), as probed, in a window wider by the
         // sidebar and margins, and tall enough to paint all of it.
         let page = std::env::var("MIGRATEX_PAGE_WIDTH")
@@ -3809,7 +3844,25 @@ mod tests {
                 let mut shell = Shell::default();
                 shell.go(route);
                 let _ = writeln!(out, "== {:?}/{} {name}", route.page, route.sub);
-                for shape in settle_in(&ctx, &mut shell, size) {
+                let shapes = if mockup_state {
+                    let mut ws = SimulatedWorkspace::new(1);
+                    as_the_mockups(&mut shell, &mut ws);
+                    let mut draw = || {
+                        let input = RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                            ..Default::default()
+                        };
+                        ctx.run_ui(input, |ui| shell.show(ui, &mut ws))
+                    };
+                    let mut first = draw();
+                    first.textures_delta.clear();
+                    let mut second = draw();
+                    second.textures_delta.clear();
+                    second.shapes.into_iter().map(|c| c.shape).collect()
+                } else {
+                    settle_in(&ctx, &mut shell, size)
+                };
+                for shape in shapes {
                     walk(&shape, &mut out);
                 }
             }
