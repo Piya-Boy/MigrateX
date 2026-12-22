@@ -21,7 +21,7 @@ use crate::infrastructure::networking::secure_channel::client_config;
 use crate::infrastructure::security::device_identity::DeviceIdentity;
 
 /// Hex digits of a SHA-256 certificate fingerprint, which is what a paired device's id is.
-const FINGERPRINT_LEN: usize = 64;
+pub const FINGERPRINT_LEN: usize = 64;
 
 /// Where to probe one paired device.
 struct Target {
