@@ -157,7 +157,8 @@ impl BackupStore {
         });
         let (counter, sealed) = self
             .key
-            .seal(
+            .seal_over(
+                &self.path,
                 self.counter,
                 FILE_NAME.as_bytes(),
                 file.to_string().as_bytes(),
@@ -350,6 +351,20 @@ fn time_of(object: &Map<String, Value>, field: &str) -> Result<SystemTime, Backu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_without_a_load_counts_on_from_the_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        for _ in 0..2 {
+            BackupStore::new(dir.path())
+                .expect("store")
+                .save(&[])
+                .expect("saved");
+        }
+        let mut store = BackupStore::new(dir.path()).expect("store");
+        store.load().expect("loaded");
+        assert_eq!(store.counter, 2);
+    }
 
     fn device(id: &str) -> DeviceId {
         DeviceId::new(id).expect("valid id")
