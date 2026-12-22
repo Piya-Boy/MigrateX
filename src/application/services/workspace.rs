@@ -1882,6 +1882,12 @@ pub fn total_size<'a>(items: impl Iterator<Item = &'a CatalogItem>) -> String {
     }
 }
 
+/// The data the migration of `items` writes, as [`total_size`] shows it: an item set to
+/// Skip or installed by hand writes none (Q-022).
+pub fn data_size<'a>(items: impl Iterator<Item = &'a CatalogItem>) -> String {
+    total_size(items.filter(|i| !matches!(i.method, Some(Method::Skip | Method::Guided))))
+}
+
 /// The dependency whose install restarts Windows once the migration finishes.
 pub const RESTART_DEPENDENCY: &str = "wsl2";
 
@@ -1890,7 +1896,7 @@ pub const RESTART_DEPENDENCY: &str = "wsl2";
 pub struct PreviewSummary {
     /// Items to restore: selected, and not set to Skip.
     pub items: usize,
-    /// Data to write: those items' size before compression, as [`total_size`] shows it.
+    /// Data to write: those items' size before compression, as [`data_size`] shows it.
     pub size: String,
     /// Installs and reinstalls among them.
     pub installs: usize,
@@ -1917,7 +1923,7 @@ pub fn preview_summary(state: &WorkspaceState) -> PreviewSummary {
     let unsupported = state.items.iter().filter(|i| i.locked()).count();
     PreviewSummary {
         items: active.len(),
-        size: total_size(active.iter().copied()),
+        size: data_size(active.iter().copied()),
         installs: active
             .iter()
             .filter(|i| i.method == Some(Method::Reinstall))

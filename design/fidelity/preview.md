@@ -52,3 +52,5 @@ The open rows were probed with `open: { vscode: true, pg: true }` seeded in a co
 
 - The engine replaces the simulated plan: the steps on the destination come from the method's real plan, and the risk from its analysis.
 - Final Confirmation: refuse to start while `validate::current` is not done or has a failed check (from `validate.md`).
+
+Deviation (2026-12-22, Q-022): the data figure leaves out items installed by hand, which write nothing, so the sample data shows 173.0 GB where the mockup shows 182.3 GB.
