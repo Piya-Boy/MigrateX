@@ -361,8 +361,8 @@ impl Shell {
                 }
             }
             Intent::IgnoreFound(id) => ws.ignore_found(&id),
-            Intent::PairDevice(id) => {
-                if let Some(notice) = ws.pair_device(&id) {
+            Intent::StartPairing(id) => {
+                if let Some(notice) = ws.start_pairing(&id) {
                     self.toasts.push(Toast {
                         notice,
                         ttl: ACTION_TOAST_TICKS,
@@ -737,11 +737,11 @@ impl Shell {
         if let Some(intent) = self.content(ui, content, ws.state()) {
             self.apply(intent, ws);
         }
-        // Another computer's request waits for the shell's own dialog to close.
+        // A pairing request waits for the shell's own dialog to close.
         let request = ws.state().pairing_request.clone();
         if self.dialog.is_none()
             && let Some(request) = request
-            && let Some(matches) = discovery::incoming_pairing(ui, &request)
+            && let Some(matches) = discovery::pairing_dialog(ui, &request)
         {
             self.apply(Intent::AnswerPairing(matches), ws);
         }
@@ -1946,6 +1946,7 @@ mod tests {
                 name: "Laptop".to_owned(),
                 address: "192.168.1.30".to_owned(),
                 code: "ABCD-1234".to_owned(),
+                incoming: true,
             });
             shell.dialog = Some(Dialog::About);
             frame(&mut shell, &mut ws, vec![]);

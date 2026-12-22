@@ -101,10 +101,9 @@ pub enum Intent {
     /// Drop this discovered host without pairing it (`unfound`, Ignore). Another scan
     /// finds it again.
     IgnoreFound(String),
-    /// Pair this discovered host after its code matched on both PCs (`pair.confirm`):
-    /// it joins the devices trusted and online — a completed pairing is what sets trust
-    /// (`SECURITY.md` §5.2).
-    PairDevice(String),
+    /// Start pairing with this discovered host (`pair`). The request with its code
+    /// follows in the workspace.
+    StartPairing(String),
     /// Select this device and open its details (`selDev`, then `openDev`).
     OpenDevice(String),
     /// Select this device and run its read-only diagnostics from Device Manager
@@ -277,7 +276,6 @@ pub struct Pages {
     pub dashboard: dashboard::DashboardPage,
     pub devices: devices::DevicesView,
     pub device_details: device_details::DetailsView,
-    pub discovery: discovery::DiscoveryView,
     pub notifications: notifications::NotificationsView,
     pub packages: packages::PackagesView,
     pub plugins: plugins::PluginsView,
@@ -298,9 +296,6 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
     }
     if route.page != Page::Devices || route.sub != "details" {
         pages.device_details = device_details::DetailsView::default();
-    }
-    if route.page != Page::Devices || route.sub != "discovery" {
-        pages.discovery = discovery::DiscoveryView::default();
     }
     // The mockup remounts the Packages component on every visit: its view starts over.
     if route.page != Page::Packages {
@@ -339,7 +334,7 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
         Page::Devices if route.sub == "details" => {
             device_details::show(ui, &mut pages.device_details, ws)
         }
-        Page::Devices if route.sub == "discovery" => discovery::show(ui, &mut pages.discovery, ws),
+        Page::Devices if route.sub == "discovery" => discovery::show(ui, ws),
         Page::Devices if route.sub == "diagnostics" => {
             let selected = Some(ws.selected_device.as_str()).filter(|s| !s.is_empty());
             migration::diagnostics::show(ui, selected, ws)

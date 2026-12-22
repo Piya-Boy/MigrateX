@@ -279,3 +279,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Local workspace announcing: "Allow this PC to be found" (Q-021 slice) | Completed | merge of feature/allow-this-pc-to-be-found
 2026-12-23 | Local workspace pairing: listener for attempts (Q-021 slice) | Completed | merge of feature/pairing-listener
 2026-12-23 | Local workspace pairing: incoming requests (Q-021 slice) | Completed | merge of feature/incoming-pairing
+2026-12-23 | Local workspace pairing: Pair device runs a session (Q-021 slice) | Completed | merge of feature/outgoing-pairing

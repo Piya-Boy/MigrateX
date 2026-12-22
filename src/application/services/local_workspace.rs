@@ -2,6 +2,7 @@
 //! platform adapter on a worker thread, and the devices stored on it. It never falls back to sample data: what has not been read is shown as
 //! unknown, and an action without a backend says so or does nothing.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,8 +37,9 @@ use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, S
 use crate::domain::errors::MigrationItemError;
 use crate::infrastructure::networking::discovery::FoundDevice as Announcement;
 use crate::infrastructure::networking::pairing_session::{
-    PAIRING_PORT, PAIRING_TIMEOUT, PairingListener, PairingOffer,
+    PAIRING_PORT, PAIRING_TIMEOUT, PairingListener, PairingOffer, pair_as_client, readable,
 };
+use crate::infrastructure::security::device_identity::DeviceIdentity;
 use crate::infrastructure::security::identity_store::IdentityStore;
 use crate::infrastructure::security::package_crypto::Passphrase;
 use crate::migration::packages::{PackageBuildError, build_package};
@@ -85,8 +87,12 @@ pub struct LocalWorkspace {
     /// takes them.
     listen_on: SocketAddr,
     listener: Option<PairingListener>,
-    /// The offer `state.pairing_request` shows.
-    offer: Option<PairingOffer>,
+    /// The offer `state.pairing_request` shows, with the discovered host it was asked
+    /// of; `None` when the other computer asked.
+    offer: Option<(PairingOffer, Option<String>)>,
+    /// The session the user started, and where each host of the last scan answers.
+    pairing: Option<Pairing>,
+    announced_at: HashMap<String, SocketAddr>,
     state: WorkspaceState,
     registry: DeviceRegistry,
     store: DeviceStore,
@@ -119,6 +125,8 @@ impl LocalWorkspace {
             listen_on: SocketAddr::from((Ipv4Addr::UNSPECIFIED, PAIRING_PORT)),
             listener: None,
             offer: None,
+            pairing: None,
+            announced_at: HashMap::new(),
             scans: 0,
             taken: String::new(),
             writing: None,
@@ -249,6 +257,10 @@ impl LocalWorkspace {
         match result {
             Ok(found) => {
                 self.state.found_nothing = found.is_empty() && !self.ignored_hosts;
+                self.announced_at = found
+                    .iter()
+                    .map(|h| (h.instance.clone(), SocketAddr::new(h.address, h.port)))
+                    .collect();
                 self.state.found = found.into_iter().map(announced).collect();
                 self.state.discovery.status = RunStatus::Done;
                 self.state.discovery.completed = DISCOVERY_STEPS;
@@ -569,17 +581,22 @@ impl LocalWorkspace {
         }
     }
 
-    /// Starts taking pairing attempts, with this installation's identity, which is
-    /// kept beside the stored devices.
-    fn listen(&mut self, name: &str) -> Result<(), String> {
+    /// This installation's identity, kept beside the stored devices and made on first
+    /// use.
+    fn identity(&self, name: &str) -> Result<DeviceIdentity, String> {
         let folder = self
             .store
             .path()
             .parent()
             .ok_or("there is no data folder")?;
-        let identity = IdentityStore::new(folder)
+        IdentityStore::new(folder)
             .and_then(|mut store| store.load_or_create(name))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    /// Starts taking pairing attempts.
+    fn listen(&mut self, name: &str) -> Result<(), String> {
+        let identity = self.identity(name)?;
         let socket = TcpListener::bind(self.listen_on).map_err(|e| e.to_string())?;
         let listener = PairingListener::start(socket, Arc::new(identity), PAIRING_TIMEOUT)
             .map_err(|e| e.to_string())?;
@@ -587,21 +604,43 @@ impl LocalWorkspace {
         Ok(())
     }
 
-    /// Shows the next offer. One that arrives while another is shown is dropped: it
-    /// would be stale by the time the user came to it.
+    /// Shows the next offer: the answer to the user's own Pair device before anyone
+    /// else's request. A request that arrives while another is shown or being made is
+    /// dropped: it would be stale by the time the user came to it.
     fn collect_pairing(&mut self) {
-        let Some(offer) = self.listener.as_ref().and_then(PairingListener::next_offer) else {
-            return;
-        };
+        let incoming = self.listener.as_ref().and_then(PairingListener::next_offer);
         if self.state.pairing_request.is_some() {
             return;
         }
+        let (offer, host) = match &self.pairing {
+            None => match incoming {
+                Some(offer) => (offer, None),
+                None => return,
+            },
+            Some(pairing) => {
+                let result = match pairing.result.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return,
+                    Err(TryRecvError::Disconnected) => Err("the session stopped".to_owned()),
+                };
+                let (host, name) = (pairing.host.clone(), pairing.name.clone());
+                self.pairing = None;
+                match result {
+                    Ok(offer) => (offer, Some(host)),
+                    Err(why) => {
+                        self.pending.push(unpaired(&name, &why));
+                        return;
+                    }
+                }
+            }
+        };
         self.state.pairing_request = Some(PairingRequest {
             name: offer.peer_name.clone(),
             address: offer.peer_address.to_string(),
             code: offer.code.display_form(),
+            incoming: host.is_none(),
         });
-        self.offer = Some(offer);
+        self.offer = Some((offer, host));
     }
 
     /// The network service, started on first use.
@@ -632,6 +671,20 @@ impl Drop for LocalWorkspace {
             // The package received is dropped here, which removes it.
             let _ = writing.recv();
         }
+    }
+}
+
+/// A session the user started with a discovered host.
+struct Pairing {
+    host: String,
+    name: String,
+    result: Receiver<Result<PairingOffer, String>>,
+}
+
+fn unpaired(name: &str, why: &str) -> Notice {
+    Notice {
+        text: format!("Could not pair with {name}: {why}."),
+        kind: EventKind::Err,
     }
 }
 
@@ -833,7 +886,8 @@ fn scan_failed(error: &DiscoveryServiceError) -> Notice {
 fn announced(host: Announcement) -> FoundDevice {
     FoundDevice {
         id: host.instance.clone(),
-        name: host.instance,
+        // Unverified network text: shown cleaned, and left out by its raw name.
+        name: readable(&host.instance).unwrap_or_else(|| "Unnamed".to_owned()),
         os: UNKNOWN.to_owned(),
         connection: "Local network".to_owned(),
         address: host.address.to_string(),
@@ -1351,8 +1405,40 @@ impl Workspace for LocalWorkspace {
         Some(unavailable("Connecting to a device"))
     }
 
-    fn pair_device(&mut self, _id: &str) -> Option<Notice> {
-        Some(unavailable("Pairing"))
+    fn start_pairing(&mut self, id: &str) -> Option<Notice> {
+        // One at a time: the running session or the shown request is finished first.
+        if let Some(running) = &self.pairing {
+            return Some(Notice {
+                text: format!("Still connecting to {}.", running.name),
+                kind: EventKind::Info,
+            });
+        }
+        // The request covers the page, so there is no button to have pressed.
+        if self.state.pairing_request.is_some() {
+            return None;
+        }
+        let address = *self.announced_at.get(id)?;
+        let name = self.state.found.iter().find(|f| f.id == id)?.name.clone();
+        let local = self.registry.devices()[0].device.name.clone();
+        let identity = match self.identity(&local) {
+            Ok(identity) => identity,
+            Err(why) => return Some(unpaired(&name, &why)),
+        };
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = pair_as_client(address, &identity).map_err(|e| e.to_string());
+            // Nobody listens once the workspace is closed.
+            let _ = send.send(result);
+        });
+        self.pairing = Some(Pairing {
+            host: id.to_owned(),
+            name: name.clone(),
+            result: receive,
+        });
+        Some(Notice {
+            text: format!("Connecting to {name}\u{2026}"),
+            kind: EventKind::Info,
+        })
     }
 
     // There are no jobs, so these have nothing to act on.
@@ -1488,8 +1574,11 @@ impl Workspace for LocalWorkspace {
         });
         if done.is_err() || !on {
             self.listener = None;
-            self.offer = None;
-            self.state.pairing_request = None;
+            // A request the other computer made ends with the listener.
+            if matches!(self.offer, Some((_, None))) {
+                self.offer = None;
+                self.state.pairing_request = None;
+            }
         }
         match done {
             Ok(()) => {
@@ -1514,7 +1603,7 @@ impl Workspace for LocalWorkspace {
 
     fn answer_pairing(&mut self, matches: bool) -> Option<Notice> {
         self.state.pairing_request = None;
-        let offer = self.offer.take()?;
+        let (offer, host) = self.offer.take()?;
         let name = offer.peer_name;
         if !matches {
             return Some(Notice {
@@ -1527,10 +1616,14 @@ impl Workspace for LocalWorkspace {
             IpAddr::V6(_) => None,
         };
         let mut registry = self.registry.clone();
-        // The computer that asks is the one being migrated from: the user pairs from
-        // the source toward the destination they found.
+        // The user pairs from the source toward the destination they found: the one
+        // asked is the destination, the one asking the source.
+        let role = match host {
+            Some(_) => Role::Destination,
+            None => Role::Source,
+        };
         let stored = registry
-            .pair(offer.peer_id, &name, address, Role::Source)
+            .pair(offer.peer_id, &name, address, role)
             .map_err(|e| e.to_string())
             .and_then(|()| self.commit(registry));
         // A device entered by hand may have just become the paired one.
@@ -1541,6 +1634,11 @@ impl Workspace for LocalWorkspace {
             .any(|d| d.id == self.state.selected_device)
         {
             self.state.selected_device = self.registry.devices()[0].device.id.as_str().to_owned();
+        }
+        if stored.is_ok()
+            && let Some(host) = host
+        {
+            self.state.found.retain(|f| f.id != host);
         }
         Some(match stored {
             Ok(()) => Notice {
@@ -1762,8 +1860,6 @@ mod tests {
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
     use crate::infrastructure::networking::discovery::Discovery;
-    use crate::infrastructure::networking::pairing_session::pair_as_client;
-    use crate::infrastructure::security::device_identity::DeviceIdentity;
     use crate::infrastructure::security::pairing::PairingCode;
     use crate::platform::abstraction::PlatformCapability;
     use crate::platform::abstraction::fixture::FixtureAdapter;
@@ -2659,17 +2755,111 @@ mod tests {
         let entered = ws.state().devices[1].id.clone();
         ws.select_device(&entered);
         // The address is a network one, which a loopback test cannot connect from.
-        ws.offer = Some(PairingOffer {
+        let offer = PairingOffer {
             peer_address: IpAddr::from([192, 168, 1, 20]),
             peer_id: DeviceId::new("ab12").expect("id"),
             peer_name: "Laptop".to_owned(),
             code: PairingCode::generate().expect("code"),
-        });
+        };
+        ws.offer = Some((offer, None));
         assert_eq!(ws.answer_pairing(true).expect("notice").kind, EventKind::Ok);
         assert_eq!(ws.state().selected_device, ws.state().devices[0].id);
         let reopened = scan.open(dir.path());
         assert_eq!(reopened.state().devices.len(), 2);
         assert_eq!(reopened.state().devices[1].id, "ab12");
+    }
+
+    /// A listener standing in for another PC, announced to `ws` by a scan.
+    fn found_peer(ws: &mut LocalWorkspace, scan: &FakeScan) -> PairingListener {
+        let identity = DeviceIdentity::generate("Desktop").expect("identity");
+        let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = socket.local_addr().expect("address").port();
+        let listener =
+            PairingListener::start(socket, Arc::new(identity), PAIRING_TIMEOUT).expect("listener");
+        ws.start_discovery();
+        let mut announced = host("Desk\u{202e}top");
+        announced.address = IpAddr::from([127, 0, 0, 1]);
+        announced.port = port;
+        scan.answers(Ok(vec![announced]));
+        ws.advance(1);
+        listener
+    }
+
+    /// Pair device connects to what the scan found, and the confirmed peer is the
+    /// destination.
+    #[test]
+    fn pairing_a_found_host_trusts_it_as_the_destination() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let listener = found_peer(&mut ws, &scan);
+        let found = ws.state().found[0].clone();
+        assert_eq!(found.name, "Desktop", "cleaned for display");
+
+        let notice = ws.start_pairing(&found.id).expect("notice");
+        assert_eq!(notice.kind, EventKind::Info, "{}", notice.text);
+        let again = ws.start_pairing(&found.id).expect("notice");
+        assert_eq!(again.text, "Still connecting to Desktop.");
+        let request = requested(&mut ws);
+        assert!(!request.incoming);
+        assert_eq!(request.name, "Desktop");
+        assert_eq!(
+            ws.start_pairing(&found.id),
+            None,
+            "the request is on screen"
+        );
+        let started = Instant::now();
+        let theirs = loop {
+            if let Some(offer) = listener.next_offer() {
+                break offer;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no offer");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(request.code, theirs.code.display_form());
+        assert_eq!(ws.state().devices.len(), 1, "nothing before the answer");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(listener.next_offer().is_none(), "one session only");
+
+        // Turning the switch on and off leaves the user's own request on screen.
+        listening(&mut ws);
+        ws.set_discoverable(true);
+        ws.set_discoverable(false);
+        assert_eq!(ws.state().pairing_request, Some(request));
+
+        assert_eq!(ws.answer_pairing(true).expect("notice").kind, EventKind::Ok);
+        assert!(ws.state().found.is_empty());
+        let device = &ws.registry.devices()[1];
+        assert_eq!(device.device.trust, TrustState::Trusted);
+        assert_eq!(device.device.role, Role::Destination);
+    }
+
+    #[test]
+    fn a_host_that_does_not_answer_is_reported_and_not_paired() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        let mut ws = scan.open(dir.path());
+        let listener = found_peer(&mut ws, &scan);
+        drop(listener);
+        let id = ws.state().found[0].id.clone();
+        ws.start_pairing(&id).expect("notice");
+        let started = Instant::now();
+        let notices = loop {
+            let notices = ws.advance(0);
+            if !notices.is_empty() {
+                break notices;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            notices[0].text.starts_with("Could not pair with Desktop:"),
+            "{}",
+            notices[0].text
+        );
+        assert_eq!(ws.state().pairing_request, None);
+        assert_eq!(ws.state().found.len(), 1);
+        assert!(ws.start_pairing(&id).is_some(), "it can be tried again");
     }
 
     #[test]

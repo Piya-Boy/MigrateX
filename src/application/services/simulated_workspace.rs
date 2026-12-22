@@ -11,12 +11,12 @@ use super::workspace::{
     DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics, EventKind, FoundDevice,
     ImportablePackage, ItemOutcome, JobRun, JobStatus, JobSummary, Method, Metric, Metrics,
     NewDevice, NewDeviceError, Notice, Notification, NotificationKind, PackageRequest,
-    PackageSummary, PackageValidation, PermissionRisk, PluginAction, PluginPermission,
-    PluginRuntime, PluginSummary, PluginTrust, PluginUpdate, Priority, Risk, RunStatus, Scan,
-    ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage, Validation,
-    ValidationCheck, ValidationOutcome, Volume, Workspace, WorkspaceState, active_conflicts,
-    format_size, is_finished, is_recoverable, item_outcome, job_results, needed_dependencies,
-    safest, start_blocker,
+    PackageSummary, PackageValidation, PairingRequest, PermissionRisk, PluginAction,
+    PluginPermission, PluginRuntime, PluginSummary, PluginTrust, PluginUpdate, Priority, Risk,
+    RunStatus, Scan, ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support,
+    TargetPage, Validation, ValidationCheck, ValidationOutcome, Volume, Workspace, WorkspaceState,
+    active_conflicts, format_size, is_finished, is_recoverable, item_outcome, job_results,
+    needed_dependencies, safest, start_blocker,
 };
 
 /// The job the wizard follows at first (`focusJob`): it moves 2.2% a second, others 0.8%.
@@ -1443,6 +1443,8 @@ const OTHER_MB: u64 = 214_000;
 pub struct SimulatedWorkspace {
     state: WorkspaceState,
     rng: SplitMix64,
+    /// The discovered host whose pairing request is shown.
+    pairing: Option<String>,
     /// The last answer to a pairing request, which sample data does nothing with.
     #[cfg(test)]
     pub answered: Option<bool>,
@@ -1809,6 +1811,7 @@ impl SimulatedWorkspace {
         let mut ws = Self {
             state,
             rng: SplitMix64(seed),
+            pairing: None,
             #[cfg(test)]
             answered: None,
         };
@@ -2105,6 +2108,35 @@ fn walk(metric: &mut Metric, target: f32, spread: f32, min: f32, max: f32, rng: 
     metric.samples.push(next);
 }
 
+impl SimulatedWorkspace {
+    /// The confirmed host joins the devices, trusted and online.
+    fn join(&mut self, id: &str) -> Option<Notice> {
+        let at = self.state.found.iter().position(|f| f.id == id)?;
+        let found = self.state.found.remove(at);
+        let next = self.next_device_id();
+        self.state.devices.push(DeviceSummary {
+            id: format!("d{next}"),
+            name: found.name.clone(),
+            kind: DeviceKind::Desktop,
+            role: DeviceRole::Source,
+            address: found.address.clone(),
+            connection: found.connection.clone(),
+            online: true,
+            os: found.os.clone(),
+            build: "—".to_owned(),
+            agent: found.agent.clone(),
+            snapshot: "No snapshot yet".to_owned(),
+            free_gb: None,
+            seen: "Now".to_owned(),
+            trusted: true,
+        });
+        Some(Notice {
+            text: format!("{} paired. It is trusted for migrations.", found.name),
+            kind: EventKind::Info,
+        })
+    }
+}
+
 #[cfg(test)]
 impl SimulatedWorkspace {
     /// Shows a pairing request, which the sample data itself never has.
@@ -2308,14 +2340,14 @@ impl Workspace for SimulatedWorkspace {
         None
     }
 
-    fn answer_pairing(&mut self, _matches: bool) -> Option<Notice> {
-        // Sample data: no computer ever asks.
+    fn answer_pairing(&mut self, matches: bool) -> Option<Notice> {
         #[cfg(test)]
         {
-            self.answered = Some(_matches);
+            self.answered = Some(matches);
         }
         self.state.pairing_request = None;
-        None
+        let host = self.pairing.take()?;
+        if matches { self.join(&host) } else { None }
     }
 
     fn ignore_found(&mut self, id: &str) {
@@ -2408,30 +2440,20 @@ impl Workspace for SimulatedWorkspace {
         })
     }
 
-    fn pair_device(&mut self, id: &str) -> Option<Notice> {
-        let at = self.state.found.iter().position(|f| f.id == id)?;
-        let found = self.state.found.remove(at);
-        let next = self.next_device_id();
-        self.state.devices.push(DeviceSummary {
-            id: format!("d{next}"),
-            name: found.name.clone(),
-            kind: DeviceKind::Desktop,
-            role: DeviceRole::Source,
-            address: found.address.clone(),
-            connection: found.connection.clone(),
-            online: true,
-            os: found.os.clone(),
-            build: "—".to_owned(),
-            agent: found.agent.clone(),
-            snapshot: "No snapshot yet".to_owned(),
-            free_gb: None,
-            seen: "Now".to_owned(),
-            trusted: true,
+    fn start_pairing(&mut self, id: &str) -> Option<Notice> {
+        let host = self.state.found.iter().find(|f| f.id == id)?;
+        let (name, address) = (host.name.clone(), host.address.clone());
+        // Two 3-digit groups, as the mockup's script draws them.
+        let n = self.rng.next();
+        let group = |part: u64| 100 + part % 900;
+        self.state.pairing_request = Some(PairingRequest {
+            name,
+            address,
+            code: format!("{}-{}", group(n & 0xFFFF_FFFF), group(n >> 32)),
+            incoming: false,
         });
-        Some(Notice {
-            text: format!("{} paired. It is trusted for migrations.", found.name),
-            kind: EventKind::Info,
-        })
+        self.pairing = Some(id.to_owned());
+        None
     }
 
     fn start_queued(&mut self, id: &str) -> Option<Notice> {

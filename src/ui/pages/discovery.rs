@@ -64,8 +64,8 @@ const CODE_RADIUS: u8 = 10;
 const BLOCKED: &str = "This host did not answer the MigrateX handshake, so it cannot be \
      paired. It may be a printer, router or another vendor\u{2019}s device.";
 /// What a found card says while its host was never tried.
-const UNCHECKED: &str = "Only its announcement was received. Pairing is not available \
-     yet.";
+const UNCHECKED: &str = "Only its announcement was received. Pairing checks that it \
+     answers as MigrateX.";
 /// The header switch's label.
 const FOUND_SWITCH: &str = "Allow this PC to be found";
 /// The callout when the scan found no host.
@@ -77,15 +77,6 @@ const ALL_PAIRED: &str = "All discovered devices are handled. Paired devices app
 /// The pair dialog's note under the code.
 const PAIR_NOTE: &str = "After pairing, the device is trusted for migrations. You can \
      remove trust at any time.";
-
-/// The page's view state: the open pair dialog (`pair`, `code`). The mockup remounts
-/// the component on every visit, so it starts over; `pages::show` resets it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DiscoveryView {
-    /// The open pair dialog: the host's id and the `XXX-XXX` code it shows, generated
-    /// when the dialog opened. `None` closes it.
-    pub pair: Option<(String, String)>,
-}
 
 /// `{n} device` or `{n} devices`, as the captions word it.
 fn devices_word(n: usize) -> String {
@@ -101,24 +92,7 @@ fn pct(ws: &WorkspaceState) -> f32 {
     }
 }
 
-/// The pair dialog's code: two 3-digit groups from the operating system's generator
-/// (the mockup's script draws `100..899`). It is the prototype's display code only; a
-/// real pairing exchange belongs to the agent (`SECURITY.md` §5).
-fn pairing_code() -> String {
-    let mut bytes = [0u8; 4];
-    if getrandom::fill(&mut bytes).is_err() {
-        // The generator failed: show the mockup's example code rather than no dialog.
-        return "284-617".to_owned();
-    }
-    let group = |b: [u8; 2]| 100 + u32::from(u16::from_be_bytes(b)) % 900;
-    format!(
-        "{}-{}",
-        group([bytes[0], bytes[1]]),
-        group([bytes[2], bytes[3]])
-    )
-}
-
-pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Option<Intent> {
+pub fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     let status = ws.discovery.status;
@@ -166,7 +140,7 @@ pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Optio
     }
     let shown = shown_found(ws);
     if !shown.is_empty() {
-        found_cards(ui, &shown, view, &mut intent);
+        found_cards(ui, &shown, &mut intent);
     }
     if status == RunStatus::Done && ws.found.is_empty() {
         // The mockup's empty `.g2` is still a child of `.page`, with its own gap.
@@ -179,9 +153,6 @@ pub fn show(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Optio
         surface::callout(ui, tone, icon, |ui| {
             surface::callout_text(ui, &[Run::plain(text)]);
         });
-    }
-    if let Some(next) = pair_modal(ui, view, ws) {
-        intent = Some(next);
     }
     intent
 }
@@ -239,12 +210,7 @@ fn status_card(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
 }
 
 /// The hosts the scan shows so far, in a `.g2` grid.
-fn found_cards(
-    ui: &mut Ui,
-    shown: &[&FoundDevice],
-    view: &mut DiscoveryView,
-    intent: &mut Option<Intent>,
-) {
+fn found_cards(ui: &mut Ui, shown: &[&FoundDevice], intent: &mut Option<Intent>) {
     let p = theme::palette(ui);
     surface::auto_fit(
         ui,
@@ -303,11 +269,11 @@ fn found_cards(
                             .icon(Icon::Link, PAIR_ICON)
                             .small()
                             .primary()
-                            .enabled(d.compatible == Some(true))
+                            .enabled(d.compatible != Some(false))
                             .show(ui)
                             .clicked()
                         {
-                            view.pair = Some((d.id.clone(), pairing_code()));
+                            *intent = Some(Intent::StartPairing(d.id.clone()));
                         }
                         if Button::new("Ignore")
                             .small()
@@ -322,59 +288,6 @@ fn found_cards(
             });
         },
     );
-}
-
-/// The pair dialog over a scrim (`pair.on`): the code to compare with the one the other
-/// PC shows, and the cancel / pair buttons. Pairing asks the shell once the codes
-/// matched; a host that has left the found list closes the dialog.
-fn pair_modal(ui: &mut Ui, view: &mut DiscoveryView, ws: &WorkspaceState) -> Option<Intent> {
-    let (id, code) = view.pair.clone()?;
-    let Some(host) = ws.found.iter().find(|f| f.id == id) else {
-        view.pair = None;
-        return None;
-    };
-    let p = theme::palette(ui);
-    let mut close = false;
-    let mut pair = false;
-    let response = overlay::modal(ui.ctx(), Id::unique("discovery-pair"), false, |ui| {
-        overlay::modal_header(ui, Tone::Info, Icon::Link, &format!("Pair {}", host.name));
-        overlay::modal_body(ui, |ui| {
-            text::rich(
-                ui,
-                typography::T_MODAL,
-                p.text,
-                &[
-                    Run::plain("Confirm that this code is also shown on "),
-                    Run::bold(&host.name),
-                    Run::plain(
-                        ". If the codes differ, cancel: someone else may be on your network.",
-                    ),
-                ],
-            );
-            code_box(ui, &code);
-        });
-        overlay::modal_footer(ui, |ui| {
-            if Button::new("Codes differ, cancel").show(ui).clicked() {
-                close = true;
-            }
-            if Button::new("Codes match, pair")
-                .primary()
-                .show(ui)
-                .clicked()
-            {
-                pair = true;
-            }
-        });
-    });
-    if close || response.should_close() {
-        view.pair = None;
-        return None;
-    }
-    if pair {
-        view.pair = None;
-        return Some(Intent::PairDevice(id));
-    }
-    None
 }
 
 /// The centered code on a `surface2` box (12px padding, radius 10), and the note under it.
@@ -395,28 +308,33 @@ fn code_box(ui: &mut Ui, code: &str) {
     text::text(ui, typography::T_CAP, p.text3, PAIR_NOTE);
 }
 
-/// Another computer's pairing request, in the pair dialog's form. `Some` once the user
-/// answered; closing the dialog any other way is a refusal.
-pub fn incoming_pairing(ui: &mut Ui, request: &PairingRequest) -> Option<bool> {
+/// The pair dialog over a scrim (`pair.on`): the code to compare with the one the other
+/// PC shows. `Some` once the user answered; closing it any other way is a refusal.
+pub fn pairing_dialog(ui: &mut Ui, request: &PairingRequest) -> Option<bool> {
     let p = theme::palette(ui);
     let mut answer = None;
-    let response = overlay::modal(ui.ctx(), Id::unique("incoming-pairing"), false, |ui| {
-        let title = format!("{} wants to pair", request.name);
+    let response = overlay::modal(ui.ctx(), Id::unique("pairing"), false, |ui| {
+        let title = match request.incoming {
+            true => format!("{} wants to pair", request.name),
+            false => format!("Pair {}", request.name),
+        };
         overlay::modal_header(ui, Tone::Info, Icon::Link, &title);
         overlay::modal_body(ui, |ui| {
-            text::rich(
-                ui,
-                typography::T_MODAL,
-                p.text,
-                &[
-                    Run::plain("It connected from "),
-                    Run::bold(&request.address),
-                    Run::plain(
-                        ". Confirm only if its screen shows this same code. If you did not \
-                         start this, or the codes differ, cancel.",
-                    ),
-                ],
-            );
+            let asked = [
+                Run::plain("It connected from "),
+                Run::bold(&request.address),
+                Run::plain(
+                    ". Confirm only if its screen shows this same code. If you did not \
+                     start this, or the codes differ, cancel.",
+                ),
+            ];
+            let asking = [
+                Run::plain("Confirm that this code is also shown on "),
+                Run::bold(&request.name),
+                Run::plain(". If the codes differ, cancel: someone else may be on your network."),
+            ];
+            let body = if request.incoming { &asked } else { &asking };
+            text::rich(ui, typography::T_MODAL, p.text, body);
             code_box(ui, &request.code);
         });
         overlay::modal_footer(ui, |ui| {
@@ -456,7 +374,6 @@ mod tests {
 
     fn run(
         ctx: &Context,
-        view: &mut DiscoveryView,
         ws: &WorkspaceState,
         width: f32,
         events: Vec<eframe::egui::Event>,
@@ -475,24 +392,24 @@ mod tests {
                     .layout(Layout::top_down(Align::Min)),
             );
             col.set_width(width);
-            intent = show(&mut col, view, ws);
+            intent = show(&mut col, ws);
         });
         out.textures_delta.clear();
         (out, intent)
     }
 
-    fn texts_of(view: &mut DiscoveryView, ws: &WorkspaceState, width: f32) -> Vec<String> {
+    fn texts_of(ws: &WorkspaceState, width: f32) -> Vec<String> {
         let ctx = ctx();
-        run(&ctx, view, ws, width, vec![]);
-        let (out, _) = run(&ctx, view, ws, width, vec![]);
+        run(&ctx, ws, width, vec![]);
+        let (out, _) = run(&ctx, ws, width, vec![]);
         let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
         texts(&s).into_iter().map(|(t, _)| t).collect()
     }
 
-    fn shapes(view: &mut DiscoveryView, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+    fn shapes(ws: &WorkspaceState, width: f32) -> Vec<Shape> {
         let ctx = ctx();
-        run(&ctx, view, ws, width, vec![]);
-        let (out, _) = run(&ctx, view, ws, width, vec![]);
+        run(&ctx, ws, width, vec![]);
+        let (out, _) = run(&ctx, ws, width, vec![]);
         out.shapes.into_iter().map(|c| c.shape).collect()
     }
 
@@ -529,23 +446,19 @@ mod tests {
     }
 
     /// Clicks `at` on a settled page of `view`, and returns what the click asked for.
-    fn click(
-        view: &mut DiscoveryView,
-        ws: &WorkspaceState,
-        at: eframe::egui::Pos2,
-    ) -> Option<Intent> {
+    fn click(ws: &WorkspaceState, at: eframe::egui::Pos2) -> Option<Intent> {
         let ctx = ctx();
-        run(&ctx, view, ws, PAGE, vec![]);
-        run(&ctx, view, ws, PAGE, vec![]);
+        run(&ctx, ws, PAGE, vec![]);
+        run(&ctx, ws, PAGE, vec![]);
         let [a, b, c] = press(at);
-        run(&ctx, view, ws, PAGE, a);
-        run(&ctx, view, ws, PAGE, b);
-        run(&ctx, view, ws, PAGE, c).1
+        run(&ctx, ws, PAGE, a);
+        run(&ctx, ws, PAGE, b);
+        run(&ctx, ws, PAGE, c).1
     }
 
     /// The 32px buttons of the header row, left to right.
-    fn header_buttons(view: &mut DiscoveryView, ws: &WorkspaceState) -> Vec<Rect> {
-        let mut rs: Vec<Rect> = rects(&shapes(view, ws, PAGE))
+    fn header_buttons(ws: &WorkspaceState) -> Vec<Rect> {
+        let mut rs: Vec<Rect> = rects(&shapes(ws, PAGE))
             .into_iter()
             .map(|r| r.rect)
             .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.top() < 40.0)
@@ -557,8 +470,8 @@ mod tests {
 
     /// The small (28px) buttons of the page body, top to bottom then left to right: a
     /// found card's Pair device and Ignore.
-    fn body_buttons(view: &mut DiscoveryView, ws: &WorkspaceState) -> Vec<Rect> {
-        let mut rs: Vec<Rect> = rects(&shapes(view, ws, PAGE))
+    fn body_buttons(ws: &WorkspaceState) -> Vec<Rect> {
+        let mut rs: Vec<Rect> = rects(&shapes(ws, PAGE))
             .into_iter()
             .map(|r| r.rect)
             .filter(|r| (r.height() - 28.0).abs() <= 0.5)
@@ -574,20 +487,6 @@ mod tests {
     }
 
     // ---- behavior ----------------------------------------------------------
-
-    /// `pairing_code`: two 3-digit groups joined by a hyphen, 100 or more each, and a
-    /// new call draws a different code almost surely.
-    #[test]
-    fn the_pair_code_has_two_groups_of_three() {
-        let code = pairing_code();
-        let groups: Vec<&str> = code.split('-').collect();
-        assert_eq!(groups.len(), 2, "{code}");
-        for g in groups {
-            let n: u32 = g.parse().expect("digits");
-            assert!((100..=999).contains(&n), "{code}");
-        }
-        assert_ne!(pairing_code(), pairing_code().replace("284-617", "\u{0}"));
-    }
 
     /// The scan's caption follows its state, as the mockup's `state` computes it.
     #[test]
@@ -622,7 +521,9 @@ mod tests {
     #[test]
     fn pairing_and_ignoring_move_the_host() {
         let mut ws = ws();
-        let notice = ws.pair_device("f1").expect("paired");
+        assert_eq!(ws.start_pairing("f1"), None);
+        assert!(ws.state().pairing_request.is_some());
+        let notice = ws.answer_pairing(true).expect("paired");
         assert!(notice.text.contains("HOME-DESKTOP paired"));
         assert!(ws.state().found.iter().all(|f| f.id != "f1"));
         assert!(ws.state().devices.iter().any(|d| d.name == "HOME-DESKTOP"));
@@ -639,8 +540,7 @@ mod tests {
     #[test]
     fn the_idle_page_draws_its_state() {
         let ws = ws();
-        let view = &mut DiscoveryView::default();
-        let t = texts_of(view, ws.state(), PAGE);
+        let t = texts_of(ws.state(), PAGE);
         for label in [
             "Device Discovery",
             "Looks for MigrateX-compatible PCs on your local network. Discovery only \
@@ -664,8 +564,7 @@ mod tests {
     #[test]
     fn a_finished_scan_draws_the_found_cards() {
         let ws = scanned(ws());
-        let view = &mut DiscoveryView::default();
-        let t = texts_of(view, ws.state(), PAGE);
+        let t = texts_of(ws.state(), PAGE);
         for label in [
             "Scan again",
             "Scan finished",
@@ -705,14 +604,13 @@ mod tests {
         ws.start_discovery();
         let _ = ws.advance(4);
         let state = ws.state();
-        let view = &mut DiscoveryView::default();
-        let t = texts_of(view, state, PAGE);
+        let t = texts_of(state, PAGE);
         assert!(t.iter().any(|s| s == "Scanning the network\u{2026}"));
         assert!(t.iter().any(|s| s == "2 devices found so far"));
         assert!(t.iter().any(|s| s == "HOME-DESKTOP"));
         assert!(!t.iter().any(|s| s == "Unidentified host"), "not shown yet");
         assert!(
-            header_buttons(view, state).is_empty(),
+            header_buttons(state).is_empty(),
             "no scan button while running"
         );
     }
@@ -726,8 +624,7 @@ mod tests {
         ws.ignore_found("f1");
         ws.ignore_found("f2");
         ws.ignore_found("f3");
-        let view = &mut DiscoveryView::default();
-        let t = texts_of(view, ws.state(), PAGE);
+        let t = texts_of(ws.state(), PAGE);
         assert!(t.iter().any(|s| s == "Scan finished"));
         assert!(t.iter().any(|s| s == "0 devices not yet paired"));
         assert!(t.iter().any(|s| s
@@ -735,16 +632,15 @@ mod tests {
                      in Device Manager."));
     }
 
-    /// A host only known from its announcement is neither ready nor incompatible, and
-    /// cannot be paired: its dialog would show a code nothing else shows.
+    /// A host only known from its announcement is neither ready nor incompatible: the
+    /// pairing session is what finds out.
     #[test]
-    fn an_unchecked_host_cannot_be_paired() {
+    fn an_unchecked_host_can_be_paired() {
         let done = scanned(ws());
         let mut state = done.state().clone();
         state.found.truncate(1);
         state.found[0].compatible = None;
-        let view = &mut DiscoveryView::default();
-        let t = texts_of(view, &state, PAGE);
+        let t = texts_of(&state, PAGE);
         assert!(t.iter().any(|s| s == "Not checked"), "{t:?}");
         assert!(
             t.iter()
@@ -754,10 +650,9 @@ mod tests {
             !t.iter()
                 .any(|s| s == "MigrateX ready" || s == "Not compatible")
         );
-        let row = body_buttons(view, &state);
-        let intent = click(view, &state, row[0].center());
-        assert_eq!(intent, None);
-        assert!(view.pair.is_none(), "the dialog did not open");
+        let row = body_buttons(&state);
+        let intent = click(&state, row[0].center());
+        assert_eq!(intent, Some(Intent::StartPairing("f1".to_owned())));
     }
 
     #[test]
@@ -766,7 +661,7 @@ mod tests {
         let mut state = done.state().clone();
         state.found.clear();
         state.found_nothing = true;
-        let t = texts_of(&mut DiscoveryView::default(), &state, PAGE);
+        let t = texts_of(&state, PAGE);
         assert!(
             t.iter()
                 .any(|s| s.starts_with("No device announced itself")),
@@ -780,8 +675,7 @@ mod tests {
     #[test]
     fn the_page_paints_the_mockup_boxes() {
         let ws = scanned(ws());
-        let view = &mut DiscoveryView::default();
-        let s = shapes(view, ws.state(), PAGE);
+        let s = shapes(ws.state(), PAGE);
         let rs = rects(&s);
         let tiles = rs
             .iter()
@@ -808,15 +702,14 @@ mod tests {
     fn the_header_and_empty_actions_reach_the_shell() {
         let idle = ws();
         let state = idle.state();
-        let view = &mut DiscoveryView::default();
-        let buttons = header_buttons(view, state);
+        let buttons = header_buttons(state);
         assert_eq!(buttons.len(), 1, "idle has one scan button");
-        let intent = click(view, state, buttons[0].center());
+        let intent = click(state, buttons[0].center());
         assert_eq!(intent, Some(Intent::StartDiscovery));
         // The empty state's button goes to the manager.
-        let body = body_buttons(view, state);
+        let body = body_buttons(state);
         assert_eq!(body.len(), 1, "idle has Open Device Manager only");
-        let intent = click(view, state, body[0].center());
+        let intent = click(state, body[0].center());
         assert_eq!(
             intent,
             Some(Intent::Go(Route::new(Page::Devices, "manager")))
@@ -824,9 +717,9 @@ mod tests {
         // Done, the header button reads Scan again and starts the scan over.
         let done = scanned(ws());
         let state = done.state();
-        let buttons = header_buttons(view, state);
+        let buttons = header_buttons(state);
         assert_eq!(buttons.len(), 1, "done has one scan button");
-        let intent = click(view, state, buttons[0].center());
+        let intent = click(state, buttons[0].center());
         assert_eq!(intent, Some(Intent::StartDiscovery));
     }
 
@@ -834,41 +727,56 @@ mod tests {
     #[test]
     fn the_found_switch_asks_the_shell() {
         let mut ws = ws();
-        let view = &mut DiscoveryView::default();
         for on in [true, false] {
-            let switch = rects(&shapes(view, ws.state(), PAGE))
+            let switch = rects(&shapes(ws.state(), PAGE))
                 .into_iter()
                 .map(|r| r.rect)
                 .find(|r| (r.width() - 36.0).abs() < 0.5 && (r.height() - 20.0).abs() < 0.5)
                 .expect("switch");
-            let intent = click(view, ws.state(), switch.center());
+            let intent = click(ws.state(), switch.center());
             assert_eq!(intent, Some(Intent::SetDiscoverable(on)));
             ws.set_discoverable(on);
         }
     }
 
-    /// A found card's Ignore drops the host; its Pair device opens the dialog, whose
-    /// buttons close it or ask the shell to pair. The incompatible host cannot pair.
+    /// A found card's Ignore drops the host; its Pair device asks the shell to start.
+    /// The incompatible host cannot pair.
     #[test]
     fn the_card_actions_reach_the_shell() {
         let done = scanned(ws());
         let state = done.state();
-        let view = &mut DiscoveryView::default();
         // The first card's row: Pair device, then Ignore.
-        let row: Vec<Rect> = body_buttons(view, state).into_iter().take(2).collect();
+        let row: Vec<Rect> = body_buttons(state).into_iter().take(2).collect();
         assert_eq!(row.len(), 2, "Pair device and Ignore");
-        let intent = click(view, state, row[1].center());
+        let intent = click(state, row[1].center());
         assert_eq!(intent, Some(Intent::IgnoreFound("f1".to_owned())));
-        // Pairing opens the dialog with a code of the mockup's shape.
-        let intent = click(view, state, row[0].center());
-        assert_eq!(intent, None);
-        let Some((id, code)) = view.pair.clone() else {
-            panic!("the pair dialog did not open");
-        };
-        assert_eq!(id, "f1");
-        assert_eq!(code.split('-').count(), 2);
-        let t = texts_of(view, state, PAGE);
-        assert!(t.iter().any(|s| s == "Pair HOME-DESKTOP"));
+        let intent = click(state, row[0].center());
+        assert_eq!(intent, Some(Intent::StartPairing("f1".to_owned())));
+        // Six small buttons, row by row: the third card's Pair device is the 5th.
+        let rows = body_buttons(state);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(click(state, rows[4].center()), None, "incompatible");
+    }
+
+    /// The dialog for the user's own request, as the mockup words it, with the sample's
+    /// three-digit groups; refusing pairs nothing.
+    #[test]
+    fn the_sample_pairing_shows_a_code_and_joins_only_when_confirmed() {
+        let mut ws = scanned(ws());
+        ws.start_pairing("f1");
+        let request = ws.state().pairing_request.clone().expect("request");
+        let groups: Vec<u32> = request
+            .code
+            .split('-')
+            .map(|g| g.parse().expect("digits"))
+            .collect();
+        assert_eq!(groups.len(), 2, "{}", request.code);
+        assert!(groups.iter().all(|g| (100..=999).contains(g)));
+        let t: Vec<String> = texts(&dialog(&request))
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert!(t.iter().any(|s| s == "Pair HOME-DESKTOP"), "{t:?}");
         assert!(t.iter().any(|s| s.starts_with(
             "Confirm that this code is also shown on HOME-DESKTOP. If the codes \
                  differ, cancel:"
@@ -876,44 +784,28 @@ mod tests {
         assert!(t.iter().any(|s| s
             == "After pairing, the device is trusted for migrations. You \
                      can remove trust at any time."));
-        assert!(t.iter().any(|s| s == &code), "the code shows");
-        // Codes match, pair asks the shell and closes the dialog. The dialog's wide
-        // 32px buttons sit far below the page; the tiles are 32px square.
-        let mut buttons: Vec<Rect> = rects(&shapes(view, state, PAGE))
-            .into_iter()
-            .map(|r| r.rect)
-            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.width() > 80.0 && r.top() > 1000.0)
-            .collect();
-        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        buttons.dedup();
-        assert_eq!(buttons.len(), 2, "the dialog's two buttons");
-        let intent = click(view, state, buttons[1].center());
-        assert_eq!(intent, Some(Intent::PairDevice("f1".to_owned())));
-        assert!(view.pair.is_none(), "pairing closed the dialog");
-        // Codes differ, cancel only closes.
-        let intent = click(view, state, row[0].center());
-        assert_eq!(intent, None);
-        let mut buttons: Vec<Rect> = rects(&shapes(view, state, PAGE))
-            .into_iter()
-            .map(|r| r.rect)
-            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.width() > 80.0 && r.top() > 1000.0)
-            .collect();
-        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        buttons.dedup();
-        let intent = click(view, state, buttons[0].center());
-        assert_eq!(intent, None);
-        assert!(view.pair.is_none(), "cancel closed the dialog");
-        // The incompatible host's Pair device is disabled: clicking it does nothing.
-        let done = scanned(ws());
-        let state = done.state();
-        let view = &mut DiscoveryView::default();
-        // Six small buttons, row by row: the third card's Pair device is the 5th.
-        let rows = body_buttons(view, state);
-        assert_eq!(rows.len(), 6);
-        let pair = rows[4].center();
-        let intent = click(view, state, pair);
-        assert_eq!(intent, None);
-        assert!(view.pair.is_none(), "a blocked host cannot open the dialog");
+        assert!(t.iter().any(|s| s == &request.code), "the code shows");
+
+        assert_eq!(ws.answer_pairing(false), None);
+        assert!(ws.state().found.iter().any(|f| f.id == "f1"));
+    }
+
+    /// The settled shapes of the pairing dialog alone.
+    fn dialog(request: &PairingRequest) -> Vec<Shape> {
+        let ctx = ctx();
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                pairing_dialog(ui, request);
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|c| c.shape).collect();
+        }
+        shapes
     }
 
     fn assert_boxes(what: &str, shapes: &[Shape], boxes: &[[f32; 4]]) {
@@ -934,11 +826,10 @@ mod tests {
     /// boxes to 0.1.
     #[test]
     fn discovery_states_match_edge() {
-        let view = &mut DiscoveryView::default();
         let idle = ws();
         assert_boxes(
             "idle",
-            &shapes(view, idle.state(), PAGE),
+            &shapes(idle.state(), PAGE),
             &[
                 [0.0, 74.0, 1152.0, 86.0],
                 [17.0, 93.0, 32.0, 32.0],
@@ -951,7 +842,7 @@ mod tests {
         let _ = running.advance(4);
         assert_boxes(
             "running",
-            &shapes(view, running.state(), PAGE),
+            &shapes(running.state(), PAGE),
             &[
                 [0.0, 180.0, 568.0, 220.0],
                 [17.0, 199.0, 32.0, 32.0],
@@ -961,7 +852,7 @@ mod tests {
         let done = scanned(ws());
         assert_boxes(
             "done",
-            &shapes(view, done.state(), PAGE),
+            &shapes(done.state(), PAGE),
             &[
                 // The row stretches to the blocked card's height.
                 [0.0, 180.0, 373.33, 278.0],
@@ -976,11 +867,11 @@ mod tests {
         }
         assert_boxes(
             "all handled",
-            &shapes(view, handled.state(), PAGE),
+            &shapes(handled.state(), PAGE),
             &[[0.0, 200.0, 1152.0, 44.0]],
         );
         // `.t-mono`: the address in 12px.
-        let s = shapes(view, done.state(), PAGE);
+        let s = shapes(done.state(), PAGE);
         let address = crate::ui::pages::test_support::text(&s, "192.168.1.58");
         assert!((address.width() - 86.41).abs() <= 0.5, "{address:?}");
     }
@@ -989,11 +880,12 @@ mod tests {
     /// heights differ), and the code centered in its box as CSS centers it.
     #[test]
     fn the_pair_dialog_matches_edge() {
-        let done = scanned(ws());
-        let view = &mut DiscoveryView {
-            pair: Some(("f1".to_owned(), "284-617".to_owned())),
-        };
-        let s = shapes(view, done.state(), PAGE);
+        let s = dialog(&PairingRequest {
+            name: "HOME-DESKTOP".to_owned(),
+            address: "192.168.1.58".to_owned(),
+            code: "284-617".to_owned(),
+            incoming: false,
+        });
         let modal = rects(&s)
             .into_iter()
             .map(|r| r.rect)
