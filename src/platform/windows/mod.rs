@@ -10,11 +10,12 @@ mod system;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::domain::entities::device_capabilities::DeviceCapabilities;
 use crate::domain::entities::inventory::{ApplicationInfo, EnvironmentComponent};
 use crate::domain::entities::scan_snapshot::{Findings, Fingerprint, ScanArea};
-use crate::platform::abstraction::{PlatformAdapter, PlatformCapability, PlatformError};
+use crate::platform::abstraction::{LocalTime, PlatformAdapter, PlatformCapability, PlatformError};
 
 use registry::RegistryError;
 
@@ -33,7 +34,8 @@ impl PlatformAdapter for WindowsAdapter {
             | PlatformCapability::CollectDiagnostics
             | PlatformCapability::MeasureFreeSpace
             | PlatformCapability::LocateDataFolder
-            | PlatformCapability::LocateDocumentsFolder => true,
+            | PlatformCapability::LocateDocumentsFolder
+            | PlatformCapability::LocalTime => true,
         }
     }
 
@@ -76,6 +78,13 @@ impl PlatformAdapter for WindowsAdapter {
     /// state belong to this computer, and a roaming profile would copy them to others.
     fn data_folder(&self) -> Result<PathBuf, PlatformError> {
         data_folder_in(std::env::var_os("LOCALAPPDATA"))
+    }
+
+    fn local_time(&self, at: SystemTime) -> Result<LocalTime, PlatformError> {
+        system::local_time(at, None).ok_or_else(|| PlatformError::Failed {
+            capability: PlatformCapability::LocalTime,
+            message: "Windows could not convert the time".to_owned(),
+        })
     }
 
     fn documents_folder(&self) -> Result<PathBuf, PlatformError> {
@@ -168,6 +177,20 @@ fn describe(error: RegistryError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads only this computer's time zone.
+    #[test]
+    fn the_adapter_gives_local_time() {
+        let adapter: &dyn PlatformAdapter = &WindowsAdapter;
+        assert!(adapter.supports(PlatformCapability::LocalTime));
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_211_200);
+        let local = adapter.local_time(at).expect("converted");
+        // Every zone is within a day of UTC.
+        assert!(matches!(
+            (local.year, local.month, local.day),
+            (2025, 12, 31) | (2026, 1, 1)
+        ));
+    }
 
     /// Reads the host's known folders, so it runs only when asked for.
     #[test]

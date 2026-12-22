@@ -1,5 +1,5 @@
 //! System information through `windows-sys`: physical memory, fixed drives, display
-//! adapters, and the documents folder. One of the files allowed to contain `unsafe` code (ADR 0003,
+//! adapters, the documents folder, and local time. One of the files allowed to contain `unsafe` code (ADR 0003,
 //! amended). Every call here only queries (`SPEC.md` §6), except the one broadcast
 //! that tells running programs the environment changed after a restore (ADR 0005).
 #![expect(
@@ -11,14 +11,21 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Time::{
+    FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION,
+};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+use crate::platform::abstraction::LocalTime;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -55,6 +62,40 @@ pub fn documents_folder() -> Option<PathBuf> {
     // SAFETY: the API says to free `text` whether or not it succeeded; null is allowed.
     unsafe { CoTaskMemFree(text.cast()) };
     folder
+}
+
+/// `at` as the clock of `zone` shows it; with no zone, this computer's. `None` for a
+/// time before 1970 or one Windows cannot convert.
+pub fn local_time(at: SystemTime, zone: Option<&TIME_ZONE_INFORMATION>) -> Option<LocalTime> {
+    // A FILETIME counts 100 ns intervals from 1601, this many seconds before 1970.
+    const BEFORE_UNIX_EPOCH: u64 = 11_644_473_600;
+    let since = at.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let ticks = since
+        .checked_add(BEFORE_UNIX_EPOCH)?
+        .checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: (ticks & u64::from(u32::MAX)) as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    // SAFETY: `file` is readable and `utc` writable.
+    if unsafe { FileTimeToSystemTime(&file, &mut utc) } == 0 {
+        return None;
+    }
+    let mut local = SYSTEMTIME::default();
+    let zone = zone.map_or(ptr::null(), ptr::from_ref);
+    // SAFETY: `zone` is null, meaning the current time zone, or a live structure; `utc`
+    // is initialised and `local` writable.
+    if unsafe { SystemTimeToTzSpecificLocalTime(zone, &utc, &mut local) } == 0 {
+        return None;
+    }
+    Some(LocalTime {
+        year: local.wYear,
+        month: u8::try_from(local.wMonth).ok()?,
+        day: u8::try_from(local.wDay).ok()?,
+        hour: u8::try_from(local.wHour).ok()?,
+        minute: u8::try_from(local.wMinute).ok()?,
+    })
 }
 
 /// The bitmask of available drive letters (`GetLogicalDrives`). `None` if the call
@@ -198,6 +239,31 @@ fn until_nul(units: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_time_is_shown_on_the_zones_clock() {
+        use std::time::Duration;
+        // 5 h 45 min ahead of UTC, as in Nepal, so that using this computer's zone instead
+        // shows. A bias is UTC minus local time.
+        let kathmandu = TIME_ZONE_INFORMATION {
+            Bias: -345,
+            ..TIME_ZONE_INFORMATION::default()
+        };
+        // 2025-12-31 20:00:59 UTC: already next year there.
+        let at = UNIX_EPOCH + Duration::from_secs(1_767_211_259);
+        assert_eq!(
+            local_time(at, Some(&kathmandu)),
+            Some(LocalTime {
+                year: 2026,
+                month: 1,
+                day: 1,
+                hour: 1,
+                minute: 45,
+            })
+        );
+        assert_eq!(local_time(UNIX_EPOCH - Duration::from_secs(1), None), None);
+        assert!(local_time(at, None).is_some(), "this computer's zone");
+    }
 
     #[test]
     fn until_nul_does_not_trust_termination() {
