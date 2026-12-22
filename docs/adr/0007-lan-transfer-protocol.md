@@ -1,0 +1,41 @@
+# ADR 0007: LAN Transfer Protocol
+
+- Status: Accepted (owner, 2026-12-22, `QUESTIONS.md` Q-019). Framing and one-stream transfer implemented 2026-12-23 in `src/infrastructure/networking/transfer.rs`.
+- Date: 2026-12-23
+
+## Context
+
+`SPEC.md` names LAN, Wi-Fi and Direct PC-to-PC transfer with pause and resume, and `SECURITY.md` requires protocol messages to be validated, but no document specifies a protocol. The pinned, mutual TLS 1.3 channel and pairing exist.
+
+## Decision
+
+**Channel.** The pinned TLS 1.3 channel (`secure_channel`). Only a paired device connects. The sender is the TLS client.
+
+**Frame.** A 4-byte big-endian body length, a 1-byte type, the body. The length does not count the type byte and is checked before the body is read.
+
+| Type | Frame | From | Body |
+|---|---|---|---|
+| 1 | offer | sender | `{"version":1,"name":…,"size":…,"sha256":…}` |
+| 2 | accept | receiver | `{"offset":…}` |
+| 3 | refuse | receiver | `{"reason":"version"\|"name"\|"too_large"}` |
+| 4 | data | sender | 1 byte to 1 MiB of the stream |
+| 5 | done | sender | `{}` |
+| 6 | result | receiver | `{"ok":true\|false}` |
+
+Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type, an oversized or empty data frame, or a frame out of order ends the session.
+
+**Order.** offer → accept or refuse → data… → done → result. The sender sends no data before `accept`: a TLS 1.3 client finishes its handshake before the server has checked its certificate. Only `result` with `ok` true means the transfer happened; a closed connection does not.
+
+**Stream.** The protocol moves one byte stream with one size and one SHA-256. A package is a folder, so it travels as one stream: a size-capped table of its files (path and size) followed by their contents in that order. The receiver unpacks into a staging folder in the package store, validates it, and renames it to a new `<name>.mxpkg`, never over an existing one.
+
+**Resume.** The receiver writes to `<sha256>.part`, named from the validated digest and never from the peer's name. On a repeated offer it answers with the length it holds; the whole file, those bytes included, is hashed once it is complete. A stream whose hash does not match is deleted, so a retry starts clean. It flushes to disk and renames to `<sha256>.stream` before answering `ok`.
+
+**Time limits.** One deadline for the handshake and the offer; after that, an idle limit per read and write, since a large package takes as long as it takes. The sender's wait for the result grows with the size, because the receiver reads the whole file back first.
+
+**Listener (not yet built).** The destination listens on port 47823 only while the user has chosen to receive, accepts paired fingerprints only, one transfer at a time. A received package is never restored without the usual approval.
+
+## Consequences
+
+- No new crate.
+- Only the sensitive entries of a package are encrypted (`SECURITY.md` §6.1). TLS protects the rest on the wire; on disk the received stream holds it as readably as the package folder on the source already does.
+- Not built yet: packing and unpacking, the listener and its control, bandwidth limit, pause.

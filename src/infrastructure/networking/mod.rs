@@ -14,3 +14,13 @@ pub mod pairing_session;
 
 // Answering, and probing, a paired device over the pinned channel (roadmap item 4).
 pub mod presence;
+
+// Moving a stream to a paired device (`docs/adr/0007-lan-transfer-protocol.md`).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the receive listener and the transfer step use it in later slices"
+    )
+)]
+pub mod transfer;

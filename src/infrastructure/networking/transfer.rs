@@ -1,0 +1,688 @@
+//! Moving one byte stream to a paired device over the pinned channel (roadmap item 11,
+//! `docs/adr/0007-lan-transfer-protocol.md`).
+//!
+//! The receiver trusts nothing it is told: frame lengths are bounded before they are
+//! read, control frames are parsed strictly, the file is named from the validated digest
+//! and kept only when its bytes match it.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use super::pairing_session::readable;
+use super::presence::Deadline;
+
+/// The handshake and the offer, together, and each step of the answer.
+pub const OFFER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one read or write of the transfer may stall.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+const VERSION: u64 = 1;
+const MAX_DATA: usize = 1024 * 1024;
+const MAX_CONTROL: usize = 4096;
+const CHUNK: usize = 64 * 1024;
+/// A cautious rate for the receiver to flush and hash the whole stream before it answers.
+const CHECK_BYTES_PER_SECOND: u64 = 20 * 1024 * 1024;
+const MAX_NAME: usize = 100;
+/// The name handed to rustls. The pinned verifier never reads it.
+const PEER_NAME: &str = "migratex.transfer";
+
+const OFFER: u8 = 1;
+const ACCEPT: u8 = 2;
+const REFUSE: u8 = 3;
+const DATA: u8 = 4;
+const DONE: u8 = 5;
+const RESULT: u8 = 6;
+
+struct Offer {
+    version: u64,
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+impl Offer {
+    fn body(&self) -> Value {
+        json!({
+            "version": self.version,
+            "name": self.name,
+            "size": self.size,
+            "sha256": self.sha256,
+        })
+    }
+
+    fn parse(body: &[u8]) -> Result<Self, TransferError> {
+        let map = object(body, &["version", "name", "size", "sha256"])?;
+        Ok(Self {
+            version: number(&map, "version")?,
+            name: text(&map, "name")?,
+            size: number(&map, "size")?,
+            sha256: text(&map, "sha256")?,
+        })
+    }
+}
+
+/// Why the receiver would not take an offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Version,
+    Name,
+    TooLarge,
+}
+
+impl Refusal {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Version, "version"),
+        (Self::Name, "name"),
+        (Self::TooLarge, "too_large"),
+    ];
+
+    fn body(self) -> Value {
+        let word = Self::ALL.iter().find(|(r, _)| *r == self).map(|(_, w)| w);
+        json!({ "reason": word })
+    }
+
+    fn parse(body: &[u8]) -> Result<Self, TransferError> {
+        let word = text(&object(body, &["reason"])?, "reason")?;
+        let known = Self::ALL.iter().find(|(_, w)| *w == word);
+        known.map(|(r, _)| *r).ok_or(MALFORMED)
+    }
+}
+
+const MALFORMED: TransferError = TransferError::Protocol("a malformed message");
+
+/// A control body: a JSON object with exactly the keys `keys`.
+fn object(body: &[u8], keys: &[&str]) -> Result<Map<String, Value>, TransferError> {
+    match serde_json::from_slice(body) {
+        Ok(Value::Object(map))
+            if map.len() == keys.len() && keys.iter().all(|k| map.contains_key(*k)) =>
+        {
+            Ok(map)
+        }
+        _ => Err(MALFORMED),
+    }
+}
+
+fn number(map: &Map<String, Value>, key: &str) -> Result<u64, TransferError> {
+    map.get(key).and_then(Value::as_u64).ok_or(MALFORMED)
+}
+
+fn text(map: &Map<String, Value>, key: &str) -> Result<String, TransferError> {
+    let value = map.get(key).and_then(Value::as_str);
+    value.map(str::to_owned).ok_or(MALFORMED)
+}
+
+#[derive(Debug)]
+pub enum TransferError {
+    /// The connection or a file failed, or the peer was not the paired device.
+    Io(io::Error),
+    /// The peer did not follow the protocol.
+    Protocol(&'static str),
+    Refused(Refusal),
+    /// What arrived is not what was offered; it was not kept.
+    Corrupt,
+}
+
+impl std::fmt::Display for TransferError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Protocol(what) => write!(f, "the other PC sent {what}"),
+            Self::Refused(Refusal::Version) => f.write_str("the other PC runs another version"),
+            Self::Refused(Refusal::Name) => f.write_str("the other PC refused the name"),
+            Self::Refused(Refusal::TooLarge) => f.write_str("the other PC has no room for it"),
+            Self::Corrupt => f.write_str("the data did not arrive as it was sent"),
+        }
+    }
+}
+
+impl std::error::Error for TransferError {}
+
+impl From<io::Error> for TransferError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// A stream that arrived whole and matched its digest.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Received {
+    pub path: PathBuf,
+    /// The sender's name for it, for display.
+    pub name: String,
+}
+
+fn write_frame(to: &mut impl Write, kind: u8, body: &[u8]) -> io::Result<()> {
+    let length = u32::try_from(body.len()).map_err(io::Error::other)?;
+    let mut header = [0; 5];
+    header[..4].copy_from_slice(&length.to_be_bytes());
+    header[4] = kind;
+    to.write_all(&header)?;
+    to.write_all(body)?;
+    to.flush()
+}
+
+fn write_control(to: &mut impl Write, kind: u8, body: Value) -> io::Result<()> {
+    write_frame(to, kind, body.to_string().as_bytes())
+}
+
+/// One frame's type and body, its length checked against what that type may hold.
+fn read_frame(from: &mut impl Read) -> Result<(u8, Vec<u8>), TransferError> {
+    let mut header = [0; 5];
+    from.read_exact(&mut header)?;
+    let [a, b, c, d, kind] = header;
+    let length = u32::from_be_bytes([a, b, c, d]) as usize;
+    let most = match kind {
+        DATA => MAX_DATA,
+        OFFER..=RESULT => MAX_CONTROL,
+        _ => return Err(TransferError::Protocol("an unknown message")),
+    };
+    if length > most || (kind == DATA && length == 0) {
+        return Err(TransferError::Protocol("a message of the wrong size"));
+    }
+    let mut body = vec![0; length];
+    from.read_exact(&mut body)?;
+    Ok((kind, body))
+}
+
+/// The length and SHA-256, in lowercase hex, of what `from` still holds.
+fn digest(from: &mut impl Read) -> io::Result<(u64, String)> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; CHUNK];
+    let mut size = 0u64;
+    loop {
+        let read = from.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    let hex = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((size, hex))
+}
+
+/// Sends the file at `path` as `name` to the pinned device of `config`
+/// (`secure_channel::client_config`). Succeeds only when the receiver says it holds the
+/// whole, matching stream. A repeated call resumes where an interrupted one stopped.
+pub fn send(
+    peer: SocketAddr,
+    config: Arc<ClientConfig>,
+    path: &Path,
+    name: &str,
+) -> Result<(), TransferError> {
+    let mut file = File::open(path)?;
+    let (size, sha256) = digest(&mut file)?;
+    let stream = TcpStream::connect_timeout(&peer, OFFER_TIMEOUT)?;
+    // Reading and writing are bounded per operation from here: data takes its time.
+    stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
+    stream.set_write_timeout(Some(IDLE_TIMEOUT))?;
+    let server = ServerName::try_from(PEER_NAME).map_err(io::Error::other)?;
+    let connection = ClientConnection::new(config, server).map_err(io::Error::other)?;
+    let mut tls = StreamOwned::new(connection, stream);
+
+    let offer = Offer {
+        version: VERSION,
+        name: name.to_owned(),
+        size,
+        sha256,
+    };
+    write_control(&mut tls, OFFER, offer.body())?;
+    let offset = match read_frame(&mut tls)? {
+        (ACCEPT, body) => number(&object(&body, &["offset"])?, "offset")?,
+        (REFUSE, body) => return Err(TransferError::Refused(Refusal::parse(&body)?)),
+        _ => return Err(TransferError::Protocol("a message out of order")),
+    };
+    if offset > size {
+        return Err(TransferError::Protocol("an offset past the end"));
+    }
+
+    file.seek(SeekFrom::Start(offset))?;
+    let mut rest = file.take(size - offset);
+    let mut buffer = vec![0; CHUNK];
+    loop {
+        let read = rest.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        write_frame(&mut tls, DATA, &buffer[..read])?;
+    }
+    write_control(&mut tls, DONE, json!({}))?;
+    tls.sock.set_read_timeout(Some(check_time(size)))?;
+    match read_frame(&mut tls)? {
+        (RESULT, body) => match object(&body, &["ok"])?.get("ok") {
+            Some(Value::Bool(true)) => Ok(()),
+            Some(Value::Bool(false)) => Err(TransferError::Corrupt),
+            _ => Err(MALFORMED),
+        },
+        _ => Err(TransferError::Protocol("a message out of order")),
+    }
+}
+
+/// How long the sender waits for the result: the receiver reads all of it back first.
+fn check_time(size: u64) -> Duration {
+    IDLE_TIMEOUT + Duration::from_secs(size / CHECK_BYTES_PER_SECOND)
+}
+
+/// Takes one transfer on an accepted connection into `folder`. `config` is
+/// `secure_channel::server_config`, so only a paired device gets this far. At most
+/// `room` more bytes are written.
+pub fn receive(
+    stream: TcpStream,
+    config: Arc<ServerConfig>,
+    folder: &Path,
+    room: u64,
+) -> Result<Received, TransferError> {
+    let socket = Deadline::new(stream, OFFER_TIMEOUT)?;
+    let connection = ServerConnection::new(config).map_err(io::Error::other)?;
+    let mut tls = StreamOwned::new(connection, socket);
+    let offer: Offer = match read_frame(&mut tls)? {
+        (OFFER, body) => Offer::parse(&body)?,
+        _ => return Err(TransferError::Protocol("a message out of order")),
+    };
+    // The offer arrived in time: from here each operation has its own limit.
+    tls.sock.relax(IDLE_TIMEOUT);
+
+    let digest_is_valid = offer.sha256.len() == 64
+        && offer
+            .sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if !digest_is_valid {
+        return Err(TransferError::Protocol("a malformed digest"));
+    }
+    let part = folder.join(format!("{}.part", offer.sha256));
+    let held = held_bytes(&part, offer.size)?;
+    let refusal = if offer.version != VERSION {
+        Some(Refusal::Version)
+    } else if offer.name.chars().count() > MAX_NAME
+        || readable(&offer.name).as_deref() != Some(offer.name.as_str())
+    {
+        Some(Refusal::Name)
+    } else if offer.size - held > room {
+        Some(Refusal::TooLarge)
+    } else {
+        None
+    };
+    if let Some(reason) = refusal {
+        write_control(&mut tls, REFUSE, reason.body())?;
+        close(&mut tls);
+        return Err(TransferError::Refused(reason));
+    }
+
+    let mut file = OpenOptions::new().append(true).create(true).open(&part)?;
+    write_control(&mut tls, ACCEPT, json!({ "offset": held }))?;
+    let mut length = held;
+    loop {
+        match read_frame(&mut tls)? {
+            (DATA, body) => {
+                length += body.len() as u64;
+                if length > offer.size {
+                    drop(file);
+                    fs::remove_file(&part)?;
+                    return Err(TransferError::Protocol("more data than it offered"));
+                }
+                file.write_all(&body)?;
+            }
+            (DONE, body) => {
+                object(&body, &[])?;
+                break;
+            }
+            _ => return Err(TransferError::Protocol("a message out of order")),
+        }
+    }
+    if length != offer.size {
+        return Err(TransferError::Protocol("less data than it offered"));
+    }
+    file.sync_all()?;
+    drop(file);
+
+    if digest(&mut File::open(&part)?)?.1 != offer.sha256 {
+        fs::remove_file(&part)?;
+        write_control(&mut tls, RESULT, json!({ "ok": false }))?;
+        close(&mut tls);
+        return Err(TransferError::Corrupt);
+    }
+    let path = folder.join(format!("{}.stream", offer.sha256));
+    fs::rename(&part, &path)?;
+    write_control(&mut tls, RESULT, json!({ "ok": true }))?;
+    close(&mut tls);
+    Ok(Received {
+        path,
+        name: offer.name,
+    })
+}
+
+/// How much of the stream is already held. Anything that cannot be its beginning is
+/// removed; a link is refused, not followed.
+fn held_bytes(part: &Path, size: u64) -> io::Result<u64> {
+    match fs::symlink_metadata(part) {
+        Ok(found) if !found.is_file() => Err(io::Error::other("the temporary file is not a file")),
+        Ok(found) if found.len() > size => fs::remove_file(part).map(|()| 0),
+        Ok(found) => Ok(found.len()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// Best effort: the answer is already written.
+fn close(tls: &mut StreamOwned<ServerConnection, Deadline>) {
+    tls.conn.send_close_notify();
+    let _ = tls.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::networking::secure_channel::{client_config, server_config};
+    use crate::infrastructure::security::device_identity::DeviceIdentity;
+    use std::net::TcpListener;
+    use std::thread::{self, JoinHandle};
+
+    struct Pair {
+        client: Arc<ClientConfig>,
+        server: Arc<ServerConfig>,
+    }
+
+    fn pair() -> Pair {
+        let sender = DeviceIdentity::generate("Source").expect("identity");
+        let receiver = DeviceIdentity::generate("Destination").expect("identity");
+        Pair {
+            client: Arc::new(client_config(&sender, receiver.device_id()).expect("client config")),
+            server: Arc::new(
+                server_config(&receiver, &[sender.device_id().clone()]).expect("server config"),
+            ),
+        }
+    }
+
+    type Outcomes = JoinHandle<Result<Received, TransferError>>;
+
+    /// Takes one connection into `folder`.
+    fn receiving(pair: &Pair, folder: &Path, room: u64) -> (SocketAddr, Outcomes) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let address = listener.local_addr().expect("address");
+        let (config, folder) = (pair.server.clone(), folder.to_owned());
+        let taken = thread::spawn(move || {
+            let (stream, _) = listener.accept()?;
+            receive(stream, config, &folder, room)
+        });
+        (address, taken)
+    }
+
+    /// Larger than several chunks, and no two chunks alike.
+    fn contents() -> Vec<u8> {
+        (0..CHUNK * 5 + 17).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn source(dir: &Path) -> PathBuf {
+        let path = dir.join("source");
+        fs::write(&path, contents()).expect("source");
+        path
+    }
+
+    fn sha() -> String {
+        digest(&mut contents().as_slice()).expect("digest").1
+    }
+
+    fn files(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .expect("folder")
+            .map(|e| e.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A TLS client that speaks the frames by hand.
+    fn raw(pair: &Pair, to: SocketAddr) -> StreamOwned<ClientConnection, TcpStream> {
+        let stream = TcpStream::connect(to).expect("connect");
+        stream
+            .set_read_timeout(Some(OFFER_TIMEOUT))
+            .expect("timeout");
+        let name = ServerName::try_from(PEER_NAME).expect("name");
+        let connection = ClientConnection::new(pair.client.clone(), name).expect("client");
+        StreamOwned::new(connection, stream)
+    }
+
+    fn offer(size: u64, sha256: &str) -> Offer {
+        Offer {
+            version: VERSION,
+            name: "Laptop".to_owned(),
+            size,
+            sha256: sha256.to_owned(),
+        }
+    }
+
+    fn accepted(tls: &mut StreamOwned<ClientConnection, TcpStream>) -> u64 {
+        let (kind, body) = read_frame(tls).expect("answer");
+        assert_eq!(kind, ACCEPT);
+        let accept = object(&body, &["offset"]).expect("accept");
+        number(&accept, "offset").expect("offset")
+    }
+
+    #[test]
+    fn a_stream_arrives_whole_under_its_digest() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        send(address, pair.client.clone(), &source(dir.path()), "Laptop").expect("sent");
+        let received = taken.join().expect("thread").expect("received");
+        assert_eq!(received.name, "Laptop");
+        assert_eq!(fs::read(&received.path).expect("file"), contents());
+        assert_eq!(files(into.path()), [format!("{}.stream", sha())]);
+    }
+
+    #[test]
+    fn an_interrupted_transfer_resumes_from_what_is_held() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let size = contents().len() as u64;
+
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        write_control(&mut tls, OFFER, offer(size, &sha()).body()).expect("offer");
+        assert_eq!(accepted(&mut tls), 0);
+        write_frame(&mut tls, DATA, &contents()[..CHUNK]).expect("data");
+        drop(tls);
+        assert!(taken.join().expect("thread").is_err());
+        assert_eq!(files(into.path()), [format!("{}.part", sha())]);
+
+        // Only the rest is wanted, and only the rest needs room.
+        let (address, taken) = receiving(&pair, into.path(), size - CHUNK as u64);
+        send(address, pair.client.clone(), &source(dir.path()), "Laptop").expect("resumed");
+        let received = taken.join().expect("thread").expect("received");
+        assert_eq!(fs::read(received.path).expect("file"), contents());
+    }
+
+    #[test]
+    fn a_wrong_partial_file_is_dropped_so_a_retry_starts_clean() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let part = into.path().join(format!("{}.part", sha()));
+        fs::write(&part, vec![0xFF; CHUNK]).expect("wrong bytes");
+
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let sent = send(address, pair.client.clone(), &source(dir.path()), "Laptop");
+        assert!(matches!(sent, Err(TransferError::Corrupt)), "{sent:?}");
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Corrupt)
+        ));
+        assert!(files(into.path()).is_empty());
+
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        send(address, pair.client.clone(), &source(dir.path()), "Laptop").expect("clean");
+        taken.join().expect("thread").expect("received");
+
+        // A part longer than the stream cannot be its beginning.
+        fs::write(&part, vec![0; contents().len() + 1]).expect("too long");
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        send(address, pair.client.clone(), &source(dir.path()), "Laptop").expect("replaced");
+        taken.join().expect("thread").expect("received");
+    }
+
+    #[test]
+    fn an_offer_without_room_or_with_a_disguised_name_is_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let long = "n".repeat(MAX_NAME + 1);
+        let size = contents().len() as u64;
+        for (name, room, why) in [
+            ("Laptop", size - 1, Refusal::TooLarge),
+            ("Lap\u{202e}top", u64::MAX, Refusal::Name),
+            ("", u64::MAX, Refusal::Name),
+            (long.as_str(), u64::MAX, Refusal::Name),
+        ] {
+            let (address, taken) = receiving(&pair, into.path(), room);
+            let sent = send(address, pair.client.clone(), &source(dir.path()), name);
+            assert!(
+                matches!(sent, Err(TransferError::Refused(r)) if r == why),
+                "{name:?}: {sent:?}"
+            );
+            assert!(taken.join().expect("thread").is_err());
+        }
+        assert!(files(into.path()).is_empty());
+    }
+
+    #[test]
+    fn a_peer_that_breaks_the_protocol_leaves_nothing_kept() {
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let digest = sha();
+
+        // A digest that is a path, another version, and data before the offer. Each
+        // client stays open until the receiver has answered for itself.
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        write_control(&mut tls, OFFER, offer(1, "../../evil").body()).expect("offer");
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Protocol("a malformed digest"))
+        ));
+
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        let newer = Offer {
+            version: VERSION + 1,
+            ..offer(1, &digest)
+        };
+        write_control(&mut tls, OFFER, newer.body()).expect("offer");
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Refused(Refusal::Version))
+        ));
+
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        write_frame(&mut tls, DATA, &[1]).expect("data first");
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Protocol("a message out of order"))
+        ));
+
+        // More than was offered.
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        write_control(&mut tls, OFFER, offer(4, &digest).body()).expect("offer");
+        accepted(&mut tls);
+        write_frame(&mut tls, DATA, &[0; 5]).expect("data");
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Protocol("more data than it offered"))
+        ));
+
+        // Done too soon.
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        write_control(&mut tls, OFFER, offer(4, &digest).body()).expect("offer");
+        accepted(&mut tls);
+        write_control(&mut tls, DONE, json!({})).expect("done");
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Protocol("less data than it offered"))
+        ));
+        // The empty part it began stays: it is a beginning of anything.
+        assert_eq!(files(into.path()), [format!("{digest}.part")]);
+    }
+
+    #[test]
+    fn the_wait_for_the_result_grows_with_the_size() {
+        assert_eq!(check_time(0), IDLE_TIMEOUT);
+        let ten_gigabytes = 10 * 1024 * 1024 * 1024;
+        assert_eq!(
+            check_time(ten_gigabytes),
+            IDLE_TIMEOUT + Duration::from_secs(512)
+        );
+    }
+
+    #[test]
+    fn a_frame_is_bounded_before_its_body_is_read() {
+        let frame = |length: u32, kind: u8| {
+            let mut bytes = length.to_be_bytes().to_vec();
+            bytes.push(kind);
+            read_frame(&mut bytes.as_slice())
+        };
+        for (length, kind) in [
+            (MAX_DATA as u32 + 1, DATA),
+            (0, DATA),
+            (MAX_CONTROL as u32 + 1, OFFER),
+            (u32::MAX, RESULT),
+            (1, 0),
+            (1, RESULT + 1),
+        ] {
+            assert!(
+                matches!(frame(length, kind), Err(TransferError::Protocol(_))),
+                "{length} {kind}"
+            );
+        }
+        // Within bounds, the body is what is missing.
+        assert!(matches!(frame(1, DATA), Err(TransferError::Io(_))));
+        for body in [
+            &br#"{"offset":1,"more":2}"#[..],
+            br#"{"other":1}"#,
+            br#"[1]"#,
+            b"",
+        ] {
+            assert!(object(body, &["offset"]).is_err(), "{body:?}");
+        }
+        assert!(Refusal::parse(br#"{"reason":"because"}"#).is_err());
+    }
+
+    #[test]
+    fn a_device_that_is_not_paired_sends_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let stranger = DeviceIdentity::generate("Stranger").expect("identity");
+        let member = DeviceIdentity::generate("Member").expect("identity");
+        let receiver = DeviceIdentity::generate("Destination").expect("identity");
+        // The stranger pins the right receiver; the receiver pins someone else.
+        let pair = Pair {
+            client: Arc::new(
+                client_config(&stranger, receiver.device_id()).expect("client config"),
+            ),
+            server: Arc::new(
+                server_config(&receiver, &[member.device_id().clone()]).expect("server config"),
+            ),
+        };
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        assert!(send(address, pair.client.clone(), &source(dir.path()), "x").is_err());
+        assert!(taken.join().expect("thread").is_err());
+        assert!(files(into.path()).is_empty());
+    }
+}
