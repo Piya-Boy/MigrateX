@@ -911,9 +911,13 @@ fn items(snapshot: &ScanSnapshot) -> Result<Vec<CatalogItem>, MigrationItemError
         };
         (category, c.version.clone(), None, None, c.freshness)
     });
+    let configuration = snapshot
+        .configuration()
+        .filter(|(found, _)| found.has_settings())
+        .map(|(_, freshness)| ("Development tools", None, None, None, freshness));
     Ok(offered_items(snapshot)?
         .iter()
-        .zip(applications.chain(components))
+        .zip(applications.chain(components).chain(configuration))
         .map(
             |(item, (category, version, publisher, size_mb, freshness))| CatalogItem {
                 id: item.id().as_str().to_owned(),
@@ -1170,12 +1174,12 @@ fn categories(snapshot: &ScanSnapshot) -> Vec<ScanCategory> {
             CategoryKind::DevTools,
             "Development tools and runtimes",
             read_count(snapshot, ScanArea::Configuration, || {
-                snapshot.configuration().map_or(0, |c| c.files.len())
+                snapshot.configuration().map_or(0, |(c, _)| c.files.len())
             }),
             detail(
                 snapshot,
                 ScanArea::Configuration,
-                &git_settings(snapshot.configuration()),
+                &git_settings(snapshot.configuration().map(|(c, _)| c)),
             ),
         ),
         // Said, so that its absence does not read as nothing to migrate.
@@ -2018,6 +2022,7 @@ mod tests {
     use super::*;
     use crate::application::services::workspace::start_blocker;
     use crate::domain::entities::configuration::ConfigFile;
+    use crate::domain::entities::configuration::GIT_ITEM_NAME;
     use crate::domain::entities::inventory::{
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
@@ -2481,6 +2486,35 @@ mod tests {
             )
         );
         assert!(!format!("{:?}", ws.state().scan).contains("s3cret-value"));
+    }
+
+    #[test]
+    fn git_settings_are_listed_as_an_item_to_copy_by_hand() {
+        let home = tempfile::tempdir().expect("profile");
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[github]\n token = s3cret-value\n",
+        )
+        .expect("file");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = FixtureAdapter {
+            profile: Some(UserProfile {
+                folder: home.path().to_owned(),
+                variables: Vec::new(),
+            }),
+            ..scannable()
+        };
+        let mut ws = open_with(dir.path(), adapter);
+        settle(&mut ws);
+        scan(&mut ws);
+        let git = item(&ws, GIT_ITEM_NAME);
+        assert_eq!(git.category, "Development tools");
+        assert_eq!(
+            (&git.methods[..], git.recommended),
+            (&[Method::Guided][..], None)
+        );
+        assert!(git.note.contains(".gitconfig"), "{}", git.note);
+        assert!(!format!("{:?}", ws.state().items).contains("s3cret-value"));
     }
 
     fn rows(ws: &LocalWorkspace) -> Vec<(Option<u32>, &str)> {

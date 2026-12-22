@@ -5,6 +5,7 @@
 //! Candidates carry no support level or methods: those come from the migration
 //! strategy registry (`ARCHITECTURE.md` §21 item 7), and no method is ever chosen here.
 
+use super::configuration::{Configuration, GIT_ITEM_NAME};
 use super::inventory::{ComponentKind, Freshness};
 use super::migration_item::ItemId;
 use super::scan_snapshot::{ProblemScope, ScanArea, ScanSnapshot};
@@ -13,6 +14,7 @@ use super::scan_snapshot::{ProblemScope, ScanArea, ScanSnapshot};
 pub enum CandidateKind {
     Application,
     Component(ComponentKind),
+    Configuration,
 }
 
 /// One finding the user can select for migration.
@@ -42,7 +44,8 @@ pub enum AreaGap {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidates {
-    /// Applications, then environment components, in snapshot order.
+    /// Applications, then environment components, in snapshot order, then
+    /// configuration.
     pub items: Vec<Candidate>,
     /// Item areas whose candidates may be incomplete, in area order.
     pub gaps: Vec<(ScanArea, AreaGap)>,
@@ -50,7 +53,11 @@ pub struct Candidates {
 
 /// The areas that yield migration items. System capabilities describe the device and
 /// are not migrated.
-const ITEM_AREAS: [ScanArea; 2] = [ScanArea::Applications, ScanArea::Environment];
+const ITEM_AREAS: [ScanArea; 3] = [
+    ScanArea::Applications,
+    ScanArea::Environment,
+    ScanArea::Configuration,
+];
 
 /// Every finding in `snapshot` as a candidate, and the gaps in its item areas.
 pub fn candidates(snapshot: &ScanSnapshot) -> Candidates {
@@ -68,8 +75,21 @@ pub fn candidates(snapshot: &ScanSnapshot) -> Candidates {
         freshness: component.freshness,
         sensitive: component.sensitive,
     });
+    let configuration = snapshot
+        .configuration()
+        .filter(|(found, _)| found.has_settings())
+        .map(|(found, freshness)| Candidate {
+            id: Configuration::item_id(),
+            name: GIT_ITEM_NAME.to_owned(),
+            kind: CandidateKind::Configuration,
+            freshness,
+            sensitive: found.may_hold_secret(),
+        });
     Candidates {
-        items: applications.chain(components).collect(),
+        items: applications
+            .chain(components)
+            .chain(configuration)
+            .collect(),
         gaps: ITEM_AREAS
             .into_iter()
             .filter_map(|area| area_gap(snapshot, area).map(|gap| (area, gap)))

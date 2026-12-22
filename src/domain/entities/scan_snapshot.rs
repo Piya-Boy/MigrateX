@@ -113,9 +113,7 @@ pub struct ScanSnapshot {
     applications: Vec<ApplicationInfo>,
     environment: Vec<EnvironmentComponent>,
     capabilities: Option<(DeviceCapabilities, Freshness)>,
-    /// No freshness of its own yet: nothing is offered from it, and a failed scan is
-    /// shown by its problem.
-    configuration: Option<Configuration>,
+    configuration: Option<(Configuration, Freshness)>,
     problems: Vec<ScanProblem>,
     unsupported: Vec<ScanArea>,
     /// Fingerprints of areas whose last scan was complete.
@@ -194,9 +192,15 @@ impl ScanSnapshot {
         );
         let configuration = outcome.merge(
             ScanArea::Configuration,
-            results.configuration.map_found(Some),
+            results
+                .configuration
+                .map_found(|found| Some((found, Freshness::Current))),
             |found| found,
-            || self.configuration.clone(),
+            || {
+                self.configuration
+                    .clone()
+                    .map(|(found, freshness)| (found, downgraded(freshness)))
+            },
             || self.configuration.clone(),
         );
         Self {
@@ -273,7 +277,11 @@ impl ScanSnapshot {
                     *freshness = Freshness::Stale;
                 }
             }
-            ScanArea::Configuration => {}
+            ScanArea::Configuration => {
+                if let Some((_, freshness)) = &mut self.configuration {
+                    *freshness = Freshness::Stale;
+                }
+            }
         }
     }
 
@@ -298,7 +306,12 @@ impl ScanSnapshot {
                     .as_ref()
                     .is_some_and(|(_, freshness)| not_current(*freshness)),
             ),
-            (ScanArea::Configuration, false),
+            (
+                ScanArea::Configuration,
+                self.configuration
+                    .as_ref()
+                    .is_some_and(|(_, freshness)| not_current(*freshness)),
+            ),
         ]
         .into_iter()
         .filter(|&(area, untrusted)| untrusted || self.problems.iter().any(|p| p.area == area))
@@ -325,8 +338,10 @@ impl ScanSnapshot {
     }
 
     /// The configuration files read, `None` when they never were.
-    pub fn configuration(&self) -> Option<&Configuration> {
-        self.configuration.as_ref()
+    pub fn configuration(&self) -> Option<(&Configuration, Freshness)> {
+        self.configuration
+            .as_ref()
+            .map(|(found, freshness)| (found, *freshness))
     }
 
     /// What the last scan could not read: failed areas and unreadable entries.

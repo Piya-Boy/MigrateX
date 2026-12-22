@@ -11,6 +11,7 @@
 
 pub mod git;
 
+use crate::domain::entities::configuration::{Configuration, GIT_ITEM_NAME};
 use crate::domain::entities::inventory::{ApplicationInfo, ComponentKind, EnvironmentComponent};
 use crate::domain::entities::migration_item::{MigrationItem, MigrationMethod, SupportLevel};
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
@@ -42,7 +43,54 @@ const PATH_VARIABLE: &str = "Exported from the source. On the destination its en
 pub fn offered_items(snapshot: &ScanSnapshot) -> Result<Vec<MigrationItem>, MigrationItemError> {
     let applications = snapshot.applications().iter().map(application_item);
     let components = snapshot.environment().iter().map(component_item);
-    applications.chain(components).collect()
+    let configuration = snapshot
+        .configuration()
+        .filter(|(found, _)| found.has_settings())
+        .map(|(found, _)| git_item(found));
+    applications
+        .chain(components)
+        .chain(configuration)
+        .collect()
+}
+
+/// Files a manual step's note names; the rest are counted.
+const NAMED_FILES: usize = 6;
+
+/// Guided only: MigrateX reads Git's settings and cannot write them yet, so it does not
+/// offer to copy them.
+fn git_item(found: &Configuration) -> Result<MigrationItem, MigrationItemError> {
+    let mut note = "MigrateX does not copy Git's settings yet.".to_owned();
+    if !found.files.is_empty() {
+        // A name from the source is shown only when it is plain text.
+        let mut names: Vec<&str> = found
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|path| path.chars().all(|c| c.is_ascii_graphic() || c == ' '))
+            .take(NAMED_FILES)
+            .collect();
+        let more = found.files.len() - names.len();
+        let more = (more > 0).then(|| format!("{more} more"));
+        names.extend(more.as_deref());
+        note.push_str(&format!(
+            " Copy these from your profile folder yourself: {}.",
+            names.join(", ")
+        ));
+    }
+    if found.may_hold_secret() {
+        note.push_str(" Some may hold a secret.");
+    }
+    if !found.redirected.is_empty() || !found.skipped.is_empty() {
+        note.push_str(" The scan says what else was left out or may be elsewhere.");
+    }
+    MigrationItem::new(
+        Configuration::item_id().as_str(),
+        GIT_ITEM_NAME,
+        SupportLevel::Partial,
+        vec![MigrationMethod::Manual],
+        None,
+        note,
+    )
 }
 
 fn application_item(app: &ApplicationInfo) -> Result<MigrationItem, MigrationItemError> {
@@ -93,10 +141,12 @@ fn component_item(component: &EnvironmentComponent) -> Result<MigrationItem, Mig
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::entities::configuration::ConfigFile;
     use crate::domain::entities::device::DeviceId;
     use crate::domain::entities::inventory::{ComponentValue, Freshness};
     use crate::domain::entities::migration_candidate::candidates;
     use crate::domain::entities::migration_item::ItemId;
+    use crate::domain::entities::package_manifest::EntryPath;
     use crate::domain::entities::scan_snapshot::{AreaScan, Findings, ScanResults};
 
     fn app(key: &str) -> ApplicationInfo {
@@ -158,6 +208,71 @@ mod tests {
             .map(|c| c.id)
             .collect();
         assert_eq!(offered, candidate_ids);
+    }
+
+    fn with_git(found: Configuration) -> ScanSnapshot {
+        ScanSnapshot::first(
+            DeviceId::new("local").expect("id"),
+            ScanResults {
+                configuration: AreaScan::Scanned(Findings::complete(found)),
+                applications: AreaScan::Scanned(Findings::complete(vec![app("a")])),
+                environment: AreaScan::Scanned(Findings::complete(Vec::new())),
+                capabilities: AreaScan::Unsupported,
+                fingerprints: Vec::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn git_settings_are_offered_as_a_manual_step_after_the_other_findings() {
+        let file = |path: &str, sensitive| ConfigFile {
+            path: EntryPath::new(path).expect("path"),
+            bytes: b"s3cret".to_vec(),
+            sensitive,
+        };
+        let snapshot = with_git(Configuration {
+            files: vec![file(".gitconfig", false), file(".config/git/ignore", false)],
+            ..Configuration::default()
+        });
+        let items = offered_items(&snapshot).expect("valid");
+        let found = candidates(&snapshot);
+        let ids: Vec<&ItemId> = found.items.iter().map(|c| &c.id).collect();
+        assert_eq!(items.iter().map(|i| i.id()).collect::<Vec<_>>(), ids);
+        let git = &items[1];
+        assert_eq!(git.name(), GIT_ITEM_NAME);
+        assert_eq!(git.support(), SupportLevel::Partial);
+        assert_eq!(git.methods(), [MigrationMethod::Manual]);
+        assert_eq!(git.recommended(), None);
+        assert_eq!(
+            git.note(),
+            "MigrateX does not copy Git's settings yet. Copy these from your profile \
+             folder yourself: .gitconfig, .config/git/ignore."
+        );
+
+        // Many files, one with a name that is not plain text, and things left out.
+        let mut files: Vec<ConfigFile> = (0..NAMED_FILES + 1)
+            .map(|i| file(&format!(".config/git/{i}"), i == 0))
+            .collect();
+        files.insert(0, file(".config/git/a\u{202e}b", false));
+        let items = offered_items(&with_git(Configuration {
+            files,
+            redirected: vec!["HOME".to_owned()],
+            skipped: Vec::new(),
+        }))
+        .expect("valid");
+        let note = items[1].note();
+        assert!(!note.contains('\u{202e}'), "{note}");
+        assert!(note.contains(".config/git/5, 2 more."), "{note}");
+        assert!(note.contains("Some may hold a secret."), "{note}");
+        assert!(note.ends_with("may be elsewhere."), "{note}");
+
+        // Nothing to move, nothing offered.
+        let items = offered_items(&with_git(Configuration::default())).expect("valid");
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            candidates(&with_git(Configuration::default())).items.len(),
+            1
+        );
     }
 
     #[test]

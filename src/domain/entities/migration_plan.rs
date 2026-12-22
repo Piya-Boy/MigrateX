@@ -8,7 +8,7 @@ use super::dependency::Dependency;
 use super::device::{ConnectionStatus, DestinationBlocker, Device, DeviceRole, TrustState};
 use super::inventory::Freshness;
 use super::migration_candidate::candidates;
-use super::migration_item::{ItemId, MethodChoice, MigrationItem, SupportLevel};
+use super::migration_item::{ItemId, MethodChoice, MigrationItem, MigrationMethod, SupportLevel};
 use super::scan_snapshot::ScanSnapshot;
 use crate::domain::errors::FreshnessBlocker;
 
@@ -150,7 +150,9 @@ impl MigrationPlan {
                     if let Err(blocker) = freshness.check_use(snapshot.is_approved(item.id())) {
                         blockers.push(PlanBlocker::Freshness(item.id().clone(), blocker));
                     }
-                    if *sensitive && !self.include_secrets {
+                    // A manual step packages nothing, so there is nothing to authorize.
+                    let manual = Some(MethodChoice::Migrate(MigrationMethod::Manual));
+                    if *sensitive && !self.include_secrets && item.choice() != manual {
                         blockers.push(PlanBlocker::SecretNotAuthorized(item.id().clone()));
                     }
                 }
@@ -335,6 +337,33 @@ mod tests {
             capabilities: AreaScan::Unsupported,
             fingerprints: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_manual_step_needs_no_secret_authorization_and_every_other_method_does() {
+        let mut plan = variable_plan(MethodChoice::Skip);
+        plan.items = vec![
+            MigrationItem::new(
+                "var:api_token",
+                "API_TOKEN",
+                SupportLevel::Partial,
+                vec![MigrationMethod::Manual, MigrationMethod::FileBased],
+                None,
+                "note",
+            )
+            .expect("item"),
+        ];
+        let mut choose = |method| {
+            plan.items[0]
+                .choose(MethodChoice::Migrate(method))
+                .expect("offered");
+            plan.snapshot_blockers(&snapshot_with_secret())
+        };
+        assert!(choose(MigrationMethod::Manual).is_empty());
+        assert_eq!(
+            choose(MigrationMethod::FileBased),
+            [PlanBlocker::SecretNotAuthorized(id("var:api_token"))]
+        );
     }
 
     /// A source with two variables, one of which may hold a secret.

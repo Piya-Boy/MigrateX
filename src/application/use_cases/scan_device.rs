@@ -253,7 +253,7 @@ mod tests {
         };
         let id = DeviceId::new("local").expect("id");
         let first = scan_snapshot(&adapter, id.clone(), None);
-        let found = first.configuration().expect("read");
+        let (found, _) = first.configuration().expect("read");
         assert_eq!(found.files.len(), 1);
         assert_eq!(found.redirected, ["GIT_CONFIG_GLOBAL"]);
         assert!(first.problems().is_empty());
@@ -262,7 +262,7 @@ mod tests {
         std::fs::create_dir_all(home.path().join(".config/git/ignore")).expect("folder");
         let second = scan_snapshot(&adapter, id.clone(), Some(&first));
         assert_eq!(second.areas_needing_attention(), [ScanArea::Configuration]);
-        assert_eq!(second.configuration().expect("read").files.len(), 1);
+        assert_eq!(second.configuration().expect("read").0.files.len(), 1);
 
         // A skipped scan keeps what was read, and so does a failed one, which says so.
         let results = ScanResults {
@@ -279,7 +279,17 @@ mod tests {
             ..scan(&gone)
         };
         let failed = first.refresh(results);
-        assert_eq!(failed.configuration(), first.configuration());
+        assert_eq!(
+            failed.configuration().expect("kept"),
+            (
+                first.configuration().expect("read").0,
+                Freshness::Unverified
+            )
+        );
+        let mut changed = first.clone();
+        changed.mark_stale(ScanArea::Configuration);
+        assert_eq!(changed.configuration().expect("read").1, Freshness::Stale);
+        assert_eq!(changed.areas_needing_attention(), [ScanArea::Configuration]);
         assert!(
             failed
                 .areas_needing_attention()
