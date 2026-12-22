@@ -1739,6 +1739,8 @@ pub enum StartBlocker {
     NotValidated,
     /// The validation found a failed check (Q-011).
     ValidationFailed,
+    /// The validation checked no written package file, only what one would hold.
+    PackageNotWritten,
     ConflictsUnresolved,
     /// The migration the wizard started is still running or paused: starting it again
     /// would throw away its progress and checkpoints.
@@ -1760,6 +1762,7 @@ impl StartBlocker {
             StartBlocker::ValidationFailed => {
                 "Package validation failed. Fix the failed check and validate again."
             }
+            StartBlocker::PackageNotWritten => "No package file has been written and checked.",
             StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
             StartBlocker::Unavailable => "Migrations cannot be started yet.",
             StartBlocker::NeedsRecovery => {
@@ -1801,6 +1804,8 @@ pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Optio
         Some(StartBlocker::NotValidated)
     } else if v.summary().failed > 0 {
         Some(StartBlocker::ValidationFailed)
+    } else if !v.written {
+        Some(StartBlocker::PackageNotWritten)
     } else if pending_conflicts(state, destination) > 0 {
         Some(StartBlocker::ConflictsUnresolved)
     } else {
