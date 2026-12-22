@@ -1425,6 +1425,9 @@ pub struct PackageValidation {
     /// The destination the run validated for, by id: a run for another one does not
     /// count.
     pub destination: Option<String>,
+    /// There is a package file the run checked. Without one, only what a package would
+    /// hold was checked, and the page must not call it intact.
+    pub written: bool,
 }
 
 /// The counts above the checks.
@@ -2591,6 +2594,7 @@ mod tests {
                 completed: 0,
                 checks: vec![],
                 destination: None,
+                written: true,
             },
             items: vec![],
             dependencies: vec![],

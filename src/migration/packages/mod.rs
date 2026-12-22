@@ -22,6 +22,10 @@ use crate::domain::entities::package_manifest::{
 };
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "driven by the migration flow (item 16)")
+)]
 mod store;
 // The Package step (roadmap item 9) reads and writes packages; until it lands these
 // exports have no caller outside the store's own tests.

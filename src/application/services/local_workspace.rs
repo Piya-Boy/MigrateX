@@ -15,18 +15,23 @@ use super::workspace::{
     Decision, DeviceDetails, DeviceKind, DeviceRole, DeviceSummary, DiagnosticCheck, Diagnostics,
     EventKind, FoundDevice, JobRun, Method, Metric, Metrics, NewDevice, NewDeviceError, Notice,
     Notification, NotificationKind, PackageValidation, PluginAction, Priority, RunStatus, Scan,
-    ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage, Volume,
-    Workspace, WorkspaceState,
+    ScanCategory, Setting, SettingFlag, Settings, StartBlocker, Support, TargetPage,
+    ValidationCheck, ValidationOutcome, Volume, Workspace, WorkspaceState, format_size,
 };
+use crate::application::use_cases::plan_migration::{Selection, plan_migration};
 use crate::application::use_cases::scan_device::scan_snapshot;
+use crate::domain::entities::device::DestinationBlocker;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
 use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
 use crate::domain::entities::inventory::{ComponentKind, Freshness};
 use crate::domain::entities::migration_candidate::{AreaGap, candidates};
+use crate::domain::entities::migration_item::{ItemId, MethodChoice};
 use crate::domain::entities::migration_item::{MigrationMethod, SupportLevel};
+use crate::domain::entities::migration_plan::PlanBlocker;
 use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
 use crate::domain::errors::MigrationItemError;
 use crate::infrastructure::networking::discovery::FoundDevice as Announcement;
+use crate::migration::packages::{PackageBuildError, build_package};
 use crate::migration::strategies::offered_items;
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
 
@@ -231,6 +236,7 @@ impl LocalWorkspace {
     /// Offers what `snapshot` found, keeping the choices already made for what is
     /// still there.
     fn show_items(&mut self, snapshot: &ScanSnapshot) {
+        self.reset_validation();
         let mut items = match items(snapshot) {
             Ok(items) => items,
             Err(e) => {
@@ -275,6 +281,134 @@ impl LocalWorkspace {
             });
         }
         self.state.items = items;
+    }
+
+    fn validation_checks(&self, destination: Option<&str>) -> Vec<ValidationCheck> {
+        use ValidationOutcome::{Failed, Passed, Warning};
+        let fail = |title, detail: &str| vec![check(title, Failed, detail.to_owned())];
+        let registered = |id: &str| DeviceId::new(id).and_then(|id| self.registry.get(&id));
+        let Some(destination) = destination.and_then(registered) else {
+            return fail(CONTENTS, "Choose a destination.");
+        };
+        // This computer is the registry's first device.
+        let (Some(source), Some(snapshot), RunStatus::Done) = (
+            self.registry.devices().first(),
+            &self.snapshot,
+            self.state.scan.status,
+        ) else {
+            return fail(CONTENTS, "Scan this computer first.");
+        };
+        let selection: Vec<_> = self
+            .state
+            .items
+            .iter()
+            .filter(|i| i.selected)
+            .filter_map(|i| {
+                Some(Selection {
+                    id: ItemId::new(i.id.as_str())?,
+                    choice: i.method.map(choice),
+                })
+            })
+            .collect();
+        if selection
+            .iter()
+            .all(|s| s.choice == Some(MethodChoice::Skip))
+        {
+            return fail(CONTENTS, "Nothing is selected to package.");
+        }
+        let plan = offered_items(snapshot)
+            .map_err(|e| e.to_string())
+            .and_then(|offered| {
+                let (source, destination) = (source.device.clone(), destination.device.clone());
+                plan_migration(source, destination, &offered, &selection).map_err(|e| e.to_string())
+            });
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(why) => return fail(CONTENTS, &why),
+        };
+        let devices = device_check(&plan.blockers(snapshot));
+        let package = match build_package(&plan, snapshot) {
+            Ok(package) => package,
+            Err(e) => {
+                let why = self.build_problem(&e);
+                return vec![check(CONTENTS, Failed, why), devices];
+            }
+        };
+        let bytes: u64 = package.manifest.entries.iter().map(|e| e.size).sum();
+        let free_gb = self
+            .state
+            .devices
+            .iter()
+            .find(|d| d.id == destination.device.id.as_str())
+            .and_then(|d| d.free_gb);
+        vec![
+            check(
+                CONTENTS,
+                Passed,
+                format!(
+                    "Items: {}. Files to package: {}. Manual steps are a checklist only.",
+                    package.manifest.items.len(),
+                    package.manifest.entries.len()
+                ),
+            ),
+            devices,
+            space_check(free_gb, bytes.div_ceil(1 << 20)),
+            check(
+                "Package file, hashes and encryption",
+                Warning,
+                "Not checked: no package file is written yet.".to_owned(),
+            ),
+            check(
+                "Destination compatibility",
+                Warning,
+                "Not checked: this version does not compare the destination.".to_owned(),
+            ),
+        ]
+    }
+
+    /// Why the package could not be built, naming the items.
+    fn build_problem(&self, error: &PackageBuildError) -> String {
+        let name = |id: &ItemId| {
+            let item = self.state.items.iter().find(|i| i.id == id.as_str());
+            item.map_or(id.as_str(), |i| i.name.as_str()).to_owned()
+        };
+        match error {
+            PackageBuildError::Snapshot(blockers) => {
+                let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+                for blocker in blockers {
+                    let (reason, id) = match blocker {
+                        PlanBlocker::Freshness(id, _) => {
+                            ("Kept from an earlier scan, so scan again or deselect", id)
+                        }
+                        PlanBlocker::SecretNotAuthorized(id) => (
+                            "May hold a secret, which cannot be packaged yet, so deselect",
+                            id,
+                        ),
+                        PlanBlocker::NotInSnapshot(id) => ("Not found by the last scan", id),
+                        other => return format!("The plan cannot be packaged: {other:?}."),
+                    };
+                    match groups.iter_mut().find(|g| g.0 == reason) {
+                        Some(group) => group.1.push(name(id)),
+                        None => groups.push((reason, vec![name(id)])),
+                    }
+                }
+                groups
+                    .iter()
+                    .map(|(reason, names)| format!("{reason}: {}.", some_of(names)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+            PackageBuildError::NoMethod(id) => format!("{}: no method is chosen.", name(id)),
+            PackageBuildError::UnsupportedMethod(id) => {
+                format!("{}: its method cannot be packaged yet.", name(id))
+            }
+            PackageBuildError::UnsupportedValue(id) => {
+                format!(
+                    "{}: its value is not text and cannot be packaged.",
+                    name(id)
+                )
+            }
+        }
     }
 
     /// Takes in a finished read of this computer.
@@ -450,6 +584,105 @@ fn announced(host: Announcement) -> FoundDevice {
         agent: UNKNOWN.to_owned(),
         compatible: None,
     }
+}
+
+/// The first validation check's title.
+const CONTENTS: &str = "Package contents";
+
+fn check(title: &str, outcome: ValidationOutcome, detail: String) -> ValidationCheck {
+    ValidationCheck {
+        title: title.to_owned(),
+        outcome,
+        detail,
+    }
+}
+
+fn no_validation() -> PackageValidation {
+    PackageValidation {
+        status: RunStatus::Idle,
+        completed: 0,
+        checks: Vec::new(),
+        destination: None,
+        written: false,
+    }
+}
+
+/// The first few of `names`, and how many more there are.
+fn some_of(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let shown = names
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Whether a job between these devices may be created, by the plan's own rules.
+fn device_check(blockers: &[PlanBlocker]) -> ValidationCheck {
+    let why: Vec<_> = blockers
+        .iter()
+        .filter_map(|blocker| match blocker {
+            PlanBlocker::SameDevice => Some("this computer cannot be its own destination"),
+            PlanBlocker::SourceNotASource
+            | PlanBlocker::SourceOffline
+            | PlanBlocker::SourceNotTrusted => Some("this computer is not ready as the source"),
+            PlanBlocker::Destination(DestinationBlocker::NotADestination) => {
+                Some("it is not set up as a destination")
+            }
+            PlanBlocker::Destination(DestinationBlocker::Offline) => Some("it is offline"),
+            PlanBlocker::Destination(DestinationBlocker::NotTrusted) => Some("it is not paired"),
+            _ => None,
+        })
+        .collect();
+    let (outcome, detail) = if why.is_empty() {
+        (ValidationOutcome::Passed, "Paired and online.".to_owned())
+    } else {
+        let detail = format!("A migration cannot start: {}.", why.join("; "));
+        (ValidationOutcome::Failed, detail)
+    };
+    check("Destination device", outcome, detail)
+}
+
+/// Whether the package fits. Free space is known in whole GB, rounded down, so a
+/// package that only just does not fit that figure may still fit the disk.
+fn space_check(free_gb: Option<u64>, need_mb: u64) -> ValidationCheck {
+    use ValidationOutcome::{Failed, Passed, Warning};
+    let need = format_size(need_mb);
+    let (outcome, detail) = match free_gb {
+        None => (
+            Warning,
+            "Not checked: the destination's free space is not known.".to_owned(),
+        ),
+        Some(free) if need_mb <= free.saturating_mul(1024) => {
+            (Passed, format!("{free} GB free. The package needs {need}."))
+        }
+        Some(free) if need_mb < free.saturating_add(1).saturating_mul(1024) => (
+            Warning,
+            format!(
+                "Less than {} GB free. The package needs {need}: it may not fit.",
+                free + 1
+            ),
+        ),
+        Some(free) => (Failed, format!("{free} GB free. The package needs {need}.")),
+    };
+    check("Destination free space", outcome, detail)
+}
+
+/// The method the pages show, as the plan takes it: [`method`] the other way.
+fn choice(method: Method) -> MethodChoice {
+    MethodChoice::Migrate(match method {
+        Method::Copy => MigrationMethod::FileBased,
+        Method::Export => MigrationMethod::ConfigurationExportImport,
+        Method::Dump => MigrationMethod::ApplicationSpecific,
+        Method::Reinstall => MigrationMethod::ReinstallWithConfiguration,
+        Method::Guided => MigrationMethod::Manual,
+        Method::Skip => return MethodChoice::Skip,
+    })
 }
 
 /// Scans this computer on a thread of its own.
@@ -746,12 +979,7 @@ fn empty_state() -> WorkspaceState {
         },
         elevated: false,
         scan: no_scan(),
-        validation: PackageValidation {
-            status: RunStatus::Idle,
-            completed: 0,
-            checks: Vec::new(),
-            destination: None,
-        },
+        validation: no_validation(),
         items: Vec::new(),
         dependencies: Vec::new(),
         conflicts: Vec::new(),
@@ -838,6 +1066,8 @@ impl Workspace for LocalWorkspace {
 
     fn untrust_device(&mut self, id: &str) -> Option<Notice> {
         let id = DeviceId::new(id)?;
+        // The run may be for the device being removed.
+        self.reset_validation();
         let mut registry = self.registry.clone();
         let removed = registry
             .remove(&id)
@@ -1016,6 +1246,7 @@ impl Workspace for LocalWorkspace {
     }
 
     fn reset_scan(&mut self) {
+        self.reset_validation();
         self.scanning = None;
         self.state.scan = no_scan();
     }
@@ -1033,16 +1264,19 @@ impl Workspace for LocalWorkspace {
 
     // Item selection. There are no dependencies or conflicts to work out yet.
     fn toggle_item(&mut self, id: &str) {
+        self.reset_validation();
         self.state.toggle_item(id);
     }
 
     fn set_selected(&mut self, ids: &[String], on: bool) {
+        self.reset_validation();
         self.state.set_selected(ids, on);
     }
 
     /// Selects what has a recommended method. A value that may hold a secret has none
     /// (`SECURITY.md` §7.2), nor has an application only reinstalled by hand.
     fn select_recommended(&mut self) -> Notice {
+        self.reset_validation();
         for item in &mut self.state.items {
             if item.recommended.is_some() && !item.locked() {
                 item.selected = true;
@@ -1057,6 +1291,7 @@ impl Workspace for LocalWorkspace {
     }
 
     fn clear_selection(&mut self) {
+        self.reset_validation();
         self.state.clear_selection();
     }
 
@@ -1082,10 +1317,12 @@ impl Workspace for LocalWorkspace {
     }
 
     fn set_method(&mut self, id: &str, method: Option<Method>) {
+        self.reset_validation();
         self.state.set_method(id, method);
     }
 
     fn apply_recommended_methods(&mut self) -> Notice {
+        self.reset_validation();
         self.state.apply_recommended_methods();
         Notice {
             text: "Recommended methods applied to unset items. Review each row before \
@@ -1095,9 +1332,22 @@ impl Workspace for LocalWorkspace {
         }
     }
 
-    fn start_validation(&mut self, _destination: Option<&str>) {}
+    /// Builds the package in memory and reports what that shows. Nothing is written, so
+    /// what only a written package could show is a warning, not a pass.
+    fn start_validation(&mut self, destination: Option<&str>) {
+        let checks = self.validation_checks(destination);
+        self.state.validation = PackageValidation {
+            status: RunStatus::Done,
+            completed: checks.len(),
+            checks,
+            destination: destination.map(str::to_owned),
+            written: false,
+        };
+    }
 
-    fn reset_validation(&mut self) {}
+    fn reset_validation(&mut self) {
+        self.state.validation = no_validation();
+    }
 
     // Preferences and notifications.
     fn set_do_not_disturb(&mut self, on: bool) {
@@ -1148,6 +1398,7 @@ impl Workspace for LocalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::services::workspace::start_blocker;
     use crate::domain::entities::inventory::{
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
@@ -2044,6 +2295,196 @@ mod tests {
         ws.start_discovery();
         assert_eq!(ws.advance(1)[0].kind, EventKind::Err);
         assert_eq!(ws.state().discovery.status, RunStatus::Idle);
+    }
+
+    /// A workspace that has scanned, with a destination stored.
+    fn with_destination(adapter: &Failing, folder: &Path) -> (LocalWorkspace, String) {
+        let mut ws = adapter.open(folder);
+        ws.add_device(entry("192.168.1.20")).expect("added");
+        scan(&mut ws);
+        let destination = ws.state().devices[1].id.clone();
+        (ws, destination)
+    }
+
+    /// Pairing does not exist yet, so the test stores the trust a pairing would.
+    fn pair(ws: &mut LocalWorkspace) {
+        let mut device = ws.registry.devices()[1].clone();
+        let id = device.device.id.clone();
+        device.device.trust = TrustState::Trusted;
+        ws.registry.remove(&id).expect("stored");
+        let next = ws.registry.next_manual();
+        ws.registry.load_stored(vec![device], next).expect("loaded");
+        ws.registry
+            .set_status(&id, ConnectionStatus::Online)
+            .expect("known");
+    }
+
+    fn pick(ws: &mut LocalWorkspace, name: &str, method: Method) -> String {
+        let id = item(ws, name).id.clone();
+        ws.toggle_item(&id);
+        ws.set_method(&id, Some(method));
+        id
+    }
+
+    fn validate(ws: &mut LocalWorkspace, destination: &str) -> Vec<(ValidationOutcome, String)> {
+        ws.start_validation(Some(destination));
+        let run = &ws.state().validation;
+        assert_eq!(run.status, RunStatus::Done);
+        assert_eq!(run.completed, run.checks.len());
+        assert_eq!(run.destination.as_deref(), Some(destination));
+        run.checks
+            .iter()
+            .map(|c| (c.outcome, c.detail.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn validation_passes_only_what_it_checked() {
+        use ValidationOutcome::{Passed, Warning};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.plain.store(true, Ordering::SeqCst);
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "a", Method::Guided);
+        pick(&mut ws, "EDITOR", Method::Export);
+        let checks = validate(&mut ws, &destination);
+        let outcomes: Vec<_> = checks.iter().map(|c| c.0).collect();
+        // Added by hand, so not paired; and nothing is known of its disk.
+        assert_eq!(
+            outcomes,
+            [Passed, ValidationOutcome::Failed, Warning, Warning, Warning]
+        );
+        assert!(
+            checks[1].1.ends_with("it is offline; it is not paired."),
+            "{}",
+            checks[1].1
+        );
+        assert!(
+            checks[0].1.starts_with("Items: 2. Files to package: 1."),
+            "{}",
+            checks[0].1
+        );
+        assert!(!format!("{checks:?}").contains("s3cret-value"));
+        assert_eq!(
+            start_blocker(ws.state(), Some(&destination)),
+            Some(StartBlocker::ValidationFailed)
+        );
+
+        pair(&mut ws);
+        assert_eq!(validate(&mut ws, &destination)[1].0, Passed);
+
+        let this = ws.state().devices[0].id.clone();
+        let own = validate(&mut ws, &this)[1].clone();
+        assert_eq!(own.0, ValidationOutcome::Failed);
+        assert!(own.1.contains("cannot be its own destination"), "{}", own.1);
+    }
+
+    #[test]
+    fn free_space_is_only_judged_as_far_as_it_is_known() {
+        use ValidationOutcome::{Failed, Passed, Warning};
+        let outcome = |free, need| space_check(free, need).outcome;
+        assert_eq!(outcome(None, 1), Warning);
+        assert_eq!(outcome(Some(1), 1024), Passed);
+        // Under the next whole GB, the disk may still hold it.
+        assert_eq!(outcome(Some(0), 1), Warning);
+        assert_eq!(outcome(Some(1), 2047), Warning);
+        assert_eq!(outcome(Some(1), 2048), Failed);
+        assert_eq!(outcome(Some(0), 1024), Failed);
+    }
+
+    #[test]
+    fn a_long_list_of_names_is_cut_short() {
+        let names: Vec<_> = ["a", "b", "c", "d", "e"].map(str::to_owned).into();
+        assert_eq!(some_of(&names[..3]), "a, b, c");
+        assert_eq!(some_of(&names), "a, b, c and 2 more");
+    }
+
+    #[test]
+    fn validation_uses_the_stored_free_space() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.plain.store(true, Ordering::SeqCst);
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        ws.state.devices[1].free_gb = Some(1);
+        assert_eq!(
+            validate(&mut ws, &destination)[2].0,
+            ValidationOutcome::Passed
+        );
+    }
+
+    #[test]
+    fn validation_fails_and_says_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        let why = |ws: &mut LocalWorkspace, destination: &str| {
+            let checks = validate(ws, destination);
+            assert_eq!(checks[0].0, ValidationOutcome::Failed);
+            checks[0].1.clone()
+        };
+        assert_eq!(
+            why(&mut ws, &destination),
+            "Nothing is selected to package."
+        );
+        let id = item(&ws, "a").id.clone();
+        ws.toggle_item(&id);
+        assert_eq!(why(&mut ws, &destination), "a: no method is chosen.");
+        assert_eq!(why(&mut ws, "nowhere"), "Choose a destination.");
+
+        ws.clear_selection();
+        pick(&mut ws, "EDITOR", Method::Export);
+        assert_eq!(
+            why(&mut ws, &destination),
+            "May hold a secret, which cannot be packaged yet, so deselect: EDITOR."
+        );
+
+        ws.clear_selection();
+        pick(&mut ws, "a", Method::Guided);
+        adapter.applications.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        assert_eq!(
+            why(&mut ws, &destination),
+            "Kept from an earlier scan, so scan again or deselect: a."
+        );
+
+        ws.reset_scan();
+        assert_eq!(why(&mut ws, &destination), "Scan this computer first.");
+    }
+
+    type Change<'a> = &'a dyn Fn(&mut LocalWorkspace);
+
+    #[test]
+    fn any_change_to_what_would_be_packaged_ends_the_validation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        let id = pick(&mut ws, "a", Method::Guided);
+        let ids = [id.clone()];
+        let changes: [(&str, Change); 9] = [
+            ("toggle", &|ws| ws.toggle_item(&id)),
+            ("set selected", &|ws| ws.set_selected(&ids, true)),
+            ("recommended", &|ws| {
+                ws.select_recommended();
+            }),
+            ("clear", &|ws| ws.clear_selection()),
+            ("method", &|ws| ws.set_method(&id, None)),
+            ("recommended methods", &|ws| {
+                ws.apply_recommended_methods();
+            }),
+            ("rescan", &|ws| {
+                scan(ws);
+            }),
+            ("reset scan", &|ws| ws.reset_scan()),
+            ("remove trust", &|ws| {
+                ws.untrust_device(&destination);
+            }),
+        ];
+        for (what, change) in changes {
+            validate(&mut ws, &destination);
+            change(&mut ws);
+            assert_eq!(ws.state().validation.status, RunStatus::Idle, "{what}");
+        }
     }
 
     #[test]

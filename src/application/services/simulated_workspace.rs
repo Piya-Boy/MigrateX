@@ -1713,6 +1713,7 @@ impl SimulatedWorkspace {
                 completed: 0,
                 checks: vec![],
                 destination: None,
+                written: true,
             },
             scan: Scan {
                 device: String::new(),
@@ -2745,6 +2746,7 @@ impl Workspace for SimulatedWorkspace {
             completed: 0,
             checks: validation_checks(&self.state, device),
             destination: destination.map(str::to_owned),
+            written: true,
         };
     }
 
