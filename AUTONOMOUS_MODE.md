@@ -268,3 +268,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-22 | 16 UI integration: local workspace discovery scan and ignore | Completed slice | merge of feature/local-discovery
 2026-12-22 | 16 UI integration: local workspace validation of package contents | Completed slice | merge of feature/local-validation
 2026-12-22 | License notices: About dialog and notices file | Completed | merge of feature/license-notices
+2026-12-22 | Local workspace jobs: Start needs a checked package file (slice) | Completed | merge of feature/start-needs-written-package

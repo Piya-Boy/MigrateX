@@ -3566,6 +3566,21 @@ mod tests {
         assert_eq!(ws.state().jobs, jobs);
     }
 
+    /// A validation that checked no written package file does not allow a start.
+    #[test]
+    fn start_job_needs_a_checked_package_file() {
+        let mut ws = ready_but_conflicts();
+        ws.resolve_safest(Some("d3"));
+        assert_eq!(start_blocker(ws.state(), Some("d3")), None);
+        ws.state.validation.written = false;
+        let jobs = ws.state().jobs.clone();
+        assert_eq!(
+            ws.start_job("d1", "d3", "LAN"),
+            Err(StartBlocker::PackageNotWritten)
+        );
+        assert_eq!(ws.state().jobs, jobs);
+    }
+
     /// `startJob`: MX-2044 first, running, followed; logged and notified once.
     #[test]
     fn start_job_starts_the_migration() {

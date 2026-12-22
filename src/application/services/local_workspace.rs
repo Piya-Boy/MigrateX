@@ -2372,6 +2372,11 @@ mod tests {
 
         pair(&mut ws);
         assert_eq!(validate(&mut ws, &destination)[1].0, Passed);
+        // Nothing failed, but no package file was checked.
+        assert_eq!(
+            start_blocker(ws.state(), Some(&destination)),
+            Some(StartBlocker::PackageNotWritten)
+        );
 
         let this = ws.state().devices[0].id.clone();
         let own = validate(&mut ws, &this)[1].clone();
