@@ -22,3 +22,5 @@ Behaviour, found on the way:
 - An update left the new version out of the history and listed the old one twice. The history now holds every installed version, and a rollback leaves it as it is, as the mockup does.
 - A permission box toggles from anywhere in it, as the mockup's `<label>`.
 - The enable switch, permission checkbox and drawer close button have accessible names; the card's title shows keyboard focus.
+
+- 2026-12-22, 672px page: a card's caption longer than its column (`Community · harbor-labs · v0.3.0-beta`) ran on one line, past the switch's column; Edge wraps it in 206px and the card's rows move down. Fixed; test `a_long_publisher_line_wraps_at_672`.

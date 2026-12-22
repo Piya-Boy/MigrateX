@@ -3464,8 +3464,11 @@ mod tests {
         let Ok(path) = std::env::var("MIGRATEX_COLOR_DUMP") else {
             return;
         };
-        // A 1152px page, as probed, and tall enough to paint all of it.
-        let size = vec2(1464.0, 4000.0);
+        // A 1152px page (or `MIGRATEX_PAGE_WIDTH`), as probed, in a window wider by the
+        // sidebar and margins, and tall enough to paint all of it.
+        let page = std::env::var("MIGRATEX_PAGE_WIDTH")
+            .map_or(1152.0, |w| w.parse::<f32>().expect("a width"));
+        let size = vec2(page + 288.0, 4000.0);
         let mut out = String::new();
         for (name, preference) in [
             ("light", ThemePreference::Light),

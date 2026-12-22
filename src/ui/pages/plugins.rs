@@ -32,6 +32,8 @@ const SEARCH_WIDTH: f32 = 260.0;
 const TOOLBAR_GAP: f32 = 8.0;
 /// The card body's column gap (`card-b col` `gap:10px`).
 const CARD_GAP: f32 = 10.0;
+/// `.switch`, at the head row's end.
+const SWITCH_WIDTH: f32 = 36.0;
 /// A card's icon tile and its glyph (`ico` 32 / 16).
 const CARD_ICO: f32 = 32.0;
 const CARD_ICON: f32 = 16.0;
@@ -213,6 +215,10 @@ fn cards(ui: &mut Ui, view: &mut PluginsView, ws: &WorkspaceState, intent: &mut 
                         surface::ico(ui, Tone::Neutral, Icon::Plugins, CARD_ICO, CARD_ICON);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            // `.col.grow`: the text wraps short of the switch.
+                            if plugin.installed {
+                                ui.set_max_width(ui.available_width() - SWITCH_WIDTH - CARD_GAP);
+                            }
                             if row_button(ui, &plugin.name, 14.0, 600.0).clicked() {
                                 opened = Some(plugin.id.clone());
                             }
@@ -614,7 +620,17 @@ mod tests {
         ws: &WorkspaceState,
         events: Vec<Event>,
     ) -> (FullOutput, Option<Intent>) {
-        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 3000.0));
+        run_at(ctx, view, ws, PAGE, events)
+    }
+
+    fn run_at(
+        ctx: &Context,
+        view: &mut PluginsView,
+        ws: &WorkspaceState,
+        width: f32,
+        events: Vec<Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width + 312.0, 3000.0));
         let input = RawInput {
             screen_rect: Some(window),
             events,
@@ -624,10 +640,10 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let mut col = ui.new_child(
                 UiBuilder::new()
-                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 3000.0)))
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 3000.0)))
                     .layout(Layout::top_down(Align::Min)),
             );
-            col.set_width(PAGE);
+            col.set_width(width);
             intent = show(&mut col, view, ws);
         });
         out.textures_delta.clear();
@@ -1199,5 +1215,32 @@ mod tests {
         let s = shapes(view, state);
         let words = crate::ui::pages::test_support::text(&s, &available.permissions[0].label);
         assert_eq!(click(view, state, words.center()), None, "not installed");
+    }
+
+    /// Edge at the 672px page: a caption too long for its column wraps short of the
+    /// switch, and the card's rows move down (`.col.grow`).
+    #[test]
+    fn a_long_publisher_line_wraps_at_672() {
+        let ctx = ctx();
+        let ws = ws();
+        let view = &mut PluginsView::default();
+        run_at(&ctx, view, ws.state(), 672.0, vec![]);
+        let (out, _) = run_at(&ctx, view, ws.state(), 672.0, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let painted = texts(&s);
+        let caption = painted
+            .iter()
+            .find(|t| t.0.starts_with("Community"))
+            .expect("the caption")
+            .1;
+        // Edge: two lines in a 206px column; `Review update` 28px high at y=643.
+        assert!((caption.height() - 32.0).abs() <= 0.5, "{caption:?}");
+        assert!(caption.width() <= 206.0, "{caption:?}");
+        assert!(
+            rects(&s)
+                .iter()
+                .any(|r| (r.rect.top() - 643.0).abs() <= 0.1 && r.rect.height() == 28.0),
+            "no button row at 643"
+        );
     }
 }
