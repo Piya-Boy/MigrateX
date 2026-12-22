@@ -1,0 +1,155 @@
+//! Writes Git's settings on the destination (`docs/adr/0008-git-user-configuration.md`,
+//! `SPEC.md` §9: back up before overwriting).
+//!
+//! A package is untrusted: every path is checked against the names Git reads before
+//! anything is written, and no link is followed. Each file it would replace is handed
+//! to the caller to keep first; if one cannot be kept, nothing is written. A file is
+//! written beside its place and renamed over it, so it is never half written. A file
+//! that already holds the new bytes is left alone, which makes a second run after an
+//! interruption safe: it neither writes that file again nor keeps the new bytes as the
+//! original.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::migration::strategies::git;
+
+/// Added to a file's name while it is written beside its place.
+const PARTIAL: &str = ".migratex-new";
+
+/// A file to write, by its path from the profile folder.
+pub struct Incoming<'a> {
+    pub path: &'a str,
+    pub bytes: &'a [u8],
+}
+
+/// A file about to be replaced, as it is now.
+pub struct Original<'a> {
+    pub path: &'a str,
+    pub bytes: &'a [u8],
+    /// It may hold a secret, so a copy of it must be encrypted (`SECURITY.md` §6.1).
+    pub sensitive: bool,
+}
+
+/// Why nothing was written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A path that is not one of Git's, or that two files share.
+    Path(String),
+    /// What is at this place is a link, not a file, or cannot be read.
+    Target(String),
+    /// The caller could not keep the original.
+    Backup(String),
+}
+
+/// What happened to each file. The restore is complete only when `failed` is empty.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    pub created: Vec<String>,
+    pub replaced: Vec<String>,
+    /// Already held the new bytes.
+    pub unchanged: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// Writes `files` under `profile`. `keep` stores an original before it is replaced.
+pub fn write(
+    profile: &Path,
+    files: &[Incoming<'_>],
+    mut keep: impl FnMut(Original<'_>) -> Result<(), ()>,
+) -> Result<Written, Refused> {
+    for (index, file) in files.iter().enumerate() {
+        let twice = files[..index]
+            .iter()
+            .any(|other| other.path.eq_ignore_ascii_case(file.path));
+        if twice || !git::restorable(file.path) {
+            return Err(Refused::Path(file.path.to_owned()));
+        }
+    }
+    let mut found = Vec::with_capacity(files.len());
+    for file in files {
+        let current =
+            current(profile, file.path).map_err(|()| Refused::Target(file.path.to_owned()))?;
+        found.push((file, current));
+    }
+    for (file, current) in &found {
+        if let Some(bytes) = current
+            && bytes != file.bytes
+        {
+            keep(Original {
+                path: file.path,
+                bytes,
+                sensitive: git::may_hold_secret_at(file.path, bytes),
+            })
+            .map_err(|()| Refused::Backup(file.path.to_owned()))?;
+        }
+    }
+    let mut written = Written::default();
+    for (file, current) in found {
+        let path = file.path.to_owned();
+        if current.as_deref() == Some(file.bytes) {
+            written.unchanged.push(path);
+        } else if put(profile, file).is_err() {
+            written.failed.push(path);
+        } else if current.is_some() {
+            written.replaced.push(path);
+        } else {
+            written.created.push(path);
+        }
+    }
+    Ok(written)
+}
+
+/// The bytes at `path` under `profile`, `None` when nothing is there. An error when
+/// something is there that must not be written over: a link on the way, a folder in
+/// the file's place, or a file that cannot be read.
+fn current(profile: &Path, path: &str) -> Result<Option<Vec<u8>>, ()> {
+    let mut at = profile.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        let kind = match fs::symlink_metadata(&at) {
+            Ok(found) => found.file_type(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        if kind.is_symlink() || parts.peek().is_some() != kind.is_dir() {
+            return Err(());
+        }
+    }
+    fs::read(&at).map(Some).map_err(|_| ())
+}
+
+/// Writes one file beside its place and renames it over.
+fn put(profile: &Path, file: &Incoming<'_>) -> io::Result<()> {
+    let target: PathBuf = file
+        .path
+        .split('/')
+        .fold(profile.to_path_buf(), |at, part| at.join(part));
+    // `current` saw no link among the folders that exist; the rest are made here.
+    if let Some(folder) = target.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut name = target.clone().into_os_string();
+    name.push(PARTIAL);
+    let partial = PathBuf::from(name);
+    // Left by an interrupted run. Removing a link removes the link, not its file.
+    match fs::remove_file(&partial) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let result = File::create_new(&partial)
+        .and_then(|mut out| {
+            out.write_all(file.bytes)?;
+            out.sync_all()
+        })
+        .and_then(|()| fs::rename(&partial, &target));
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests;
