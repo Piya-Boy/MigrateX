@@ -23,8 +23,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::infrastructure::networking::discovery::{
-    Advertisement, Discovery, DiscoveryError, FoundDevice, NameConflict,
+    Advertisement, Discovery, DiscoveryError, FoundDevice, NameConflict, NameConflictKind,
 };
+use crate::infrastructure::networking::pairing_session::PAIRING_PORT;
 
 /// Why a discovery-service operation failed.
 #[derive(Debug)]
@@ -81,8 +82,8 @@ struct Scan {
 
 /// The scan a workspace runs: [`DiscoveryService`], or a test's stand-in.
 pub trait DeviceScan {
-    /// Starts a scan of up to `timeout`. No instance name is left out: this computer
-    /// does not announce itself yet, so one under its name is another device.
+    /// Starts a scan of up to `timeout`. This computer's own announcement is left out
+    /// while it has one; otherwise a host under its name is another device.
     fn start(&mut self, timeout: Duration) -> Result<(), DiscoveryServiceError>;
 
     /// The result of a started scan, once, when it has finished.
@@ -90,10 +91,15 @@ pub trait DeviceScan {
 
     /// Leaves the instance `name` out of this session's scans.
     fn ignore(&mut self, instance: &str);
+
+    /// Announces this computer as `name` on the pairing port, or stops (`None`).
+    fn announce(&mut self, name: Option<&str>) -> Result<(), DiscoveryServiceError>;
 }
 
 impl DeviceScan for DiscoveryService {
     fn start(&mut self, timeout: Duration) -> Result<(), DiscoveryServiceError> {
+        self.follow_renames();
+        self.own = self.announced.iter().cloned().collect();
         self.start_scan(None, timeout)
     }
 
@@ -109,20 +115,58 @@ impl DeviceScan for DiscoveryService {
     fn ignore(&mut self, instance: &str) {
         DiscoveryService::ignore(self, instance);
     }
+
+    fn announce(&mut self, name: Option<&str>) -> Result<(), DiscoveryServiceError> {
+        match name {
+            Some(name) => {
+                self.advertise(name, PAIRING_PORT)?;
+                self.announced = Some(name.to_owned());
+                self.own.insert(name.to_owned());
+            }
+            None => {
+                self.stop_advertising();
+                self.announced = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The daemon renames an announcement whose name another device holds: that name is
+/// theirs, and the new one is this computer's.
+fn renamed(
+    own: &mut HashSet<String>,
+    announced: &mut Option<String>,
+    conflicts: Vec<NameConflict>,
+) {
+    for conflict in conflicts {
+        if conflict.kind == NameConflictKind::ServiceInstance && own.remove(&conflict.original) {
+            if announced.as_deref() == Some(conflict.original.as_str()) {
+                *announced = Some(conflict.renamed_to.clone());
+            }
+            own.insert(conflict.renamed_to);
+        }
+    }
 }
 
 /// Advertising and scanning for MigrateX devices on the LAN.
 pub struct DiscoveryService {
-    /// This computer's daemon: the advertisement lives here, and the
-    /// conflict monitor. It is never moved into a scan thread.
-    discovery: Discovery,
     /// This computer's advertisement guard; dropping it unregisters.
     advertisement: Option<Advertisement>,
+    /// The name it is announced under.
+    announced: Option<String>,
+    /// The names it was announced under during the scan under way, left out of the
+    /// result: the announcement can start, or be renamed, after the scan did.
+    own: HashSet<String>,
     /// The running scan, if any.
     scan: Option<Scan>,
     /// Instance names the user ignored. Ignored for this session only:
     /// a new session discovers the device again.
     ignored: HashSet<String>,
+    /// This computer's daemon: the advertisement lives here, and the
+    /// conflict monitor. It is never moved into a scan thread. Last, so that the advertisement
+    /// unregisters before the daemon shuts down.
+    discovery: Discovery,
 }
 
 impl DiscoveryService {
@@ -131,6 +175,8 @@ impl DiscoveryService {
         Ok(Self {
             discovery: Discovery::new()?,
             advertisement: None,
+            announced: None,
+            own: HashSet::new(),
             scan: None,
             ignored: HashSet::new(),
         })
@@ -182,6 +228,11 @@ impl DiscoveryService {
         Ok(())
     }
 
+    fn follow_renames(&mut self) {
+        let conflicts = self.take_conflicts();
+        renamed(&mut self.own, &mut self.announced, conflicts);
+    }
+
     /// Whether a scan is still running.
     pub fn is_scanning(&self) -> bool {
         self.scan
@@ -194,9 +245,12 @@ impl DiscoveryService {
         let Some(scan) = self.scan.take_if(|scan| scan.worker.is_finished()) else {
             return ScanPoll::default();
         };
+        self.follow_renames();
         match scan.worker.join() {
             Ok(Ok(mut found)) => {
-                found.retain(|d| !self.ignored.contains(&d.instance));
+                found.retain(|d| {
+                    !self.ignored.contains(&d.instance) && !self.own.contains(&d.instance)
+                });
                 ScanPoll { found, error: None }
             }
             Ok(Err(e)) => ScanPoll {
@@ -286,6 +340,69 @@ mod tests {
         wait_for_scan(&mut service);
         assert!(matches!(service.finished(), Some(Ok(_))));
         assert!(service.finished().is_none(), "delivered once");
+    }
+
+    #[test]
+    fn a_scan_leaves_out_what_this_service_announces() {
+        let mut service = DiscoveryService::new().expect("service");
+        let name = "Announced Own PC";
+        let found = |service: &mut DiscoveryService| {
+            DeviceScan::start(service, SCAN_TIMEOUT).expect("start scan");
+            wait_for_scan(service);
+            service.poll().found.iter().any(|d| d.instance == name)
+        };
+        service.announce(Some(name)).expect("announce");
+        assert!(service.is_advertising());
+        assert!(!found(&mut service));
+        service.announce(None).expect("stop");
+        assert!(!service.is_advertising());
+    }
+
+    #[test]
+    fn a_scan_started_before_the_announcement_still_leaves_it_out() {
+        let mut service = DiscoveryService::new().expect("service");
+        let name = "Announced Late PC";
+        DeviceScan::start(&mut service, SCAN_TIMEOUT).expect("start scan");
+        service.announce(Some(name)).expect("announce");
+        wait_for_scan(&mut service);
+        // Stopped again before the result is read: the scan has seen it.
+        service.announce(None).expect("stop");
+        assert!(!service.poll().found.iter().any(|d| d.instance == name));
+    }
+
+    #[test]
+    fn a_rename_moves_what_is_left_out_to_the_new_name() {
+        let conflict = |kind| NameConflict {
+            original: "PC".to_owned(),
+            renamed_to: "PC (2)".to_owned(),
+            kind,
+            interface: "eth0".to_owned(),
+        };
+        let mine = || HashSet::from(["PC".to_owned()]);
+        let (mut own, mut announced) = (mine(), Some("PC".to_owned()));
+        renamed(
+            &mut own,
+            &mut announced,
+            vec![conflict(NameConflictKind::HostName)],
+        );
+        assert_eq!((&own, announced.as_deref()), (&mine(), Some("PC")));
+
+        renamed(
+            &mut own,
+            &mut announced,
+            vec![conflict(NameConflictKind::ServiceInstance)],
+        );
+        assert_eq!(own, HashSet::from(["PC (2)".to_owned()]));
+        assert_eq!(announced.as_deref(), Some("PC (2)"));
+
+        // Someone else's rename is not followed.
+        let (mut own, mut announced) = (HashSet::new(), None);
+        renamed(
+            &mut own,
+            &mut announced,
+            vec![conflict(NameConflictKind::ServiceInstance)],
+        );
+        assert!(own.is_empty() && announced.is_none());
     }
 
     #[test]

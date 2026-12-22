@@ -235,10 +235,6 @@ fn private_key(identity: &DeviceIdentity) -> PrivateKeyDer<'static> {
 /// TCP port both sides of a pairing session use. Such a session is attempted
 /// once, on the same link as transfer, so a fixed port keeps the flow free of
 /// a port exchange. A closed port refuses the pairing attempt, never silently.
-#[expect(
-    dead_code,
-    reason = "the workspace pairing flow binds it once that slice lands"
-)]
 pub const PAIRING_PORT: u16 = 47_821;
 
 /// How long one socket operation of the pairing session may wait. A peer that
