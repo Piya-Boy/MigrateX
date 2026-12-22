@@ -171,6 +171,10 @@ mod tests {
     use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
 
     use super::*;
+    use crate::domain::entities::plugin::PluginRuntime;
+    use crate::plugins::runtime::Method;
+    use crate::plugins::runtime::host::tests::{fake, plugin};
+    use crate::plugins::runtime::host::{HostError, PluginHost};
 
     const ROLE: &str = "MIGRATEX_JOB_CHILD";
 
@@ -258,6 +262,37 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert_eq!(length(), stopped, "the grandchild is still running");
         run.child.wait().expect("ended");
+    }
+
+    /// The plugin host and a real job together.
+    #[test]
+    fn a_plugin_that_times_out_takes_what_it_started_with_it() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let plugin = plugin(PluginRuntime::ExternalProcess, true);
+        let mut host = PluginHost::start(
+            &plugin,
+            fake(),
+            folder.path(),
+            Duration::from_secs(3),
+            &WindowsAdapter,
+        )
+        .expect("start");
+        let method = |name| Method::new(name).expect("method");
+        host.call(&method("echo"), None).expect("echo");
+        let error = host.call(&method("spawn"), None).expect_err("hangs");
+        assert!(matches!(error, HostError::Timeout), "{error}");
+        // The host still exists: stopping the plugin is what ended its process.
+        let length = || {
+            fs::metadata(folder.path().join("beat"))
+                .expect("beat")
+                .len()
+        };
+        thread::sleep(Duration::from_millis(200));
+        let stopped = length();
+        assert!(stopped > 0, "the plugin's process never ran");
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(length(), stopped, "it is still running");
+        drop(host);
     }
 
     /// Throttling is not measured: timing would be flaky. This reads back what is set.

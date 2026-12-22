@@ -139,7 +139,8 @@ pub trait VariableStore {
 /// A process running under limits.
 pub struct Contained {
     pub child: Child,
-    /// Dropping it ends the process and every process it started.
+    /// Dropping it ends every process in the job: this one and those it started. A
+    /// process it asks a system service to start is not among them.
     pub guard: Box<dyn Send>,
 }
 

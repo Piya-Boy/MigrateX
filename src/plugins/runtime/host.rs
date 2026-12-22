@@ -262,7 +262,7 @@ impl Pipes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, OnceLock};
@@ -326,6 +326,16 @@ fn main() {
                 let _ = writeln!(out, r#"{{"jsonrpc":"2.0","method":"tick"}}"#);
             },
             "exit" => return,
+            "spawn" => {
+                std::fs::write("beat", "").unwrap();
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::thread::sleep(forever);
+                return;
+            }
             _ => {
                 std::thread::sleep(forever);
                 return;
@@ -339,7 +349,7 @@ fn main() {
 
     /// The fake plugin, compiled once per test run beside the test binary, so under
     /// `target/`: a static's temporary folder would never be removed.
-    fn fake() -> &'static Path {
+    pub(crate) fn fake() -> &'static Path {
         static FAKE_PLUGIN: OnceLock<PathBuf> = OnceLock::new();
         FAKE_PLUGIN.get_or_init(|| {
             let test_binary = std::env::current_exe().expect("test binary");
@@ -360,7 +370,7 @@ fn main() {
         })
     }
 
-    fn plugin(runtime: PluginRuntime, enabled: bool) -> Plugin {
+    pub(crate) fn plugin(runtime: PluginRuntime, enabled: bool) -> Plugin {
         let mut plugin = Plugin::new(
             "fake",
             "Fake",

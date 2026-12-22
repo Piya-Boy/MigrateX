@@ -109,8 +109,10 @@ impl ChannelName {
 }
 
 /// CPU and memory limits configured for a plugin, on the Plugins mockup's sliders:
-/// CPU 5 to 100 % in steps of 5, memory 64 to 2048 MB in steps of 64. Enforcing them
-/// belongs to the runtime host and differs by runtime and OS (`ARCHITECTURE.md` §13).
+/// CPU 5 to 100 % in steps of 5, memory 64 to 2048 MB in steps of 64. The CPU
+/// percentage is a share of all processors. Enforcing them differs by runtime and OS
+/// (`ARCHITECTURE.md` §13); external processes are held to them through
+/// `platform::abstraction::ProcessContainer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceLimits {
     cpu_percent: u32,
