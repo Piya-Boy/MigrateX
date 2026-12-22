@@ -6,6 +6,8 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+## Resolved
+
 ### Q-023 — When is the package file written, and what happens to packages nobody uses?
 
 - Raised: 2026-12-22
@@ -14,7 +16,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: the mockups say a package is "Saved as <name>.mxpkg in the package store" (Settings > Storage, default `E:\MigrateX`), and Validate checks its hashes and encryption. So the file must exist when Validate runs, before Final Confirmation, possibly holding encrypted secrets. Every wizard run starts with the same default name. The writer never overwrites.
 - Question: (a) write at Validate into a new folder in the package store, adding a number when the name is taken; when that run is replaced or abandoned, remove only the folder MigrateX itself wrote for it; keep the packages of started migrations. (b) the same, but remove nothing: every validation leaves a package the user deletes from the Packages page. (c) write only after Final Confirmation, so Validate keeps checking contents alone and the written file is checked before the restore.
 - Recommendation: (a). The approved Validate screen then tells the truth, and unused packages, secrets included, do not pile up. It removes only what the same run created.
-- Answer:
+- Answer (owner, 2026-12-22): "ทำตามที่แนะนำทุกข้อ" — per the recommendation: (a).
 
 ### Q-022 — Should "Data to write" count items that carry no data?
 
@@ -24,7 +26,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: Migration Preview and Final Confirmation count every selected item not set to Skip, as the mockups do, so an item installed by hand counts too, although its method says "No automatic change". With the sample data that is 9.3 GB of 182.3 GB. With this computer's real data, installed applications offer only that method, so the figure would be mostly their install size, none of which is written.
 - Question: should those two screens (a) leave out items installed by hand; (b) also leave out "Reinstall + restore settings", which writes settings but not the application's size; or (c) stay as the mockups are?
 - Recommendation: (a). It is certainly right for manual installs. A reinstall's settings size is not known separately, so (b) would understate it. The selection total on the Items step stays as it is.
-- Answer:
+- Answer (owner, 2026-12-22): "ทำตามที่แนะนำทุกข้อ" — per the recommendation: (a).
 
 ### Q-021 — When may this computer announce itself and accept connections?
 
@@ -34,7 +36,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: discovery (mDNS), pairing on port 47821 and presence probes on port 47822 are built, and nothing starts them yet. Announcing puts this computer's name on the local network; accepting opens a port and may raise a Windows Firewall prompt.
 - Question: should MigrateX announce and accept (a) only while the user has turned on "Allow this PC to be found", off at every start; (b) whenever the Device Discovery page is open; or (c) whenever the app runs?
 - Recommendation: (a). Nothing is exposed without the user asking, and presence answers only paired devices while it is on. It needs one switch on the Discovery page, which the mockup does not have, so approving (a) also approves adding it.
-- Answer:
+- Answer (owner, 2026-12-22): "ทำตามที่แนะนำทุกข้อ" — per the recommendation: (a), with the switch on the Discovery page.
 
 ### Q-020 — Which application gets the first file-based strategy?
 
@@ -43,7 +45,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Blocks: roadmap item 13, "Other methods". Q-015 decided how file-based items work: a strategy declares an application's file locations. Its first step is such a strategy, and item 7's application-specific strategies are Deferred because no Phase 1 document names an application.
 - Question: which application should be first?
 - Recommendation: Git for Windows, user configuration only: `%USERPROFILE%\.gitconfig` and `%USERPROFILE%\.config\git\` (locations to be verified against Git's documentation before use). Small text files, the same paths on every Windows PC. Credential files (`.git-credentials`) are never collected, and a `.gitconfig` value that looks like a secret is treated as sensitive.
-- Answer:
+- Answer (owner, 2026-12-22): "ทำตามที่แนะนำทุกข้อ" — per the recommendation: Git for Windows, user configuration only.
 
 ### Q-019 — What wire protocol does LAN transfer use?
 
@@ -53,9 +55,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Context: the pinned mutual TLS 1.3 channel, pairing, discovery and presence probes exist. `SPEC.md`, `PRD.md`, `ARCHITECTURE.md`, `SECURITY.md` and `docs/adr/` name the transfer methods, pause/resume and "validate protocol messages" (`SECURITY.md`), but no framing, message set, acknowledgement or resume rule.
 - Question: (a) Which framing and messages? (b) Who listens, and on which port? (c) How does an interrupted transfer resume, and when is it complete?
 - Recommendation: (a) over the pinned TLS stream, one frame = 4-byte big-endian length (at most 1 MiB, checked before reading) + 1-byte type; control frames are JSON through `serde_json` (offer: package name, size, SHA-256; accept with offset, or refuse with a reason; done; result), data frames are raw bytes of the already encrypted package. No new crate. (b) The destination listens on its own port 47823, only while the user has chosen to receive, accepts only paired fingerprints and one transfer at a time; a received package never restores without the usual approval. (c) The receiver answers an offer with the length it already holds for that SHA-256, after writing to a temporary file; the sender continues from there; the receiver acknowledges only after the whole file's SHA-256 matches, then renames it into place.
-- Answer:
-
-## Resolved
+- Answer (owner, 2026-12-22): "ทำตามที่แนะนำทุกข้อ" — per the recommendation, (a), (b) and (c).
 
 ### Q-004 — Plugin runtime and protocol
 
