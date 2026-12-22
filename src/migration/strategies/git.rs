@@ -1,0 +1,400 @@
+//! Git for Windows, user configuration (`QUESTIONS.md` Q-020,
+//! `docs/adr/0008-git-user-configuration.md`): which files are read, which of them may
+//! hold a secret, and what is left behind.
+//!
+//! Only files named here are opened. `.config\git\` can hold a credential store, so the
+//! folder is listed and never copied. Reading changes nothing, follows no link, and
+//! reports whatever it leaves.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
+
+use crate::domain::entities::inventory::may_hold_secret;
+use crate::domain::entities::package_manifest::EntryPath;
+
+/// Where Git keeps a user's configuration, relative to the profile folder.
+const MAIN_FILE: &str = ".gitconfig";
+const FOLDER: &str = ".config/git";
+const FOLDER_FILES: [&str; 3] = ["config", "ignore", "attributes"];
+/// The credential store's name in that folder, and in the profile (`git-credential-store`).
+const CREDENTIALS: [&str; 2] = ["credentials", ".git-credentials"];
+/// A configuration file is small text; anything larger is not one.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Included files followed, at most.
+const MAX_INCLUDES: usize = 32;
+
+/// One file of the configuration.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConfigFile {
+    /// Relative to the profile folder.
+    pub path: EntryPath,
+    pub bytes: Vec<u8>,
+    /// It may hold a secret, or could not be read as what it should be
+    /// (`SECURITY.md` §7.2).
+    pub sensitive: bool,
+}
+
+/// Never shows the content (`SECURITY.md` §15).
+impl fmt::Debug for ConfigFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigFile")
+            .field("path", &self.path.as_str())
+            .field("bytes", &self.bytes.len())
+            .field("sensitive", &self.sensitive)
+            .finish()
+    }
+}
+
+/// Why something is not collected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// A credential store: never opened.
+    Credentials,
+    /// In the folder, but not one of the files Git reads there by itself.
+    NotListed,
+    /// Included from outside the two approved places.
+    OutsideFolder,
+    /// A link, or reached through one.
+    Link,
+    TooLarge,
+    Unreadable,
+    /// Included, and not there.
+    Missing,
+    TooManyIncludes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    /// As found or as written in the include: shown to the user, never opened.
+    pub path: String,
+    pub why: Left,
+}
+
+#[derive(Debug, Default)]
+pub struct GitConfig {
+    pub files: Vec<ConfigFile>,
+    pub skipped: Vec<Skipped>,
+}
+
+/// The variables that make Git use other files than the ones read here. `env` reads an
+/// environment variable of the source; `profile` is its profile folder.
+pub fn redirections(env: impl Fn(&str) -> Option<String>, profile: &Path) -> Vec<&'static str> {
+    let same = |a: &str, b: &Path| {
+        let plain = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        plain(a) == plain(&b.to_string_lossy())
+    };
+    let set = |name| env(name).filter(|value| !value.is_empty());
+    let mut found = Vec::new();
+    if let Some(home) = set("HOME") {
+        if !same(&home, profile) {
+            found.push("HOME");
+        }
+    } else if let (Some(drive), Some(path)) = (set("HOMEDRIVE"), set("HOMEPATH"))
+        && !same(&format!("{drive}{path}"), profile)
+    {
+        found.push("HOMEDRIVE and HOMEPATH");
+    }
+    if set("XDG_CONFIG_HOME").is_some_and(|dir| !same(&dir, &profile.join(".config"))) {
+        found.push("XDG_CONFIG_HOME");
+    }
+    if set("GIT_CONFIG_GLOBAL").is_some() {
+        found.push("GIT_CONFIG_GLOBAL");
+    }
+    found
+}
+
+/// Reads the configuration under `profile`.
+pub fn collect(profile: &Path) -> GitConfig {
+    let mut found = GitConfig::default();
+    let mut wanted: VecDeque<(String, bool)> = VecDeque::new();
+    wanted.push_back((MAIN_FILE.to_owned(), false));
+    wanted.extend(FOLDER_FILES.map(|name| (format!("{FOLDER}/{name}"), false)));
+    list_the_rest(profile, &mut found);
+
+    let mut seen: Vec<String> = wanted.iter().map(|(path, _)| path.clone()).collect();
+    let mut includes = 0;
+    while let Some((path, included)) = wanted.pop_front() {
+        let file = match read(profile, &path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                if included {
+                    found.skipped.push(Skipped {
+                        path,
+                        why: Left::Missing,
+                    });
+                }
+                continue;
+            }
+            Err(why) => {
+                found.skipped.push(Skipped { path, why });
+                continue;
+            }
+        };
+        // `ignore` and `attributes` are not configuration: only their text is checked.
+        let is_config = included || path == MAIN_FILE || path.ends_with("/config");
+        let (sensitive, named) = match std::str::from_utf8(&file) {
+            Ok(text) if is_config => inspect(text),
+            Ok(text) => (may_hold_secret("", text) || has_token(text), Vec::new()),
+            Err(_) => (true, Vec::new()),
+        };
+        for target in named {
+            match resolve(&target, &path, profile) {
+                Ok(next) => {
+                    if seen.iter().any(|s| s.eq_ignore_ascii_case(&next)) {
+                        continue;
+                    }
+                    includes += 1;
+                    if includes > MAX_INCLUDES {
+                        found.skipped.push(Skipped {
+                            path: target,
+                            why: Left::TooManyIncludes,
+                        });
+                        continue;
+                    }
+                    seen.push(next.clone());
+                    wanted.push_back((next, true));
+                }
+                Err(why) => found.skipped.push(Skipped { path: target, why }),
+            }
+        }
+        found.files.push(ConfigFile {
+            path: EntryPath::new(path).expect("checked before reading"),
+            bytes: file,
+            sensitive,
+        });
+    }
+    found
+}
+
+/// Names what else the folder holds, without opening any of it.
+fn list_the_rest(profile: &Path, found: &mut GitConfig) {
+    let folder = profile.join(".config").join("git");
+    if !is_real_folder(&profile.join(".config")) || !is_real_folder(&folder) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&folder) else {
+        found.skipped.push(Skipped {
+            path: FOLDER.to_owned(),
+            why: Left::Unreadable,
+        });
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !FOLDER_FILES.iter().any(|f| f.eq_ignore_ascii_case(name)))
+        .collect();
+    names.sort();
+    found.skipped.extend(names.into_iter().map(|name| Skipped {
+        why: match is_credentials(&name) {
+            true => Left::Credentials,
+            false => Left::NotListed,
+        },
+        path: format!("{FOLDER}/{name}"),
+    }));
+}
+
+fn is_credentials(name: &str) -> bool {
+    CREDENTIALS.iter().any(|c| c.eq_ignore_ascii_case(name))
+}
+
+fn is_real_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
+/// The bytes of the file at `path` under `profile`; `None` when there is none.
+fn read(profile: &Path, path: &str) -> Result<Option<Vec<u8>>, Left> {
+    let mut at = profile.to_path_buf();
+    let parts: Vec<&str> = path.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        at.push(part);
+        let found = match fs::symlink_metadata(&at) {
+            Ok(found) => found,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(Left::Unreadable),
+        };
+        let kind = found.file_type();
+        if kind.is_symlink() {
+            return Err(Left::Link);
+        }
+        let last = index + 1 == parts.len();
+        if last != kind.is_file() {
+            return Err(Left::Unreadable);
+        }
+    }
+    let file = File::open(&at).map_err(|_| Left::Unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Left::Unreadable)?;
+    match bytes.len() as u64 > MAX_FILE_BYTES {
+        true => Err(Left::TooLarge),
+        false => Ok(Some(bytes)),
+    }
+}
+
+/// The profile-relative path an include names, when it is a file of the approved folder.
+fn resolve(target: &str, from: &str, profile: &Path) -> Result<String, Left> {
+    let target = target.replace('\\', "/");
+    let home = profile.to_string_lossy().replace('\\', "/");
+    let home = home.trim_end_matches('/');
+    let joined = if let Some(rest) = target.strip_prefix("~/") {
+        rest.to_owned()
+    } else if target
+        .get(..home.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(home))
+        && target[home.len()..].starts_with('/')
+    {
+        target[home.len() + 1..].to_owned()
+    } else if target.starts_with('~') || target.starts_with('/') || target.contains(':') {
+        return Err(Left::OutsideFolder);
+    } else {
+        match from.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{target}"),
+            None => target.clone(),
+        }
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in joined.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop().ok_or(Left::OutsideFolder)?;
+            }
+            part => parts.push(part),
+        }
+    }
+    let inside = parts.len() > 2
+        && parts[0].eq_ignore_ascii_case(".config")
+        && parts[1].eq_ignore_ascii_case("git");
+    if parts.iter().any(|part| is_credentials(part)) {
+        return Err(Left::Credentials);
+    }
+    // A short name such as `CREDEN~1` would open the credential store.
+    if !inside || parts.iter().any(|part| part.contains('~')) {
+        return Err(Left::OutsideFolder);
+    }
+    let path = parts.join("/");
+    // Refuses the spellings Windows reads as another name (`credentials.`, streams).
+    EntryPath::new(path.as_str()).map_err(|_| Left::OutsideFolder)?;
+    Ok(path)
+}
+
+/// A token written out, under whatever key.
+fn has_token(text: &str) -> bool {
+    const STARTS: [&str; 7] = [
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "github_pat_",
+        "glpat-",
+        "Bearer ",
+        "Basic ",
+    ];
+    STARTS.iter().any(|start| text.contains(start))
+}
+
+/// Whether the setting `key` = `value` may hold a secret.
+fn secret_setting(key: &str, value: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    // Git's names for secrets. The environment-variable name rule is too wide here:
+    // it would take `signingKey`, a key's identifier, and `showAuthor`.
+    let named = (key.contains("pass") && key != "askpass")
+        || ["token", "secret", "extraheader", "authorization", "cookie"]
+            .iter()
+            .any(|part| key.contains(part));
+    let proxy = key.contains("proxy") && value.contains('@');
+    named || proxy || may_hold_secret("", value) || has_token(value)
+}
+
+/// Whether a configuration file may hold a secret, and the files it includes. Anything
+/// this does not understand makes the file sensitive.
+fn inspect(text: &str) -> (bool, Vec<String>) {
+    let mut sensitive = false;
+    let mut includes = Vec::new();
+    let mut section = String::new();
+    let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
+    while let Some(line) = lines.next() {
+        let mut line = line.trim().to_owned();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let Some(end) = header_end(header) else {
+                return (true, includes);
+            };
+            let inside = &header[..end];
+            // A subsection can be a URL with its token: `[url "https://user:x@host/"]`.
+            sensitive |= may_hold_secret("", inside) || has_token(inside);
+            section = inside
+                .split([' ', '.', '"'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            line = header[end + 1..].trim().to_owned();
+            if line.is_empty() || line.starts_with(['#', ';']) {
+                continue;
+            }
+        }
+        // A trailing backslash continues the value on the next line.
+        while line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1 {
+            line.pop();
+            line.push_str(lines.next().unwrap_or_default());
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line.as_str(), ""));
+        let key = key.split(['#', ';']).next().unwrap_or_default().trim();
+        let named = key.starts_with(|c: char| c.is_ascii_alphabetic())
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        let Some(value) = unquote(value).filter(|_| named) else {
+            return (true, includes);
+        };
+        sensitive |= secret_setting(key, &value);
+        let includes_it = matches!(section.as_str(), "include" | "includeif");
+        if includes_it && key.eq_ignore_ascii_case("path") && !value.is_empty() {
+            includes.push(value);
+        }
+    }
+    (sensitive, includes)
+}
+
+/// Where the `]` closing a section header is, outside its quoted subsection.
+fn header_end(header: &str) -> Option<usize> {
+    let mut quoted = false;
+    let mut escaped = false;
+    header.char_indices().find_map(|(at, c)| {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => quoted = !quoted,
+            ']' if !quoted => return Some(at),
+            _ => {}
+        }
+        None
+    })
+}
+
+/// A value without its quotes and comment; `None` when a quote is left open.
+fn unquote(raw: &str) -> Option<String> {
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut chars = raw.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' => value.push(match chars.next()? {
+                'n' => '\n',
+                't' => '\t',
+                other => other,
+            }),
+            '#' | ';' if !quoted => break,
+            other => value.push(other),
+        }
+    }
+    (!quoted).then(|| value.trim_end().to_owned())
+}
+
+#[cfg(test)]
+mod tests;
