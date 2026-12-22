@@ -31,6 +31,8 @@ Result on 2026-12-22 (Edge 159.0.4402.72): two bugs fixed (Settings section nav 
 
 Screens under half compared, so their colors are **not** verified: `Migration/diagnostics`, `Migration/scan`, `Migration/methods`, `Migration/deps`, `Migration/validate`, `Migration/preview`, `Migration/conflicts`, `Migration/verify`, `Migration/results`, `Devices/discovery`, `Devices/diagnostics`.
 
+With `MIGRATEX_COLOR_STATE=1` for the dump, the wizard's picks are made and the runs finished first, as the mockup boards are drawn. Result on 2026-12-22: 0 differences in both themes, the earlier 32 included, and only `Migration/diagnostics`, `Migration/progress`, `Migration/verify`, `Migration/results`, `Devices/diagnostics` and `Jobs` are under half compared, so their colors are still **not** verified.
+
 ### Narrow page
 
 `MIGRATEX_PAGE_WIDTH=672` for the dump and `672` as the script's third argument also list the texts the app puts elsewhere. On 2026-12-22 the eight pages without a 672px test were read this way: one bug, a Plugin Manager caption that did not wrap (`plugins.md`). Device Manager, Packages, Notifications and Settings show no moved text; Device Details' one is a label at the top of a two-line row, as in Edge; Reports and Discovery differ by state. Text that other states would show is not covered.

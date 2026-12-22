@@ -21,6 +21,9 @@ mod results;
 mod scanner;
 mod start;
 mod transfer;
+/// For the color dump, which picks the mockup's method.
+#[cfg(test)]
+pub use transfer::Method as TransferMethod;
 mod validate;
 mod verify;
 
