@@ -249,7 +249,8 @@ fn file_digest(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
 /// Sends `source`, from its beginning, as `name` to the pinned device of `config`
 /// (`secure_channel::client_config`). Succeeds only when the receiver says it holds the
 /// whole, matching stream. A repeated call resumes where an interrupted one stopped.
-/// Setting `pause` ends the call with [`TransferError::Paused`].
+/// Setting `pause` ends the call with [`TransferError::Paused`], until the last data
+/// is sent: from there the call waits for the result, which a pause would lose.
 pub fn send(
     peer: SocketAddr,
     config: Arc<ClientConfig>,
@@ -257,9 +258,10 @@ pub fn send(
     name: &str,
     pause: &Arc<AtomicBool>,
 ) -> Result<(), TransferError> {
-    offer_and_send(peer, config, source, name, pause).map_err(|e| match e {
+    let mut all_sent = false;
+    offer_and_send(peer, config, source, name, pause, &mut all_sent).map_err(|e| match e {
         // The connection the pause ended. An answer from the receiver stands.
-        TransferError::Io(_) if pause.load(Ordering::Relaxed) => TransferError::Paused,
+        TransferError::Io(_) if !all_sent && pause.load(Ordering::Relaxed) => TransferError::Paused,
         e => e,
     })
 }
@@ -270,6 +272,7 @@ fn offer_and_send(
     mut source: impl Read + Seek,
     name: &str,
     pause: &Arc<AtomicBool>,
+    all_sent: &mut bool,
 ) -> Result<(), TransferError> {
     source.seek(SeekFrom::Start(0))?;
     let (size, sha256) = digest(&mut Cancellable(&mut source, pause))?;
@@ -308,6 +311,12 @@ fn offer_and_send(
         }
         write_frame(&mut tls, DATA, &buffer[..read])?;
     }
+    if pause.load(Ordering::Relaxed) {
+        return Err(TransferError::Paused);
+    }
+    // The receiver has all of it once `done` arrives: no pause from here.
+    *all_sent = true;
+    tls.sock.cancel_on(Arc::default())?;
     write_control(&mut tls, DONE, json!({}))?;
     tls.sock.relax(check_time(size));
     match read_frame(&mut tls)? {

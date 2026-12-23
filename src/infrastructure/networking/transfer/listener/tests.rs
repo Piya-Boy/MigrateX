@@ -1,5 +1,7 @@
 use super::super::tests::{Pair, accepted, contents, offer, pair, raw, sha, source};
-use super::super::{DATA, OFFER, Refusal, send, write_control, write_frame};
+use super::super::{
+    ACCEPT, DATA, DONE, OFFER, RESULT, Refusal, read_frame, send, write_control, write_frame,
+};
 use super::*;
 use crate::infrastructure::networking::secure_channel::server_config;
 use crate::infrastructure::security::device_identity::DeviceIdentity;
@@ -271,6 +273,54 @@ fn a_paused_send_goes_on_from_what_arrived() {
     send_all(&pair, address, dir.path()).expect("resumed");
     let (received, ()) = next(&listener).expect("received");
     assert_eq!(std::fs::read(received.path).expect("file"), contents());
+}
+
+/// A pause that comes while the result is awaited does not end the wait, and does not
+/// pass off a connection that broke as paused.
+#[test]
+fn a_pause_after_the_last_data_does_not_lose_the_result() {
+    let sent = paused_at_done(true);
+    assert!(sent.is_ok(), "{sent:?}");
+    let sent = paused_at_done(false);
+    assert!(matches!(sent, Err(TransferError::Io(_))), "{sent:?}");
+}
+
+/// Sends to a receiver that pauses the sender on reading `done`, then answers, or
+/// drops the connection instead.
+fn paused_at_done(answers: bool) -> Result<(), TransferError> {
+    let dir = tempfile::tempdir().expect("dir");
+    let pair = pair();
+    let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    let address = socket.local_addr().expect("address");
+    let pause: Arc<AtomicBool> = Arc::default();
+    let (server, at_done) = (pair.server.clone(), pause.clone());
+    // A receiver that is slow with its answer, and paused at while it is.
+    let receiver = thread::spawn(move || {
+        let (stream, _) = socket.accept().expect("accept");
+        let connection = rustls::ServerConnection::new(server).expect("connection");
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        assert_eq!(read_frame(&mut tls).expect("offer").0, OFFER);
+        write_control(&mut tls, ACCEPT, serde_json::json!({ "offset": 0 })).expect("accept");
+        while read_frame(&mut tls).expect("frame").0 != DONE {}
+        at_done.store(true, Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(100));
+        if !answers {
+            return;
+        }
+        write_control(&mut tls, RESULT, serde_json::json!({ "ok": true })).expect("result");
+        use std::io::Write;
+        tls.flush().expect("flushed");
+    });
+
+    let sent = send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &pause,
+    );
+    receiver.join().expect("receiver");
+    sent
 }
 
 /// Sends the test's source, never pausing.

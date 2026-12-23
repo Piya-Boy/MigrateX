@@ -168,6 +168,35 @@ fn digest_of(path: &Path) -> io::Result<Sha256Digest> {
     }
 }
 
+/// Whether `held` has every one of `files` of `dir`, byte for byte. A manifest alone
+/// does not tell: it lists an encrypted entry by its plaintext.
+fn same_files(dir: &Path, held: &Path, files: &[EntryPath]) -> bool {
+    files.iter().all(|file| {
+        check_entry_path(held, file).is_ok()
+            && same_bytes(&entry_path(dir, file), &entry_path(held, file)).unwrap_or(false)
+    })
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    let size = a.metadata()?.len();
+    if b.metadata()?.len() != size {
+        return Ok(false);
+    }
+    let mut left = size;
+    let (mut one, mut two) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    while left > 0 {
+        let want = left.min(one.len() as u64) as usize;
+        a.read_exact(&mut one[..want])?;
+        b.read_exact(&mut two[..want])?;
+        if one[..want] != two[..want] {
+            return Ok(false);
+        }
+        left -= want as u64;
+    }
+    Ok(true)
+}
+
 fn read_table(from: &mut impl Read) -> Result<Vec<(String, u64)>, PackageReadError> {
     const MALFORMED: PackageReadError =
         PackageReadError::Stream("the received data has a malformed file table");
@@ -294,8 +323,9 @@ fn fill(
 }
 
 /// Unpacks a received stream into a new folder `<name>.mxpkg` of `store`, adding a
-/// number when the name is taken. Nothing existing is written over, and a refused
-/// stream leaves nothing.
+/// number when the name is taken. A package already there under that name with the
+/// same bytes is returned instead: a sender that never read the result sends again.
+/// Nothing existing is written over, and a refused stream leaves nothing.
 pub fn unpack(
     mut from: impl Read,
     store: &Path,
@@ -321,6 +351,12 @@ pub fn unpack(
 
     let mut written = Vec::new();
     let done = fill(&mut from, &staging, limits, &mut written).and_then(|()| {
+        let held = numbered(store, name, "mxpkg").find(|dir| same_files(&staging, dir, &written));
+        if let Some(held) = held {
+            // The folder is this call's own; a leftover is not a reason to fail.
+            let _ = remove_files(&staging, &written);
+            return Ok(held);
+        }
         // A rename cannot take the place of a folder that holds anything.
         let target = numbered(store, name, "mxpkg")
             .find(|dir| fs::symlink_metadata(dir).is_err())
