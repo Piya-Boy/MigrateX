@@ -86,9 +86,9 @@ def app_screens(path):
     return screens
 
 
-def probe(board, theme, directory, width):
+def probe(board, theme, directory, width, selectors="h1,.page *"):
     command = [sys.executable, "-I", "scripts/fidelity/board_probe.py", board + ".dc.html",
-               str(directory), str(width + 24), "--sel", "h1,.page *"]
+               str(directory), str(width + 24), "--sel", selectors]
     if theme == "dark":
         command.append("--dark")
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")

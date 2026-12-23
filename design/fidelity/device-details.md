@@ -8,7 +8,8 @@ Measured 2026-12-22 with `board_probe.py DeviceDetails.dc.html 1176`, `--replace
 | Overview, Hardware, Operating system, Network cards | Matches |
 | Storage table and bars, Software table and badges, Snapshot card | Matches |
 | Narrow page (672): the Overview tab's filled and bordered boxes, by script (`README.md`) | Match. The status dot and the usage bars are not compared exactly (circles; within 0.6px). |
-| Narrow page (672): other tabs, drawers and dialogs | Not measured |
+| Narrow page (672): the other tabs, by script (`README.md`); Software also `narrow_software_matches_edge` | Match; Storage's two usage bars differ by up to 0.35px, as at 1152 |
+| Narrow page (672): dialogs | Not measured |
 | Dark theme: the theme picks colors only (`README.md`) | Same layout |
 | Screenshots, Light and Dark | Pending |
 
@@ -22,3 +23,4 @@ Fixed by this measurement:
 - The Storage table's Size, Used and Free columns were left-aligned; they are `.num`.
 - Mono facts (`.t-mono`) were 13px instead of 12px.
 - The empty software inventory dropped the table header and added a package icon.
+- 2026-12-23, narrow page: an application's name did not wrap, so the Software table gave its column more than the browser does, and another cell wrapped instead. Fixed.
