@@ -335,3 +335,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Backup page and remaining texts claim nothing unavailable on real data | Completed | merge of fix/local-backup-page
 2026-12-23 | A first restore run never adds to a backup already held under its job's id | Completed | merge of fix/first-run-backup
 2026-12-23 | An item whose original could not be kept says why | Completed | merge of feat/why-originals-not-kept
+2026-12-23 | A damaged backup registry can be reset without touching the originals (no UI yet) | Completed | merge of feat/reset-backup-registry
