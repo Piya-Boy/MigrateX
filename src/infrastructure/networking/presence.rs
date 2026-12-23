@@ -52,9 +52,10 @@ pub(super) struct Deadline {
 /// The first and the longest pause of a polled socket with nothing to do.
 const POLL_FIRST: Duration = Duration::from_millis(1);
 const POLL_LAST: Duration = Duration::from_millis(20);
-/// How long an operation yields before its first pause. In a transfer the other end
-/// is usually ready within this, and a pause lasts far longer than asked: sleeping at
-/// once held a loopback transfer to 32 MiB/s, against about 220 with this.
+/// How long an operation yields before its first pause, once the session is relaxed.
+/// In a transfer the other end is usually ready within this. Pausing at once held a
+/// 1 GiB loopback transfer to 32 MiB/s: 15,314 pauses of 3.8 ms on average, each
+/// twice as long as the last up to the longest.
 const POLL_SPIN: Duration = Duration::from_millis(1);
 
 impl Deadline {
@@ -89,7 +90,14 @@ impl Deadline {
         mut operation: impl FnMut(&mut TcpStream) -> io::Result<T>,
     ) -> io::Result<T> {
         let until = Instant::now() + self.left()?;
-        let spin_until = Instant::now() + POLL_SPIN;
+        // Not before: until then the peer may be anyone, and one byte a millisecond
+        // would keep this thread spinning.
+        let spin = if self.idle.is_some() {
+            POLL_SPIN
+        } else {
+            Duration::ZERO
+        };
+        let spin_until = Instant::now() + spin;
         let mut pause = POLL_FIRST;
         loop {
             let cancelled = self.cancel.as_ref();
