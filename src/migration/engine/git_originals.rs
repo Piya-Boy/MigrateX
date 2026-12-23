@@ -64,7 +64,8 @@ pub enum NotKept {
     Held,
     /// The list of backups cannot be read or saved.
     Registry,
-    /// The original itself cannot be written.
+    /// The original cannot be added: it cannot be written, its earlier records cannot
+    /// be checked, or there is no room for another.
     Write,
 }
 
@@ -73,7 +74,7 @@ impl fmt::Display for NotKept {
         f.write_str(match self {
             Self::Held => "a backup is already held under this job's id",
             Self::Registry => "the list of backups cannot be read or saved",
-            Self::Write => "it could not be written to the backups folder",
+            Self::Write => "it could not be added to this job's backup",
         })
     }
 }
