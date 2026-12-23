@@ -315,3 +315,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A test holds every screen's Dark layout to Light's; the mockups' boxes do not change with the theme either | Completed | merge of test/dark-layout
 2026-12-23 | Every table scrolls inside its card when wider than the page; narrow starting states compared | Completed | merge of fix/table-scroll
 2026-12-23 | Narrow page compared by tab and finished state; application names wrap in Device Details | Completed | merge of test/narrow-states
+2026-12-23 | Device Diagnostics has the mockup's device select and title; removing d1 no longer leaves it selected (screenshots pending) | In Progress | merge of fix/diagnostics-picker
