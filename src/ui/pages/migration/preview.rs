@@ -238,7 +238,8 @@ fn effect_line(ui: &mut Ui, icon: Icon, tone: Tone, runs: &[Run<'_>]) {
     });
 }
 
-/// The search, then the risk chips with their counts over every selected item.
+/// The search, then the risk chips with their counts over every selected item. With no
+/// item rated there is nothing to filter by, and a count of 0 would read as "no risk".
 fn toolbar(ui: &mut Ui, view: &mut PreviewView, items: &[CatalogItem]) {
     let selected: Vec<&CatalogItem> = items.iter().filter(|i| i.selected).collect();
     let chips: Vec<(Option<Risk>, &str, usize)> = std::iter::once((None, "All", selected.len()))
@@ -247,6 +248,7 @@ fn toolbar(ui: &mut Ui, view: &mut PreviewView, items: &[CatalogItem]) {
             (Some(r), r.label(), n)
         }))
         .collect();
+    let rated = items.iter().any(|i| i.risk.is_some());
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), TOOLBAR_HEIGHT),
         Layout::left_to_right(Align::Center),
@@ -259,7 +261,7 @@ fn toolbar(ui: &mut Ui, view: &mut PreviewView, items: &[CatalogItem]) {
                 .show(ui);
             // The search is 8 before the chips, the chips 6 apart (`.chips`).
             ui.spacing_mut().item_spacing = vec2(CHIP_GAP, 0.0);
-            for (risk, label, n) in chips {
+            for (risk, label, n) in chips.into_iter().filter(|_| rated) {
                 if badge::chip_tally(ui, label, &n.to_string(), view.risk == risk).clicked() {
                     view.risk = risk;
                 }
