@@ -537,3 +537,23 @@ fn the_item_says_why_its_original_was_not_kept() {
         assert!(report.items.iter().any(|i| i.result == said), "{why:?}");
     }
 }
+
+#[test]
+fn a_reset_registry_leaves_the_originals_and_their_ids_stay_taken() {
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let one = backup(&registry, state.path(), "MX-1").expect("backup");
+    one.keep(original(".gitconfig", "a")).expect("kept");
+    let file = registry.lock().expect("lock").path().to_owned();
+    fs::write(file, b"not the registry").expect("damaged");
+
+    *registry.lock().expect("lock") = BackupStore::reset(state.path()).expect("reset");
+
+    assert!(entries(&registry).is_empty());
+    assert_eq!(
+        first(state.path(), "MX-1", ".gitconfig"),
+        Some(b"a".to_vec())
+    );
+    let refused = backup(&registry, state.path(), "MX-1").err();
+    assert_eq!(refused, Some(BackupRefused::Taken));
+}

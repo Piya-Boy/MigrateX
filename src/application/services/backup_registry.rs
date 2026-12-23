@@ -58,6 +58,8 @@ pub enum BackupStoreError {
     NotAuthentic(StateCryptoError),
     /// The file is well formed but breaks a rule this store enforces.
     Corrupt(String),
+    /// A reset was asked for and there is nothing damaged to replace.
+    NotDamaged,
 }
 
 impl fmt::Display for BackupStoreError {
@@ -77,6 +79,7 @@ impl fmt::Display for BackupStoreError {
                 )
             }
             Self::Corrupt(why) => write!(f, "the backup registry file is not usable: {why}"),
+            Self::NotDamaged => f.write_str("the backup registry is not damaged"),
         }
     }
 }
@@ -142,6 +145,38 @@ impl BackupStore {
             key,
             counter: 0,
         })
+    }
+
+    /// Replaces a damaged registry of `folder` with an empty one under a new key.
+    /// Only for damage: a file that cannot be read, or one a later version wrote,
+    /// is refused and left. Only on the user's confirmation, and nothing calls it
+    /// by itself (`SECURITY.md` §7.3). The jobs' originals stay where they are,
+    /// listed nowhere, so no retention period covers them any more. The caller
+    /// puts the returned store in place of its open one.
+    pub fn reset(folder: impl Into<PathBuf>) -> Result<Self, BackupStoreError> {
+        let folder = folder.into();
+        match Self::new(&folder).and_then(|mut store| store.load()) {
+            Ok(_) => return Err(BackupStoreError::NotDamaged),
+            Err(
+                BackupStoreError::NotJson
+                | BackupStoreError::NotAuthentic(_)
+                | BackupStoreError::Corrupt(_)
+                | BackupStoreError::Key(StateCryptoError::KeyFileUnreadable),
+            ) => {}
+            Err(e) => return Err(e),
+        }
+        // The key first: a state file without its key only fails to open, while a
+        // key without its state file would count its nonces from the start again.
+        for name in [KEY_FILE_NAME, FILE_NAME] {
+            match std::fs::remove_file(folder.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let mut fresh = Self::new(folder)?;
+        // Written at once, so a store opened before this cannot seal over it.
+        fresh.save(&[])?;
+        Ok(fresh)
     }
 
     /// The registry file's path, for messages and the wiring.
@@ -323,6 +358,91 @@ mod tests {
         let mut store = BackupStore::new(dir.path()).expect("store");
         store.load().expect("loaded");
         assert_eq!(store.counter, 2);
+    }
+
+    fn refused(folder: &Path) -> BackupStoreError {
+        BackupStore::reset(folder).err().expect("refused")
+    }
+
+    #[test]
+    fn a_damaged_registry_is_replaced_by_an_empty_one_under_a_new_key() {
+        type Damage = fn(&Path);
+        let damages: [(&str, Damage); 4] = [
+            ("state", |f| {
+                std::fs::write(f.join(FILE_NAME), "junk").expect("damaged")
+            }),
+            ("key", |f| {
+                std::fs::write(f.join(KEY_FILE_NAME), "junk").expect("damaged")
+            }),
+            // A reset that stopped between its two removals.
+            ("half reset", |f| {
+                std::fs::remove_file(f.join(KEY_FILE_NAME)).expect("removed")
+            }),
+            // Sealed by this key, and still no backup list.
+            ("contents", |f| {
+                let (key, _) = StateKey::load_or_create(&f.join(KEY_FILE_NAME)).expect("key");
+                let plain = br#"{"version":1}"#;
+                let (_, sealed) = key.seal(9, FILE_NAME.as_bytes(), plain).expect("sealed");
+                std::fs::write(f.join(FILE_NAME), sealed).expect("damaged");
+            }),
+        ];
+        for (name, damage) in damages {
+            let dir = tempfile::tempdir().expect("dir");
+            let mut old = BackupStore::new(dir.path()).expect("store");
+            old.save(&[]).expect("saved");
+            let key = std::fs::read(dir.path().join(KEY_FILE_NAME)).expect("key");
+            damage(dir.path());
+
+            let mut fresh = BackupStore::reset(dir.path()).expect(name);
+            let now = std::fs::read(dir.path().join(KEY_FILE_NAME)).expect("key");
+            assert_ne!(now, key, "{name}");
+            // Even before anything more is saved, a store opened before the reset
+            // cannot write its old key's file over the new one.
+            assert!(old.save(&[]).is_err(), "{name}");
+            let kept = [stored(
+                "job-MX-1",
+                BackupLocation::Destination,
+                Retention::Days(NonZeroU32::MIN),
+                UNIX_EPOCH,
+            )];
+            fresh.save(&kept).expect("saved");
+            let mut again = BackupStore::new(dir.path()).expect("store");
+            assert_eq!(again.load().expect(name), Some(kept.to_vec()), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_damaged_is_not_reset() {
+        let dir = tempfile::tempdir().expect("dir");
+        let folder = dir.path();
+        assert!(matches!(refused(folder), BackupStoreError::NotDamaged));
+        BackupStore::new(folder)
+            .expect("store")
+            .save(&[])
+            .expect("saved");
+        assert!(matches!(refused(folder), BackupStoreError::NotDamaged));
+
+        // Written by a later build: not this one's to throw away.
+        let (key, _) = StateKey::load_or_create(&folder.join(KEY_FILE_NAME)).expect("key");
+        let plain = br#"{"version":2,"backups":[]}"#;
+        let (_, sealed) = key.seal(9, FILE_NAME.as_bytes(), plain).expect("sealed");
+        std::fs::write(folder.join(FILE_NAME), &sealed).expect("file");
+        assert!(matches!(
+            refused(folder),
+            BackupStoreError::UnknownVersion(_)
+        ));
+        assert_eq!(std::fs::read(folder.join(FILE_NAME)).expect("file"), sealed);
+
+        // Neither file read: a locked file is not a damaged one.
+        let key = std::fs::read(folder.join(KEY_FILE_NAME)).expect("key");
+        std::fs::remove_file(folder.join(FILE_NAME)).expect("removed");
+        std::fs::create_dir(folder.join(FILE_NAME)).expect("folder");
+        assert!(matches!(refused(folder), BackupStoreError::Io(_)));
+        assert_eq!(std::fs::read(folder.join(KEY_FILE_NAME)).expect("key"), key);
+        std::fs::remove_file(folder.join(KEY_FILE_NAME)).expect("removed");
+        std::fs::create_dir(folder.join(KEY_FILE_NAME)).expect("folder");
+        assert!(matches!(refused(folder), BackupStoreError::Key(_)));
+        assert!(folder.join(FILE_NAME).is_dir());
     }
 
     fn device(id: &str) -> DeviceId {
