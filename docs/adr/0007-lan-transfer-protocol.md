@@ -39,12 +39,13 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 **What the listener must do.**
 
 - `ok` means the stream arrived, not that it was unpacked. The source does not report a migration complete because of it, and the destination reports an unpack failure itself.
-- Delete `.stream` only after unpacking succeeds, and decide when abandoned `.part`, `.stream` and `.incoming` items are removed: all can hold unencrypted entries.
+- Built 2026-12-23: the listener runs the caller's step on each received stream while it still holds `busy`, and `use_cases::unpack_received` unpacks it and then removes the stream. Whoever starts the listener joins the two and shows the failure.
+- Delete `.stream` only after unpacking succeeds (done), and decide when abandoned `.part`, `.stream` and `.incoming` items are removed: all can hold unencrypted entries.
 - `room` covers the stream and the unpacked folder together.
 - Done in the listener: one at a time; stop and a new trusted list cut open sessions. The receiving socket is polled for this, because Windows leaves a blocked read waiting through a `shutdown` from another thread.
 - Call `set_config` after every removal. It cuts every open session, so a pairing made during a transfer must add the device without cutting, which the listener cannot do yet.
 - Read `room` for each offer: the figure given at start is out of date after the first transfer.
-- Hold `busy` until unpacking ends and `.stream` is deleted: an offer of the same package would rename the file being read.
+- Hold `busy` until unpacking ends and `.stream` is deleted (done): an offer of the same package would rename the file being read.
 - Time one large transfer in a release build: the polled socket sleeps at least 1 ms whenever it has nothing to read, which may limit a gigabit link.
 - Pause on the sending side by giving `send` the same cancel flag (`Deadline::cancel_on`).
 - The receiving side words its own refusals: the messages of `TransferError` speak of the other PC.

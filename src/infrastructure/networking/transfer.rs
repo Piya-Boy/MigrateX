@@ -342,8 +342,9 @@ pub fn receive(
     if session.busy.swap(true, Ordering::AcqRel) {
         return Err(refuse(&mut tls, Refusal::Busy));
     }
-    // Held until this returns: two sessions would append to one file.
-    let _held = Busy(session.busy.clone());
+    // Held as long as the session is: two sessions would append to one file, and
+    // whoever serves it may still be working on what arrived.
+    session.held = Some(Busy(session.busy.clone()));
     let part = folder.join(format!("{}.part", offer.sha256));
     let path = folder.join(format!("{}.stream", offer.sha256));
     // Offered again although it arrived: the sender never read the result. It is
@@ -419,6 +420,8 @@ pub struct Session {
     pub cancel: Arc<AtomicBool>,
     /// Whether the offer was accepted.
     pub began: bool,
+    /// Releases `busy` when the session is dropped.
+    held: Option<Busy>,
 }
 
 struct Busy(Arc<AtomicBool>);

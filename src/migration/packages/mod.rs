@@ -26,6 +26,9 @@ use crate::domain::entities::package_manifest::{
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
 
 mod store;
+#[cfg(test)]
+pub use store::stream::pack;
+pub use store::stream::unpack;
 pub use store::{PackageWriteError, WrittenPackage, read_package, write_into_store};
 // Restore (roadmap item 11) reads packages; until it lands these have no caller outside
 // the store's own tests.

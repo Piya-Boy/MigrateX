@@ -1,6 +1,7 @@
 //! Takes transfers while the user allows it (`docs/adr/0007-lan-transfer-protocol.md`):
-//! one at a time, from paired devices only. It moves streams and nothing more; what
-//! arrived is unpacked, and restored, elsewhere and only with the user's approval.
+//! one at a time, from paired devices only. What arrived is handed to the caller's
+//! `after`, which unpacks it, while no other transfer is taken; nothing is restored
+//! without the user's approval.
 
 use std::collections::HashMap;
 use std::io;
@@ -20,8 +21,12 @@ use crate::infrastructure::networking::presence::Slot;
 /// How often the accept loop looks for a connection and for its stop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
-/// What a transfer that began came to.
-pub type Finished = Result<Received, TransferError>;
+/// What a transfer that began came to: what arrived, and what the caller's `after`
+/// made of it.
+pub type Finished<T> = Result<(Received, T), TransferError>;
+
+/// Run on each received stream before the next transfer is taken.
+pub type After<T> = Arc<dyn Fn(&Received) -> T + Send + Sync>;
 
 struct Shared {
     config: Mutex<Arc<ServerConfig>>,
@@ -45,13 +50,13 @@ fn cut(shared: &Shared) {
 }
 
 /// Takes transfers into its folder until dropped.
-pub struct TransferListener {
+pub struct TransferListener<T> {
     shared: Arc<Shared>,
     accepting: Option<thread::JoinHandle<()>>,
-    finished: Receiver<Finished>,
+    finished: Receiver<Finished<T>>,
 }
 
-impl TransferListener {
+impl<T: Send + 'static> TransferListener<T> {
     /// Serves `listener` with `config` (`secure_channel::server_config`: paired devices
     /// only). One transfer writes at most `room` bytes into `folder`; unpacking it
     /// needs as much again.
@@ -60,6 +65,7 @@ impl TransferListener {
         config: Arc<ServerConfig>,
         folder: PathBuf,
         room: u64,
+        after: After<T>,
     ) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let shared = Arc::new(Shared {
@@ -72,7 +78,7 @@ impl TransferListener {
         let serving = shared.clone();
         let accepting = thread::Builder::new()
             .name("transfer-listener".to_owned())
-            .spawn(move || accept(&listener, &serving, &folder, room, &send))?;
+            .spawn(move || accept(&listener, &serving, &folder, room, &after, &send))?;
         Ok(Self {
             shared,
             accepting: Some(accepting),
@@ -81,7 +87,7 @@ impl TransferListener {
     }
 
     /// The next transfer that ended, well or not, after it was accepted.
-    pub fn next_finished(&self) -> Option<Finished> {
+    pub fn next_finished(&self) -> Option<Finished<T>> {
         self.finished.try_recv().ok()
     }
 
@@ -93,12 +99,13 @@ impl TransferListener {
     }
 }
 
-fn accept(
+fn accept<T: Send + 'static>(
     listener: &TcpListener,
     shared: &Arc<Shared>,
     folder: &std::path::Path,
     room: u64,
-    finished: &Sender<Finished>,
+    after: &After<T>,
+    finished: &Sender<Finished<T>>,
 ) {
     let open = Arc::new(AtomicUsize::new(0));
     let mut number = 0u64;
@@ -124,6 +131,7 @@ fn accept(
             lock(&shared.config).clone()
         };
         let (shared, folder, finished) = (shared.clone(), folder.to_owned(), finished.clone());
+        let after = after.clone();
         let id = number;
         // A thread that cannot start drops the closure, and with it the slot.
         let spawned = thread::Builder::new()
@@ -134,11 +142,17 @@ fn accept(
                     busy: shared.busy.clone(),
                     cancel,
                     began: false,
+                    ..Session::default()
                 };
                 let result = receive(stream, config, &folder, room, &mut session);
                 lock(&shared.sessions).remove(&id);
                 // A refused or unpaired connection is the peer's to report.
                 if session.began {
+                    // The session, and so `busy`, is still held here.
+                    let result = result.map(|received| {
+                        let made = after(&received);
+                        (received, made)
+                    });
                     let _ = finished.send(result);
                 }
             });
@@ -150,7 +164,7 @@ fn accept(
     }
 }
 
-impl Drop for TransferListener {
+impl<T> Drop for TransferListener<T> {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(accepting) = self.accepting.take() {

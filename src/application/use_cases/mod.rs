@@ -32,3 +32,9 @@ pub mod resume_restore;
 
 #[cfg(test)]
 mod tracked;
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the receive listener's caller uses it (Q-025)")
+)]
+pub mod unpack_received;
