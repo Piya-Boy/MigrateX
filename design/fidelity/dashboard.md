@@ -14,6 +14,7 @@ Compared 2026-12-08: the board with its own snapshot data (`scripts/fidelity/boa
 | Quick Actions | Match: 339.34 wide from 514, 38 apart; count at 1104,635 | Match | Match |
 | Migration Activity | Match: items 50 apart from 904; button at 1202 | Match | Match |
 | System Status | Match: values at 920/968/1036/1084, RAM wraps; sparklines 394×36 at 741; rule at 1116; agent row at 1129; note's "just now" at 1078.67, two lines | Match | Match |
+| System Status: the agent and jobs cells | The shorter one centered in the row (1137 and 1157 beside a wrapped jobs note at 1129) | Match | Fixed 2026-12-23: the agent's texts sat 8px high at 1152 |
 | Active Job | Match: id row at 1314, title at 1346, bar at 1376, buttons at 1398 | Match | Match |
 | Needs Attention | Match: rows 61 apart from 1314, `.ico` at 1324; buttons at the row end | Match | Match |
 | Customize: callout | Match (`--replace "edit: false" "edit: true"`): `.callout.info` at 74, 80 tall; with Quick Actions hidden, `Hidden:` at 41,119; chip at 91.06 (162.97×26); Reset layout at 260.03 (117.2×28). With every widget hidden the chips wrap to a second line and the callout is 112 tall. At 672: 98 tall, Reset at 41,197 | Match | Match |
