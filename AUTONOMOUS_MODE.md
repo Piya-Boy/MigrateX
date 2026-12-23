@@ -317,3 +317,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Narrow page compared by tab and finished state; application names wrap in Device Details | Completed | merge of test/narrow-states
 2026-12-23 | Device Diagnostics has the mockup's device select and title; removing d1 no longer leaves it selected (screenshots pending) | In Progress | merge of fix/diagnostics-picker
 2026-12-23 | Clickable controls on each screen's opening tab and the item and job drawers have screen reader names | Completed | merge of fix/unnamed-buttons
+2026-12-23 | Reports' Items, Verification and Audit log tabs compared at the narrow page; control names compared with the mockups on opening tabs | Completed | merge of test/narrow-reports
