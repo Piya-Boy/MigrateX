@@ -39,6 +39,25 @@ pub fn scan_snapshot(
     device: DeviceId,
     previous: Option<&ScanSnapshot>,
 ) -> ScanSnapshot {
+    refreshed(adapter, device, previous, false)
+}
+
+/// [`scan_snapshot`] reading every area, changed or not, for a cleared scan cache. An
+/// area that cannot be read still keeps what the previous snapshot held.
+pub fn reread_snapshot(
+    adapter: &dyn PlatformAdapter,
+    device: DeviceId,
+    previous: Option<&ScanSnapshot>,
+) -> ScanSnapshot {
+    refreshed(adapter, device, previous, true)
+}
+
+fn refreshed(
+    adapter: &dyn PlatformAdapter,
+    device: DeviceId,
+    previous: Option<&ScanSnapshot>,
+    all: bool,
+) -> ScanSnapshot {
     let Some(snapshot) = previous.filter(|s| s.device() == &device) else {
         return ScanSnapshot::first(device, scan(adapter));
     };
@@ -47,7 +66,7 @@ pub fn scan_snapshot(
         if snapshot.changed(area, current) {
             marked.mark_stale(area);
         }
-        snapshot.needs_rescan(area, current)
+        all || snapshot.needs_rescan(area, current)
     });
     marked.refresh(results)
 }
