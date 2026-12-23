@@ -50,7 +50,7 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 - Read the free space for each offer (done: the listener asks with `busy` held, and takes a transfer only when the rest of the stream and its whole unpacked copy fit).
 - Open before this is wired: `.stream` is deleted after unpacking, so if the sender loses the result it sends everything again and a second package appears. A failed write of the result leaves the stream and unpacks nothing, so the window is small; ignore a pause once `done` is sent, or remember the digests unpacked.
 - Hold `busy` until unpacking ends and `.stream` is deleted (done): an offer of the same package would rename the file being read.
-- Time one large transfer in a release build: the polled socket sleeps at least 1 ms whenever it has nothing to read, which may limit a gigabit link.
+- Timed 2026-12-23, 1 GiB over loopback in a release build (`a_large_loopback_transfer`): the polled socket's pauses held it to 32 MiB/s; yielding for 1 ms before the first pause gives about 220 MiB/s, both ends' hashing included. Not yet timed between two computers.
 - Pause on the sending side (done): `send` takes a cancel flag and returns `Paused`; sending again resumes.
 - The receiving side words its own refusals: the messages of `TransferError` speak of the other PC.
 

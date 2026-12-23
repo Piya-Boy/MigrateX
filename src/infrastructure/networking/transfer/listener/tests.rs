@@ -283,3 +283,37 @@ fn send_all(pair: &Pair, address: SocketAddr, dir: &std::path::Path) -> Result<(
         &Arc::default(),
     )
 }
+
+/// Run by hand, in a release build:
+/// `cargo test --release a_large_loopback_transfer -- --ignored --nocapture`
+#[test]
+#[ignore = "moves 1 GiB; for timing by hand"]
+fn a_large_loopback_transfer() {
+    const MIB: usize = 1024;
+    let dir = tempfile::tempdir().expect("dir");
+    let into = tempfile::tempdir().expect("into");
+    let path = dir.path().join("large");
+    {
+        use std::io::Write;
+        let block: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let mut file = std::fs::File::create(&path).expect("source");
+        for _ in 0..MIB {
+            file.write_all(&block).expect("write");
+        }
+    }
+    let pair = pair();
+    let (listener, address) = listening(&pair, into.path());
+    let source = std::fs::File::open(&path).expect("source");
+    let started = Instant::now();
+    send(
+        address,
+        pair.client.clone(),
+        source,
+        "Large",
+        &Arc::default(),
+    )
+    .expect("sent");
+    let took = started.elapsed().as_secs_f64();
+    println!("{MIB} MiB in {took:.1} s: {:.0} MiB/s", MIB as f64 / took);
+    next(&listener).expect("received");
+}
