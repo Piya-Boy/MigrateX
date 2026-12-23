@@ -312,3 +312,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A send can be paused and resumed; the receiver reads its room per transfer (item 11 slice) | Completed | merge of feature/transfer-pause
 2026-12-23 | The polled transfer socket yields before it pauses: loopback 32 to 220 MiB/s (item 11 slice) | Completed | merge of feature/transfer-speed
 2026-12-23 | Device Manager measured at the narrow page and in Dark; the tile beside a wrapped name is centered | Completed | merge of test/devices-narrow
+2026-12-23 | A test holds every screen's Dark layout to Light's; the mockups' boxes do not change with the theme either | Completed | merge of test/dark-layout
