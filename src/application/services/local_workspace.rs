@@ -33,6 +33,7 @@ use crate::domain::entities::inventory::{ComponentKind, Freshness};
 use crate::domain::entities::migration_candidate::{AreaGap, area_gap};
 use crate::domain::entities::migration_item::{ItemId, MethodChoice};
 use crate::domain::entities::migration_item::{MigrationMethod, SupportLevel};
+use crate::domain::entities::migration_plan::MigrationPlan;
 use crate::domain::entities::migration_plan::PlanBlocker;
 use crate::domain::entities::package_manifest::PackageLimits;
 use crate::domain::entities::scan_snapshot::{Findings, ProblemScope, ScanArea, ScanSnapshot};
@@ -349,7 +350,10 @@ impl LocalWorkspace {
         &self,
         destination: Option<&str>,
         include_secrets: bool,
-    ) -> (Vec<ValidationCheck>, Option<PackageContents>) {
+    ) -> (
+        Vec<ValidationCheck>,
+        Option<(PackageContents, MigrationPlan)>,
+    ) {
         use ValidationOutcome::{Failed, Passed, Warning};
         let fail = |title, detail: &str| (vec![check(title, Failed, detail.to_owned())], None);
         let registered = |id: &str| DeviceId::new(id).and_then(|id| self.registry.get(&id));
@@ -442,7 +446,7 @@ impl LocalWorkspace {
                 "Not checked: this version does not compare the destination.".to_owned(),
             ),
         ];
-        (checks, Some(package))
+        (checks, Some((package, plan)))
     }
 
     /// Why the package could not be built, naming the items.
@@ -544,6 +548,7 @@ impl LocalWorkspace {
     fn write(
         &mut self,
         contents: PackageContents,
+        plan: MigrationPlan,
         package: PackageRequest<'_>,
     ) -> Result<(), String> {
         let settings = &self.state.settings;
@@ -564,7 +569,13 @@ impl LocalWorkspace {
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
             // Nobody listening drops the package, which removes it.
-            let _ = send.send(write_checked(&store, &name, &contents, passphrase.as_ref()));
+            let _ = send.send(write_checked(
+                &store,
+                &name,
+                &contents,
+                plan,
+                passphrase.as_ref(),
+            ));
         });
         self.writing = Some(receive);
         Ok(())
@@ -593,6 +604,17 @@ impl LocalWorkspace {
         set_package_check(&mut run.checks, outcome, detail);
         run.status = RunStatus::Done;
         run.completed = run.checks.len();
+    }
+
+    /// Hands over the validated run for `destination`: its plan and its package,
+    /// once. The run is over, and the package is removed when the taker drops it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "start_job takes it"))]
+    fn take_validated(&mut self, destination: &str) -> Option<Written> {
+        let written = self
+            .written
+            .take_if(|w| w.plan.destination.id.as_str() == destination)?;
+        self.state.validation = no_validation();
+        Some(written)
     }
 
     /// Removes the package of the run that ended. One still being written removes itself.
@@ -792,6 +814,8 @@ fn set_package_check(checks: &mut [ValidationCheck], outcome: ValidationOutcome,
 /// A written package that is removed with its holder.
 struct Written {
     package: Option<WrittenPackage>,
+    /// What the package was built from: a job takes this, never a plan built again.
+    plan: MigrationPlan,
     files: usize,
     encrypted: usize,
 }
@@ -835,12 +859,14 @@ fn write_checked(
     store: &Path,
     name: &str,
     contents: &PackageContents,
+    plan: MigrationPlan,
     passphrase: Option<&Passphrase>,
 ) -> Result<Written, String> {
     let package = write_into_store(store, name, contents, passphrase)
         .map_err(|e| format!("The package could not be written: {e}."))?;
     let written = Written {
         package: Some(package.clone()),
+        plan,
         files: contents.files.len(),
         encrypted: contents
             .manifest
@@ -1946,8 +1972,8 @@ impl Workspace for LocalWorkspace {
         self.reset_validation();
         let (mut checks, contents) = self.validation_checks(destination, package.include_secrets);
         let mut writing = None;
-        if let Some(contents) = contents {
-            match self.write(contents, package) {
+        if let Some((contents, plan)) = contents {
+            match self.write(contents, plan, package) {
                 Ok(()) => writing = checks.iter().position(|c| c.title == PACKAGE_FILE),
                 Err(why) => set_package_check(&mut checks, ValidationOutcome::Failed, why),
             }
@@ -3584,6 +3610,62 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn a_job_takes_the_validated_plan_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        validate_with(&mut ws, &destination, true);
+
+        assert!(ws.take_validated("another").is_none());
+        let taken = ws.take_validated(&destination).expect("validated");
+        assert_eq!(taken.plan.destination.id.as_str(), destination);
+        assert_eq!(taken.plan.items.len(), 1);
+        assert_eq!(taken.plan.items[0].name(), "EDITOR");
+        assert!(taken.plan.include_secrets, "the run's authorization");
+        assert!(!ws.state().validation.written);
+        assert!(ws.take_validated(&destination).is_none(), "only once");
+        assert_eq!(packages(dir.path()), ["work.mxpkg"], "the taker has it");
+        drop(taken);
+        assert!(packages(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_change_after_validation_leaves_no_plan_to_take() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        let id = ws
+            .state()
+            .items
+            .iter()
+            .find(|i| i.selected)
+            .map(|i| i.id.clone())
+            .expect("selected");
+        let changes: [&dyn Fn(&mut LocalWorkspace); 6] = [
+            &|ws| ws.set_method(&id, Some(Method::Skip)),
+            &|ws| ws.toggle_item(&id),
+            &|ws| ws.set_selected(std::slice::from_ref(&id), false),
+            &|ws| ws.clear_selection(),
+            &|ws| ws.set_flag(SettingFlag::ExportSecrets, false),
+            &|ws| {
+                ws.apply_recommended_methods();
+            },
+        ];
+        for (n, change) in changes.iter().enumerate() {
+            ws.clear_selection();
+            ws.set_flag(SettingFlag::ExportSecrets, true);
+            pick(&mut ws, "EDITOR", Method::Export);
+            validate_with(&mut ws, &destination, true);
+            assert!(ws.written.is_some(), "{n}");
+            change(&mut ws);
+            assert!(ws.take_validated(&destination).is_none(), "{n}");
+        }
     }
 
     /// Q-023: one folder for the run, gone when the run is replaced or abandoned.
