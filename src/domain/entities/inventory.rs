@@ -158,10 +158,22 @@ const TOKEN_STARTS: [&str; 7] = [
 
 /// Secret keys and tokens of Stripe (<https://docs.stripe.com/keys>), Slack
 /// (<https://docs.slack.dev/authentication/tokens>) and Anthropic
-/// (<https://platform.claude.com/docs/en/get-api-key>), read 2026-12-23. Matched only
+/// (<https://platform.claude.com/docs/en/get-api-key>, and
+/// <https://docs.slack.dev/authentication/using-token-rotation>), read 2026-12-23. Matched only
 /// where no letter or digit comes before: `disk_test_` is not Stripe's `sk_test_`.
-const WORD_TOKEN_STARTS: [&str; 8] = [
-    "sk_live_", "sk_test_", "rk_live_", "rk_test_", "xoxb-", "xoxp-", "xapp-", "sk-ant-",
+const WORD_TOKEN_STARTS: [&str; 11] = [
+    "sk_live_",
+    "sk_test_",
+    "sk_org_live_",
+    "sk_org_test_",
+    "rk_live_",
+    "rk_test_",
+    "xoxb-",
+    "xoxp-",
+    "xapp-",
+    // A Slack refresh token.
+    "xoxe-",
+    "sk-ant-",
 ];
 
 /// Parts of a variable name that suggest a secret (`SECURITY.md` §7.2: passwords,
@@ -221,7 +233,17 @@ mod tests {
     #[test]
     fn other_vendors_tokens_are_masked_only_where_one_starts() {
         for start in [
-            "sk_live_", "sk_test_", "rk_live_", "rk_test_", "xoxb-", "xoxp-", "xapp-", "sk-ant-",
+            "sk_live_",
+            "sk_test_",
+            "sk_org_live_",
+            "sk_org_test_",
+            "rk_live_",
+            "rk_test_",
+            "xoxb-",
+            "xoxp-",
+            "xapp-",
+            "xoxe-",
+            "sk-ant-",
         ] {
             for before in ["", " ", "key=", "\"", "xoxe."] {
                 let value = format!("{before}{start}FAKE");
