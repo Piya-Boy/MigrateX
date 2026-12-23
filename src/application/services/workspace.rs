@@ -2375,6 +2375,10 @@ pub trait Workspace {
     /// when the source changes or a migration starts over.
     fn reset_scan(&mut self);
 
+    /// Makes the next scan read every area again (`clearCache`). The shown scan,
+    /// its items and the selection stay until that scan ends.
+    fn clear_scan_cache(&mut self);
+
     /// The source changed after the snapshot (`staleScan`, a simulation control).
     fn mark_source_changed(&mut self);
 

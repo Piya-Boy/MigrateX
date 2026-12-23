@@ -149,7 +149,7 @@ const RESTORE_SETTINGS_BODY: &str = "All options on this screen return to their 
      Packages, jobs and devices are not affected.";
 /// The mockup's toasts on the Settings page.
 const SETTINGS_RESTORED: &str = "Settings restored to defaults.";
-const NO_SCAN_CACHE: &str = "Clearing the scan cache is not available yet. Unchanged results are reused until MigrateX closes.";
+const LOCAL_SCAN_CACHE_CLEARED: &str = "The next scan will read everything again.";
 const SCAN_CACHE_CLEARED: &str = "Scan cache cleared (simulated).";
 /// The Dashboard card's Reset layout, as the Dashboard page words its own toast.
 const DASHBOARD_LAYOUT_RESET: &str = "Dashboard layout reset to default.";
@@ -645,12 +645,13 @@ impl Shell {
                 });
             }
             Intent::ClearScanCache => {
+                ws.clear_scan_cache();
                 self.toasts.push(Toast {
                     notice: Notice {
                         text: if ws.state().simulated {
                             SCAN_CACHE_CLEARED
                         } else {
-                            NO_SCAN_CACHE
+                            LOCAL_SCAN_CACHE_CLEARED
                         }
                         .to_owned(),
                         kind: EventKind::Ok,
@@ -4005,7 +4006,7 @@ mod tests {
             shapes.extend(draw(&mut shell, &mut ws, vec![]));
         }
         let said: Vec<String> = texts(&shapes).into_iter().map(|t| t.0).collect();
-        for toast in ["Drafts are not saved", "Clearing the scan cache"] {
+        for toast in ["Drafts are not saved", "The next scan will read everything"] {
             assert!(said.iter().any(|t| t.contains(toast)), "{toast}: {said:?}");
         }
         assert!(

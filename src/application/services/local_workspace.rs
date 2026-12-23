@@ -75,7 +75,10 @@ pub struct LocalWorkspace {
     diagnosing: Option<Receiver<Read>>,
     /// The source scan under way, and the last one's snapshot of this computer, which
     /// the next one refreshes.
-    scanning: Option<Receiver<ScanSnapshot>>,
+    /// The scan under way, and whether it reads every area again.
+    scanning: Option<(Receiver<ScanSnapshot>, bool)>,
+    /// The user cleared the scan cache and no scan has read everything since.
+    reread: bool,
     snapshot: Option<ScanSnapshot>,
     /// What the pages call the last snapshot: its number here and when it was taken.
     scans: u32,
@@ -133,6 +136,7 @@ impl LocalWorkspace {
             reading: Some(read(&adapter)),
             diagnosing: None,
             scanning: None,
+            reread: false,
             snapshot: None,
             discovery: None,
             announced_as: String::new(),
@@ -210,9 +214,10 @@ impl LocalWorkspace {
 
     /// Takes in a finished scan of this computer.
     fn collect_scan(&mut self) {
-        let Some(receiver) = &self.scanning else {
+        let Some((receiver, all)) = &self.scanning else {
             return;
         };
+        let all = *all;
         let snapshot = match receiver.try_recv() {
             Ok(snapshot) => snapshot,
             Err(TryRecvError::Empty) => return,
@@ -262,6 +267,8 @@ impl LocalWorkspace {
             snapshot: format!("SNAP-{}", self.scans),
             taken: self.taken.clone(),
         };
+        // Cleared while this one ran, the request is for the next.
+        self.reread &= !all;
         self.show_items(&snapshot);
         self.snapshot = Some(snapshot);
         self.show_devices();
@@ -1911,13 +1918,19 @@ impl Workspace for LocalWorkspace {
             status: RunStatus::Running,
             ..no_scan()
         };
-        self.scanning = Some(scan_on_thread(&self.adapter, local, self.snapshot.clone()));
+        let all = self.reread;
+        let previous = self.snapshot.clone().filter(|_| !all);
+        self.scanning = Some((scan_on_thread(&self.adapter, local, previous), all));
     }
 
     fn reset_scan(&mut self) {
         self.reset_validation();
         self.scanning = None;
         self.state.scan = no_scan();
+    }
+
+    fn clear_scan_cache(&mut self) {
+        self.reread = true;
     }
 
     fn mark_source_changed(&mut self) {}
@@ -2097,6 +2110,7 @@ mod tests {
         ApplicationInfo, ComponentValue, EnvironmentComponent,
     };
     use crate::domain::entities::package_manifest::EntryPath;
+    use crate::domain::entities::scan_snapshot::Fingerprint;
     use crate::infrastructure::networking::discovery::Discovery;
     use crate::infrastructure::networking::presence::probe;
     use crate::infrastructure::networking::secure_channel::client_config;
@@ -2640,6 +2654,8 @@ mod tests {
         plain: Arc<AtomicBool>,
         /// The first application is no longer installed.
         gone: Arc<AtomicBool>,
+        /// Every area's fingerprint says nothing changed since the last read.
+        unchanged: Arc<AtomicBool>,
     }
 
     impl Failing {
@@ -2650,6 +2666,7 @@ mod tests {
                 environment: Arc::default(),
                 plain: Arc::default(),
                 gone: Arc::default(),
+                unchanged: Arc::default(),
             }
         }
 
@@ -2670,6 +2687,11 @@ mod tests {
     }
 
     impl PlatformAdapter for Failing {
+        fn area_fingerprint(&self, _: ScanArea) -> Result<Option<Fingerprint>, PlatformError> {
+            let same = self.unchanged.load(Ordering::SeqCst);
+            Ok(same.then(|| Fingerprint::new(b"same".to_vec())))
+        }
+
         fn supports(&self, capability: PlatformCapability) -> bool {
             self.inner.supports(capability)
         }
@@ -2683,6 +2705,10 @@ mod tests {
                 return Err(denied(PlatformCapability::DiscoverApplications));
             }
             let mut found = self.inner.discover_applications()?;
+            // An area with something unread is always read again.
+            if self.unchanged.load(Ordering::SeqCst) {
+                found.unreadable.clear();
+            }
             if self.gone.load(Ordering::SeqCst) {
                 found.found.remove(0);
                 // With an entry unread, the missing one would be kept as unverified.
@@ -2716,6 +2742,60 @@ mod tests {
     fn scan(ws: &mut LocalWorkspace) -> Vec<Notice> {
         ws.start_scan("local");
         settle(ws)
+    }
+
+    #[test]
+    fn a_cleared_scan_cache_reads_every_area_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.unchanged.store(true, Ordering::SeqCst);
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        let ids: Vec<String> = ws.state().items.iter().map(|i| i.id.clone()).collect();
+        ws.set_selected(&ids, true);
+        let had = ws.state().items.len();
+
+        // Unchanged by its fingerprint, so the uninstall goes unseen.
+        adapter.gone.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        assert_eq!(ws.state().items.len(), had);
+
+        ws.clear_scan_cache();
+        assert_eq!(ws.state().items.len(), had, "the shown scan stays");
+        // A scan that reads nothing does not use the request up.
+        adapter.applications.store(true, Ordering::SeqCst);
+        adapter.environment.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        adapter.applications.store(false, Ordering::SeqCst);
+        adapter.environment.store(false, Ordering::SeqCst);
+        scan(&mut ws);
+        assert_eq!(ws.state().items.len(), had - 1);
+        assert!(ws.state().items.iter().any(|i| i.selected), "kept");
+
+        // Read once: unchanged areas are reused again.
+        adapter.gone.store(false, Ordering::SeqCst);
+        scan(&mut ws);
+        assert_eq!(ws.state().items.len(), had - 1);
+    }
+
+    /// The scan under way was started from the old snapshot, so it is not the one
+    /// asked for.
+    #[test]
+    fn a_cache_cleared_during_a_scan_applies_to_the_next_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.unchanged.store(true, Ordering::SeqCst);
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        let had = ws.state().items.len();
+        adapter.gone.store(true, Ordering::SeqCst);
+
+        ws.start_scan("local");
+        ws.clear_scan_cache();
+        settle(&mut ws);
+        assert_eq!(ws.state().items.len(), had);
+        scan(&mut ws);
+        assert_eq!(ws.state().items.len(), had - 1);
     }
 
     #[test]
