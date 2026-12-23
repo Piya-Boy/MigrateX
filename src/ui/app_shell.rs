@@ -3971,6 +3971,20 @@ mod tests {
                 "{drawn:?}"
             );
         }
+        // Settings > Diagnostics says what the scan cache button really does.
+        shell.go(Route::page(Page::Settings));
+        for i in 0..3 {
+            if i == 1 {
+                shell.pages.settings.section = 9;
+            }
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        let caption = "The next scan reads everything again.";
+        assert!(drawn.iter().any(|t| t.0.contains(caption)), "{drawn:?}");
+        assert!(
+            drawn.iter().all(|t| !t.0.contains("Removes cached")),
+            "{drawn:?}"
+        );
         // Turning secrets on says what a real package would take.
         shell.dialog = None;
         shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);

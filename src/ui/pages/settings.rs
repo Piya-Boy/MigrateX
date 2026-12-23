@@ -793,7 +793,11 @@ fn diagnostics(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 ui,
                 typography::T_CAP,
                 p.text3,
-                "Removes cached snapshots. Packages and backups are not touched.",
+                if ws.simulated {
+                    "Removes cached snapshots. Packages and backups are not touched."
+                } else {
+                    "The next scan reads everything again. Packages and backups are not touched."
+                },
             );
         });
     });
