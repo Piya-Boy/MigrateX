@@ -265,24 +265,40 @@ mod tests {
         .report
     }
 
+    fn saved(_: &MigrationJob) -> Result<(), ()> {
+        Ok(())
+    }
+
     fn undo(
-        job: &MigrationJob,
+        job: &mut MigrationJob,
         report: &RestoreReport,
         backup: &RestoreBackup<'_>,
         store: &mut Store,
     ) -> RollbackReport {
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-        roll_back(job, Some(report), backup, store, &mut log, UNIX_EPOCH).report
+        roll_back(
+            job,
+            Some(report),
+            backup,
+            store,
+            &mut log,
+            UNIX_EPOCH,
+            saved,
+        )
+        .expect("saved")
+        .report
     }
 
     /// A rollback after a crash or restart: no restore report is left.
     fn undo_without_report(
-        job: &MigrationJob,
+        job: &mut MigrationJob,
         backup: &RestoreBackup<'_>,
         store: &mut Store,
     ) -> RollbackReport {
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-        roll_back(job, None, backup, store, &mut log, UNIX_EPOCH).report
+        roll_back(job, None, backup, store, &mut log, UNIX_EPOCH, saved)
+            .expect("saved")
+            .report
     }
 
     /// The first run's write of `name`, which stopped before its outcome was saved.
@@ -310,7 +326,7 @@ mod tests {
                 .iter()
                 .any(|i| i.result == ItemResult::AlreadyPresent)
         );
-        let undone = undo(&job, &report, &backup, &mut store);
+        let undone = undo(&mut job, &report, &backup, &mut store);
         assert!(undone.is_complete(), "{undone:?}");
         assert!(store.0.is_empty(), "nothing was there before");
     }
@@ -328,7 +344,7 @@ mod tests {
 
         let report = resume(&mut job, &backup, &mut store);
         assert_ne!(store.0["PATH"], text(r"C:\mine"), "merged again");
-        let undone = undo(&job, &report, &backup, &mut store);
+        let undone = undo(&mut job, &report, &backup, &mut store);
         assert!(undone.is_complete(), "{undone:?}");
         assert_eq!(store.0.len(), 1);
         assert_eq!(store.0["PATH"], text(r"C:\mine"));
@@ -343,7 +359,7 @@ mod tests {
         let report = resume(&mut job, &backup, &mut store);
         store.0.insert("EDITOR".to_owned(), text("nano"));
 
-        let undone = undo(&job, &report, &backup, &mut store);
+        let undone = undo(&mut job, &report, &backup, &mut store);
         assert!(!undone.is_complete());
         assert_eq!(store.0.len(), 1);
         assert_eq!(store.0["EDITOR"], text("nano"));
@@ -376,7 +392,7 @@ mod tests {
         std::fs::write(&newest[0], b"damaged").expect("damaged");
 
         let report = resume(&mut job, &backup, &mut store);
-        let undone = undo(&job, &report, &backup, &mut store);
+        let undone = undo(&mut job, &report, &backup, &mut store);
         assert!(!undone.is_complete());
         assert_eq!(store.0["EDITOR"], text("code"), "left as it is");
     }
@@ -390,7 +406,8 @@ mod tests {
         let report = resume(&mut job, &backup, &mut store);
         // The same report against a job folder that holds no records.
         let elsewhere = Backups::new();
-        let undone = undo(&job, &report, &elsewhere.of(&job), &mut store);
+        let kept = elsewhere.of(&job);
+        let undone = undo(&mut job, &report, &kept, &mut store);
         assert!(!undone.is_complete());
         assert_eq!(store.0.len(), 3);
     }
@@ -417,7 +434,7 @@ mod tests {
             // LANG is already there: the interrupted run may have written it.
             store.0.insert("LANG".to_owned(), text("th_TH"));
             let report = resume(&mut job, &backup, &mut store);
-            let undone = undo(&job, &report, &backup, &mut store);
+            let undone = undo(&mut job, &report, &backup, &mut store);
             assert!(!undone.is_complete(), "{recorded:?}");
             let not_undone: Vec<_> = undone
                 .items
@@ -438,11 +455,12 @@ mod tests {
     #[test]
     fn a_write_is_undone_after_a_crash_without_a_resume() {
         let backups = Backups::new();
-        let job = fixtures::running(fixtures::plan());
+        let mut job = fixtures::running(fixtures::plan());
         let mut store = Store::default();
         write_then_stop(&backups.of(&job), &mut store, "EDITOR", "code");
 
-        let undone = undo_without_report(&job, &backups.of(&job), &mut store);
+        let kept = backups.of(&job);
+        let undone = undo_without_report(&mut job, &kept, &mut store);
         assert!(undone.is_complete(), "{undone:?}");
         assert_eq!(undone.items.len(), 1);
         assert_eq!(undone.announcement, Announcement::Sent);
@@ -458,7 +476,8 @@ mod tests {
         resume(&mut job, &backup, &mut store);
         assert_eq!(store.0.len(), 3);
 
-        let undone = undo_without_report(&job, &backups.of(&job), &mut store);
+        let kept = backups.of(&job);
+        let undone = undo_without_report(&mut job, &kept, &mut store);
         assert!(undone.is_complete(), "{undone:?}");
         assert!(store.0.is_empty());
     }
@@ -478,7 +497,8 @@ mod tests {
         let mut store = Store::default();
 
         // LANG has no outcome: the app may have stopped after writing it.
-        let undone = undo_without_report(&job, &backups.of(&job), &mut store);
+        let kept = backups.of(&job);
+        let undone = undo_without_report(&mut job, &kept, &mut store);
         let mut listed: Vec<_> = undone.items.iter().map(|(i, _)| i.clone()).collect();
         listed.sort_by_key(|i| i.as_str().to_owned());
         assert_eq!(
@@ -505,10 +525,83 @@ mod tests {
                 job.record(&job.plan().items[0].id().clone(), recorded)
                     .expect("recorded");
             }
-            let undone = undo_without_report(&job, &backups.of(&job), &mut Store::default());
+            let kept = backups.of(&job);
+            let undone = undo_without_report(&mut job, &kept, &mut Store::default());
             assert_eq!(undone.items.len(), listed, "{recorded:?}");
             assert_eq!(undone.is_complete(), listed == 0, "{recorded:?}");
         }
+    }
+
+    #[test]
+    fn a_rolled_back_job_cannot_be_resumed() {
+        let backups = Backups::new();
+        let (mut job, checkpoint) = interrupted();
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        write_then_stop(&backup, &mut store, "EDITOR", "code");
+        undo_without_report(&mut job, &backup, &mut store);
+        assert_eq!(job.state(), JobState::Cancelled);
+
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        let refused = resume_restore(
+            &mut job,
+            ResumeInputs {
+                checkpoint,
+                destination: &destination(),
+                package: &fixtures::package(),
+                approval: &fixtures::approval(),
+                variables: &fixtures::payloads(),
+                git: None,
+                backup: &backup,
+            },
+            &mut store,
+            &mut log,
+            UNIX_EPOCH,
+        );
+        assert!(matches!(refused, Err(ResumeProblem::Restore(_))));
+        assert!(store.0.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_undone_until_the_cancelled_job_is_saved() {
+        let backups = Backups::new();
+        let (mut job, _) = interrupted();
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        write_then_stop(&backup, &mut store, "EDITOR", "code");
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        // Twice: the second try finds the job cancelled already and still saves.
+        for _ in 0..2 {
+            let refused = roll_back(
+                &mut job,
+                None,
+                &backup,
+                &mut store,
+                &mut log,
+                UNIX_EPOCH,
+                |job: &MigrationJob| Err(job.state()),
+            );
+            assert_eq!(refused.expect_err("not saved"), JobState::Cancelled);
+            assert_eq!(store.0["EDITOR"], text("code"));
+        }
+        assert!(entries(log).is_empty(), "no rollback to record");
+    }
+
+    #[test]
+    fn a_rollback_that_stopped_partway_is_finished_by_running_it_again() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        write_then_stop(&backup, &mut store, "PATH", r"C:\tools");
+        write_then_stop(&backup, &mut store, "EDITOR", "code");
+        undo_without_report(&mut job, &backup, &mut store);
+        // As if the app had stopped before the second value was put back.
+        store.0.insert("PATH".to_owned(), text(r"C:\tools"));
+
+        let again = undo_without_report(&mut job, &backup, &mut store);
+        assert!(again.is_complete(), "{again:?}");
+        assert!(store.0.is_empty());
     }
 
     #[test]

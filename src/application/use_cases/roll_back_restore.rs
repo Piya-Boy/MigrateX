@@ -8,6 +8,10 @@
 //! disk: it needs no restore report, so it works after a crash or a restart. With
 //! backups off the report is all there is, and without it nothing that may have been
 //! written is called undone.
+//!
+//! A rollback ends the job: one still going is cancelled, and saved, before anything
+//! is undone. A resume would otherwise skip the items with recorded outcomes although
+//! their values are gone. A rollback that stopped partway is run again.
 
 use std::io::Write;
 use std::time::SystemTime;
@@ -17,6 +21,7 @@ use crate::domain::entities::configuration::Configuration;
 use crate::domain::entities::migration_item::{MethodChoice, MigrationItem, MigrationMethod};
 use crate::domain::entities::migration_job::MigrationJob;
 use crate::domain::value_objects::completion_state::CompletionState;
+use crate::domain::value_objects::job_state::JobState;
 use crate::infrastructure::logging::audit::{AuditError, AuditLog, SecurityEvent};
 use crate::migration::engine::restore::{
     self, Announcement, ItemResult, RestoreReport, RollbackReport, RollbackResult,
@@ -31,14 +36,24 @@ pub struct RolledBack {
     pub recorded: Result<(), AuditError>,
 }
 
-pub fn roll_back<W: Write>(
-    job: &MigrationJob,
+///
+/// `save` keeps the job's state, and nothing is undone if it cannot.
+pub fn roll_back<W: Write, E>(
+    job: &mut MigrationJob,
     restored: Option<&RestoreReport>,
     backup: &RestoreBackup<'_>,
     store: &mut dyn VariableStore,
     log: &mut AuditLog<W>,
     at: SystemTime,
-) -> RolledBack {
+    save: impl FnOnce(&MigrationJob) -> Result<(), E>,
+) -> Result<RolledBack, E> {
+    if !job.state().is_terminal() {
+        // Every state that is not terminal may be cancelled.
+        job.advance(JobState::Cancelled, at)
+            .expect("a job that has not ended can be cancelled");
+    }
+    // Saved every time: an earlier try may have cancelled it and failed to save.
+    save(job)?;
     let report = match restored {
         Some(restored) if !backup.is_on() => from_report(restored, store),
         _ => from_job(job, restored, backup, store),
@@ -47,10 +62,10 @@ pub fn roll_back<W: Write>(
         job: job.id().as_str().to_owned(),
         complete: report.is_complete(),
     };
-    RolledBack {
+    Ok(RolledBack {
         recorded: log.record(at, &event),
         report,
-    }
+    })
 }
 
 /// The job's plan undone, latest item first: each variable from its last recorded
@@ -225,6 +240,10 @@ mod tests {
         fixtures::running_as("MX-7", plan)
     }
 
+    fn saved(_: &MigrationJob) -> Result<(), ()> {
+        Ok(())
+    }
+
     /// Rolls back `job()`'s restore.
     fn run(
         store: &mut Store,
@@ -233,10 +252,10 @@ mod tests {
     ) -> RolledBack {
         let folder = tempfile::tempdir().expect("dir");
         let registry = Mutex::new(BackupStore::new(folder.path()).expect("registry"));
-        let job = job();
+        let mut job = job();
         let backup =
             RestoreBackup::new(&registry, folder.path(), &job, UNIX_EPOCH).expect("backup");
-        roll_back(&job, Some(&restored()), &backup, store, log, at)
+        roll_back(&mut job, Some(&restored()), &backup, store, log, at, saved).expect("saved")
     }
 
     fn entries(log: AuditLog<Vec<u8>>) -> Vec<String> {
