@@ -650,6 +650,19 @@ mod tests {
         );
     }
 
+    /// A real scan reports only when it ends, so a running one counts nothing.
+    #[test]
+    fn a_real_running_scan_claims_no_count() {
+        let mut ws = ws();
+        ws.start_discovery();
+        let mut state = ws.state().clone();
+        state.simulated = false;
+        state.found.clear();
+        let t = texts_of(&state, PAGE);
+        assert!(t.iter().any(|s| s == RUNNING), "{t:?}");
+        assert!(!t.iter().any(|s| s.ends_with("found so far")), "{t:?}");
+    }
+
     /// Once every host is paired or ignored, the done card says so.
     #[test]
     fn an_empty_found_list_says_all_are_handled() {
