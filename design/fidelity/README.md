@@ -35,8 +35,10 @@ With `MIGRATEX_COLOR_STATE=1` for the dump, the wizard's picks are made and the 
 
 ### Dark layout
 
-The box-match tests draw Light. `every_screen_is_laid_out_in_dark_as_in_light` (`src/ui/app_shell.rs`) checks that the app lays out every screen's boxes and texts in Dark as in Light, at a 1440 and a 960 window, card shadows aside. The mockup boards do the same: on 2026-12-23 `board_probe.py` at 1176 with and without `--dark` gave the same boxes on all 29 boards, `PackageCfg` within 0.02px. Both cover the state a screen starts in; tabs, drawers and dialogs in Dark are not covered, except Device Manager's (`devices.md`).
+The box-match tests draw Light. `every_screen_is_laid_out_in_dark_as_in_light` (`src/ui/app_shell.rs`) checks that the app lays out every screen's boxes and texts in Dark as in Light, at a 1440 and a 960 window, card shadows aside. The mockup boards do the same: on 2026-12-23 `board_probe.py` at 1176 with and without `--dark` gave the same boxes on all 29 boards, `PackageCfg` within 0.02px. Both draw the state a screen starts in. Tabs, drawers and dialogs need no drawing of their own: the app's code asks the theme only for colors and shadows (`theme::palette`, the checkbox and segmented control fills), never for a size or a position.
 
 ### Narrow page
 
 `MIGRATEX_PAGE_WIDTH=672` for the dump and `672` as the script's third argument also list the texts the app puts elsewhere. On 2026-12-22 the eight pages without a 672px test were read this way: one bug, a Plugin Manager caption that did not wrap (`plugins.md`). Device Manager, Packages, Notifications and Settings show no moved text; Device Details' one is a label at the top of a two-line row, as in Edge; Reports and Discovery differ by state. Text that other states would show is not covered.
+
+On 2026-12-23 the filled and bordered boxes of those pages' starting states were compared at 672 as well (`dump_colors` against `board_probe.py` at 696). Found: only Device Manager's and Job Center's tables scrolled inside their cards, so a table wider than the page pushed its card past it (Packages' by 124px). `Table` scrolls itself now. Not compared at 672: Discovery's found hosts (the app starts before a scan), tabs, drawers and dialogs.

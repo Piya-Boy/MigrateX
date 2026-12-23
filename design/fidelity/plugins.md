@@ -6,7 +6,9 @@ Measured 2026-12-22 with `board_probe.py Plugins.dc.html 1176` (the 1152px page,
 |---|---|
 | Header, tabs, toolbar, card grid (both tabs), empty state | Matches |
 | Details drawer, verified and unverified plugin | Matches |
-| Narrow page (672), Dark theme | Not measured |
+| Narrow page (672): the Installed cards' filled and bordered boxes, by script (`README.md`) | Match. |
+| Narrow page (672): other tabs, drawers and dialogs | Not measured |
+| Dark theme: the theme picks colors only (`README.md`) | Same layout |
 | Screenshots, Light and Dark | Pending |
 
 Fixed by this measurement:

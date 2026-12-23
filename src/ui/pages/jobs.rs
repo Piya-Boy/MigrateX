@@ -1,7 +1,7 @@
 //! Job Center (`Jobs.dc.html`): every job on this PC, by Active, Queue and History, with
 //! the actions each job's state allows and a details drawer.
 
-use eframe::egui::{Align, Id, Layout, ScrollArea, Sense, Ui, Vec2, vec2};
+use eframe::egui::{Align, Id, Layout, Sense, Ui, Vec2, vec2};
 
 use crate::application::services::workspace::{
     DeviceSummary, JobStatus, JobSummary, WorkspaceState, job_items,
@@ -313,67 +313,60 @@ fn table_card(
     let mut open = None;
     surface::card(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        // `.tw{overflow-x:auto}`: a table wider than the card scrolls inside it.
-        ScrollArea::horizontal()
-            .id_salt(("jobs-table", view.tab))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                Table::new(&COLUMNS, jobs.len()).show(
-                    ui,
-                    |ui, c| {
-                        let first = if queue { "Order" } else { "ID" };
-                        let label = [first, "Job", "Route", "Status", "Progress", "Started", ""][c];
-                        if !label.is_empty() {
-                            table::th(ui, label);
+        Table::new(&COLUMNS, jobs.len()).show(
+            ui,
+            |ui, c| {
+                let first = if queue { "Order" } else { "ID" };
+                let label = [first, "Job", "Route", "Status", "Progress", "Started", ""][c];
+                if !label.is_empty() {
+                    table::th(ui, label);
+                }
+            },
+            |ui, r, c| {
+                let job = jobs[r];
+                match c {
+                    0 => {
+                        let lead = if queue {
+                            format!("#{}", r + 1)
+                        } else {
+                            job.id.clone()
+                        };
+                        table::td_mono(ui, &lead);
+                    }
+                    1 => {
+                        let title = if queue {
+                            format!("{} {}", job.id, job.title)
+                        } else {
+                            job.title.clone()
+                        };
+                        if row_button(ui, &title).clicked() {
+                            open = Some(job.id.clone());
                         }
-                    },
-                    |ui, r, c| {
-                        let job = jobs[r];
-                        match c {
-                            0 => {
-                                let lead = if queue {
-                                    format!("#{}", r + 1)
-                                } else {
-                                    job.id.clone()
-                                };
-                                table::td_mono(ui, &lead);
-                            }
-                            1 => {
-                                let title = if queue {
-                                    format!("{} {}", job.id, job.title)
-                                } else {
-                                    job.title.clone()
-                                };
-                                if row_button(ui, &title).clicked() {
-                                    open = Some(job.id.clone());
-                                }
-                                let line =
-                                    format!("{} items \u{b7} {}", job.items.len(), job.transfer);
-                                text::text(ui, typography::T_CAP, p.text3, &line);
-                            }
-                            2 => {
-                                table::td(ui, p.text2, &route(&ws.devices, job));
-                            }
-                            3 => {
-                                let look = look(job.status);
-                                table::td_badge(ui, look.tone, Some(look.icon), job.status.label());
-                            }
-                            4 => progress(ui, job),
-                            5 => {
-                                table::td(ui, p.text2, &job.started);
-                            }
-                            _ => {
-                                if let Some(next) = actions(ui, job, full, parallel) {
-                                    match next {
-                                        Next::Intent(i) => intent = Some(i),
-                                        Next::Open => open = Some(job.id.clone()),
-                                    }
-                                }
+                        let line = format!("{} items \u{b7} {}", job.items.len(), job.transfer);
+                        text::text(ui, typography::T_CAP, p.text3, &line);
+                    }
+                    2 => {
+                        table::td(ui, p.text2, &route(&ws.devices, job));
+                    }
+                    3 => {
+                        let look = look(job.status);
+                        table::td_badge(ui, look.tone, Some(look.icon), job.status.label());
+                    }
+                    4 => progress(ui, job),
+                    5 => {
+                        table::td(ui, p.text2, &job.started);
+                    }
+                    _ => {
+                        if let Some(next) = actions(ui, job, full, parallel) {
+                            match next {
+                                Next::Intent(i) => intent = Some(i),
+                                Next::Open => open = Some(job.id.clone()),
                             }
                         }
-                    },
-                );
-            });
+                    }
+                }
+            },
+        );
         if jobs.is_empty() {
             let (title, sub) = empty_text(view.tab);
             surface::empty(ui, Icon::Jobs, Tone::Neutral, title, sub, |_| {});

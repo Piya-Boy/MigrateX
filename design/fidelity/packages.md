@@ -7,7 +7,9 @@ Measured 2026-12-22 with `board_probe.py Packages.dc.html 1176` (the 1152px page
 | Library: toolbar, table, row actions, empty state | Matches |
 | Import, Export, Storage tabs | Matches |
 | Details drawer | Matches |
-| Narrow page (672), Dark theme | Not measured |
+| Narrow page (672), Library: header, toolbar and the table card, the table scrolling inside it (`narrow_library_matches_edge`) | Matches; the badges sit 0.33px right of Edge's |
+| Narrow page (672): the other tabs and the drawer | Not measured |
+| Dark theme: the theme picks colors only (`README.md`) | Same layout |
 | Screenshots, Light and Dark | Pending |
 
 Fixed by this measurement:
