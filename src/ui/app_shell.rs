@@ -3880,6 +3880,59 @@ mod tests {
         }
     }
 
+    /// Dark changes colors only: every screen lays out its boxes and texts as in
+    /// Light, so what was measured against the mockups holds in both. Card shadows,
+    /// which only Light paints, aside.
+    #[test]
+    fn every_screen_is_laid_out_in_dark_as_in_light() {
+        use eframe::egui::{Color32, ThemePreference};
+        // One context a theme: loading the fonts is most of the time.
+        let [light_ctx, dark_ctx] = [ThemePreference::Light, ThemePreference::Dark].map(|theme| {
+            let ctx = Context::default();
+            crate::ui::theme::install(&ctx, theme);
+            ctx
+        });
+        for (_, _, route) in crate::ui::navigation::SCREENS {
+            for width in [1440.0, 960.0] {
+                let layout = |ctx: &Context| {
+                    let mut shell = Shell::default();
+                    shell.go(route);
+                    let mut ws = SimulatedWorkspace::new(1);
+                    let mut shapes = vec![];
+                    for _ in 0..3 {
+                        let input = RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 4000.0))),
+                            ..Default::default()
+                        };
+                        let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                        output.textures_delta.clear();
+                        shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+                    }
+                    let (boxes, fills): (Vec<Rect>, Vec<Color32>) =
+                        crate::ui::pages::test_support::rects(&shapes)
+                            .into_iter()
+                            .filter(|r| r.blur_width == 0.0)
+                            .map(|r| (r.rect, r.fill))
+                            .unzip();
+                    (boxes, texts(&shapes), fills)
+                };
+                let (light, dark) = (layout(&light_ctx), layout(&dark_ctx));
+                let screen = format!("{:?}/{} at {width}", route.page, route.sub);
+                assert!(!light.1.is_empty(), "{screen} drew nothing");
+                let differ = |i: usize| light.0.get(i) != dark.0.get(i);
+                if let Some(i) = (0..light.0.len().max(dark.0.len())).find(|&i| differ(i)) {
+                    panic!(
+                        "{screen}, box {i}: Light {:?}, Dark {:?}",
+                        light.0.get(i),
+                        dark.0.get(i)
+                    );
+                }
+                assert_eq!(light.1, dark.1, "{screen}");
+                assert_ne!(light.2, dark.2, "{screen}: both drawn in one theme");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "a fidelity tool: set MIGRATEX_COLOR_DUMP"]
     fn dump_colors() {
