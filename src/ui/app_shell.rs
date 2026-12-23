@@ -146,7 +146,7 @@ const RESTORE_SETTINGS_BODY: &str = "All options on this screen return to their 
      Packages, jobs and devices are not affected.";
 /// The mockup's toasts on the Settings page.
 const SETTINGS_RESTORED: &str = "Settings restored to defaults.";
-const NO_SCAN_CACHE: &str = "There is no scan cache to clear yet.";
+const NO_SCAN_CACHE: &str = "Clearing the scan cache is not available yet. Unchanged results are reused until MigrateX closes.";
 const SCAN_CACHE_CLEARED: &str = "Scan cache cleared (simulated).";
 /// The Dashboard card's Reset layout, as the Dashboard page words its own toast.
 const DASHBOARD_LAYOUT_RESET: &str = "Dashboard layout reset to default.";
@@ -3906,7 +3906,6 @@ mod tests {
         );
         assert!(drawn.iter().all(|t| !t.0.contains("imulated")), "{drawn:?}");
         shell.dialog = None;
-        shell.apply(Intent::ClearScanCache, &mut ws);
         shell.go(Route::new(Page::Migration, "items"));
         let mut shapes = vec![];
         for _ in 0..2 {
@@ -3926,8 +3925,16 @@ mod tests {
         ] {
             shapes = draw(&mut shell, &mut ws, events);
         }
-        shapes.extend(draw(&mut shell, &mut ws, vec![]));
+        // After the click: its toast would cover the button.
+        shell.apply(Intent::ClearScanCache, &mut ws);
+        // A new toast takes a sizing frame before it paints.
+        for _ in 0..2 {
+            shapes.extend(draw(&mut shell, &mut ws, vec![]));
+        }
         let said: Vec<String> = texts(&shapes).into_iter().map(|t| t.0).collect();
+        for toast in ["Drafts are not saved", "Clearing the scan cache"] {
+            assert!(said.iter().any(|t| t.contains(toast)), "{toast}: {said:?}");
+        }
         assert!(
             said.iter().all(|t| !t.contains("imulated")
                 && !t.contains("Draft saved")
