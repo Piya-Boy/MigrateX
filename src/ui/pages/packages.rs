@@ -581,7 +581,17 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
     let mut intent = None;
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| {
-            surface::card_title(ui, STORE_PATH);
+            if ws.simulated {
+                surface::card_title(ui, STORE_PATH);
+            } else {
+                let path = ws.settings.store_path.trim();
+                let title = if path.is_empty() {
+                    "Package store · not chosen".to_owned()
+                } else {
+                    format!("Package store · {path}")
+                };
+                surface::card_title(ui, &title);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let cap = format!("Capacity {}", storage.room(storage.capacity_mb));
                 text::text(ui, typography::T_CAP, p.text3, &cap);

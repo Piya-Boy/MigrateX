@@ -342,3 +342,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Settings that nothing reads are disabled and shown off on real data; no cloud offered | Completed | merge of fix/unread-settings
 2026-12-23 | An area that fails a full reread keeps its items and selection | Completed | merge of fix/full-reread-keeps-failed
 2026-12-23 | Connect is disabled on real data, where nothing connects yet | Completed | merge of fix/connect-unavailable
+2026-12-23 | Swept for dead or sample-only controls: the Storage card named E:\MigrateX and the secrets export texts named private keys on real data | Completed | merge of fix/local-store-title
