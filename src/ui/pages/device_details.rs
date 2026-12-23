@@ -426,12 +426,8 @@ fn software_card(ui: &mut Ui, det: Option<&DeviceDetails>, items: &[CatalogItem]
                     let item = apps[r];
                     match c {
                         0 => {
-                            let g = typography::T_BODY13
-                                .with_weight(500.0)
-                                .galley(ui, &item.name, p.text, None);
-                            let (rect, _) =
-                                ui.allocate_exact_size(g.size(), eframe::egui::Sense::hover());
-                            ui.painter().galley(rect.min, g, p.text);
+                            let spec = typography::T_BODY13.with_weight(500.0);
+                            text::text(ui, spec, p.text, &item.name);
                         }
                         1 => {
                             table::td(ui, p.text2, &item.version);
@@ -862,6 +858,25 @@ mod tests {
                 assert!(found, "tab {tab}: no rect {want:?}");
             }
         }
+    }
+
+    /// Edge at the narrow page (`board_probe.py DeviceDetails.dc.html 696`): a long
+    /// application name wraps, so the columns share the width as the browser's do.
+    #[test]
+    fn narrow_software_matches_edge() {
+        let ws = ws();
+        let (ctx, view) = (ctx(), &mut DetailsView { tab: 4 });
+        run(&ctx, view, ws.state(), 672.0);
+        let (out, _) = run(&ctx, view, ws.state(), 672.0);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let want = Rect::from_min_size(pos2(0.0, 214.0), vec2(672.0, 717.0));
+        assert!(
+            crate::ui::pages::test_support::rects(&s).iter().any(|r| {
+                (r.rect.min - want.min).abs().max_elem() <= 0.1
+                    && (r.rect.max - want.max).abs().max_elem() <= 0.1
+            }),
+            "no rect {want:?}"
+        );
     }
 
     fn shapes_of(tab: usize, ws: &WorkspaceState) -> Vec<Shape> {
