@@ -61,6 +61,8 @@ const FOOT_ICON: f32 = 14.0;
 /// `.row.faint{font-size:12px}` on the inherited 20px line.
 const REASON_TEXT: TextSpec = TextSpec::new(12.0, 20.0, 400.0);
 
+const DRAFT_NOT_SAVED: &str =
+    "Drafts are not saved to disk yet. Selections are kept while MigrateX is open.";
 const SAVE_DRAFT_TOAST: &str =
     "Draft saved locally (simulated). Selections are kept if you leave this wizard.";
 /// PLACEHOLDER: the reason Continue stays disabled on steps not ported yet.
@@ -615,7 +617,12 @@ pub fn footer(
         .show(&mut bar)
         .clicked()
     {
-        intent = Some(Intent::Inform(SAVE_DRAFT_TOAST));
+        // A real draft is not written anywhere.
+        intent = Some(Intent::Inform(if ws.simulated {
+            SAVE_DRAFT_TOAST
+        } else {
+            DRAFT_NOT_SAVED
+        }));
     }
     let continue_ = Button::new(&next_label)
         .icon_end(Icon::ArrowR, FOOT_ICON)

@@ -106,8 +106,9 @@ pub(in crate::ui) fn show(
                 }
                 let copy = Button::new("Copy summary").icon(Icon::Copy, BUTTON_ICON);
                 if copy.show(ui).clicked() {
+                    let mark = if ws.simulated { ", simulated" } else { "" };
                     ui.ctx().copy_text(format!(
-                        "Diagnostics for {name}: {} passed, {} warning. Read-only run, simulated.",
+                        "Diagnostics for {name}: {} passed, {} warning. Read-only run{mark}.",
                         summary.passed, summary.warnings
                     ));
                     intent = Some(Intent::Inform(COPIED));

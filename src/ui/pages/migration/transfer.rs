@@ -209,6 +209,8 @@ pub(super) fn choices(page: &MigrationPage, ws: &WorkspaceState) -> Vec<Choice> 
                         )
                     },
                 ),
+                // The share's path is the sample's, and nothing reaches a real one yet.
+                Method::Nas if !ws.simulated => (false, "Not available yet".to_owned()),
                 Method::Nas => (
                     online(nas),
                     format!(

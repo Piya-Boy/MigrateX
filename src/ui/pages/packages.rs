@@ -82,6 +82,7 @@ const ROW_NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 const DROP_TITLE: &str = "Import a .mxpkg file";
 const DROP_NOTE: &str = "File picking is simulated here. Packages found on connected \
      drives are listed below.";
+const DROP_UNAVAILABLE: &str = "Importing a package file is not available yet.";
 /// The callout under the import tab (`callout info`).
 const IMPORT_NOTE: &str = "Imported packages start as Unverified. Their hash and \
      encryption header are checked when you validate them, and again on every new \
@@ -419,7 +420,7 @@ fn toggle_sort(view: &mut PackagesView, key: usize) {
 /// The Import tab: the simulated drop zone, the files found on connected storage, and
 /// the Unverified note.
 fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
-    drop_zone(ui);
+    drop_zone(ui, ws.simulated);
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Found on connected storage");
@@ -438,7 +439,7 @@ fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
 
 /// The drop zone (`.dz`): a dashed `surface2` box around a centered 40px tile, the
 /// title and the note, 8 apart.
-fn drop_zone(ui: &mut Ui) {
+fn drop_zone(ui: &mut Ui, simulated: bool) {
     let p = theme::palette(ui);
     let response = Frame::new()
         .fill(p.surface2)
@@ -456,7 +457,12 @@ fn drop_zone(ui: &mut Ui) {
                 icons::paint(ui.painter(), icon, Icon::Download, p.text);
                 let bold = typography::T_BODY.with_weight(typography::BOLD);
                 text::text(ui, bold, p.text, DROP_TITLE);
-                text::text(ui, typography::T_SUB, p.text2, DROP_NOTE);
+                let note = if simulated {
+                    DROP_NOTE
+                } else {
+                    DROP_UNAVAILABLE
+                };
+                text::text(ui, typography::T_SUB, p.text2, note);
             });
         });
     let rect = response.response.rect.shrink(0.5);
@@ -526,9 +532,15 @@ fn export_tab(
                         view.export_pkg = picked;
                     }
                 });
+                // The drive and the share are the sample's.
+                let targets: &[&str] = if ws.simulated {
+                    &EXPORT_TO
+                } else {
+                    &EXPORT_TO[2..]
+                };
                 form::field(ui, &[Run::plain("Export to")], |ui| {
                     let mut to = view.export_to;
-                    if form::select(ui, "ex-to", "Export to", &mut to, &EXPORT_TO, None, true)
+                    if form::select(ui, "ex-to", "Export to", &mut to, targets, None, true)
                         .changed()
                     {
                         view.export_to = to;
@@ -551,7 +563,7 @@ fn export_tab(
                     {
                         *intent = Some(Intent::ExportPackage {
                             id: pkg.id.clone(),
-                            to: EXPORT_TO[view.export_to].to_owned(),
+                            to: targets[view.export_to.min(targets.len() - 1)].to_owned(),
                             verify: view.verify,
                         });
                     }
