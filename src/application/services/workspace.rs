@@ -536,6 +536,16 @@ pub struct Storage {
 }
 
 impl Storage {
+    /// `mb` as a percentage of the capacity, for the bar. 0 while the capacity has not
+    /// been read: there is nothing to take a share of.
+    pub fn percent(&self, mb: u64) -> f32 {
+        if self.capacity_mb == 0 {
+            0.0
+        } else {
+            mb as f32 / self.capacity_mb as f32 * 100.0
+        }
+    }
+
     /// The capacity or the free space as shown: a dash while the store's capacity has
     /// not been read, not zero.
     pub fn room(&self, mb: u64) -> String {
@@ -2512,6 +2522,20 @@ pub fn format_size(mb: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unread_capacity_gives_no_share_of_the_bar() {
+        let mut storage = Storage {
+            capacity_mb: 0,
+            packages_mb: 4096,
+            backups_mb: 0,
+            other_mb: 0,
+            free_mb: 0,
+        };
+        assert_eq!(storage.percent(4096), 0.0);
+        storage.capacity_mb = 8192;
+        assert_eq!(storage.percent(4096), 50.0);
+    }
 
     #[test]
     fn sizes_follow_the_mockup_format() {

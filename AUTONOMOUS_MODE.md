@@ -350,3 +350,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A long computer name can be announced and paired | Completed | merge of fix/long-computer-name
 2026-12-23 | Named what each unfinished row waits for; raised Q-032 and Q-033 | Completed | merge of docs/blocker-list
 2026-12-23 | Item 1 marked Completed: every slice is Completed except the Deferred licence file, and the five checks pass | Completed | merge of docs/blocker-list
+2026-12-23 | Packages page on real data: list, check without the passphrase, delete; raised Q-034 | Completed | merge of feat/local-package-library

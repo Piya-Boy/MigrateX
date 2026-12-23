@@ -485,7 +485,6 @@ fn packages(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         text::text(ui, typography::T_SEC_NUM, p.text, &figures[i].1);
     });
     ui.add_space(SPACE_3_5);
-    let pct = |mb: u64| mb as f32 / s.capacity_mb.max(1) as f32 * 100.0;
     let segments = [
         ("Packages", s.packages_mb, p.primary),
         ("Backups", s.backups_mb, colors::INFO),
@@ -500,7 +499,7 @@ fn packages(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             } else {
                 format_size(mb)
             };
-            (pct(mb), (color, l, size))
+            (s.percent(mb), (color, l, size))
         }),
     );
     ui.add_space(SPACE_3_5);
@@ -990,8 +989,11 @@ fn attention(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             pkg.name.clone(),
             if failed {
                 "Integrity check failed.".to_owned()
-            } else {
+            } else if ws.simulated {
                 "Never validated.".to_owned()
+            } else {
+                // A check without the passphrase leaves encrypted files unread.
+                "Not fully checked.".to_owned()
             },
             "Open",
             route(Page::Packages, ""),
