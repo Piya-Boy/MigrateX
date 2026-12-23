@@ -334,7 +334,7 @@ pub fn show(
     }
     let step = match route.sub {
         "start" => start::show(ui, page, ws),
-        "diagnostics" => diagnostics::show(ui, page.choice.source.as_deref(), ws),
+        "diagnostics" => diagnostics::show(ui, page.choice.source.as_deref(), ws, false),
         "scan" => scanner::show(ui, page, ws),
         "items" => items::show(ui, page, ws),
         "methods" => methods::show(ui, ws),

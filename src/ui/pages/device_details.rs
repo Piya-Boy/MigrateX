@@ -12,7 +12,7 @@ use crate::ui::components::button::Button;
 use crate::ui::components::form::{self, Tab};
 use crate::ui::components::table::{self, Col, Table, Width};
 use crate::ui::components::{Lead, surface, text};
-use crate::ui::pages::{Intent, device_icon, page_header_icon};
+use crate::ui::pages::{Intent, device_icon, device_picker, page_header_icon};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::PAGE_GAP;
@@ -132,37 +132,11 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
         &[Run::plain(&sub)],
         |ui| {
             // The Device select: every device by name, the shown one picked.
-            let p = theme::palette(ui);
-            let names: Vec<&str> = ws.devices.iter().map(|d| d.name.as_str()).collect();
-            let mut picked = ws
-                .devices
-                .iter()
-                .position(|d| d.id == ws.selected_device)
-                .unwrap_or(0);
-            // Edge sizes the select in whole pixels (174 for these names).
-            let width = form::select_width(ui, &names).ceil();
-            let label = typography::T_LABEL.galley(ui, "Device", p.text2, None);
-            ui.allocate_ui_with_layout(
-                vec2(label.size().x + 6.0 + width, 32.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    text::text(ui, typography::T_LABEL, p.text2, "Device");
-                    if form::select(
-                        ui,
-                        "device-details-picker",
-                        "Device",
-                        &mut picked,
-                        &names,
-                        Some(width),
-                        true,
-                    )
-                    .changed()
-                    {
-                        intent = Some(Intent::SelectDevice(ws.devices[picked].id.clone()));
-                    }
-                },
-            );
+            let all: Vec<&DeviceSummary> = ws.devices.iter().collect();
+            let shown = &ws.selected_device;
+            if let Some(id) = device_picker(ui, "device-details-picker", &all, shown) {
+                intent = Some(Intent::SelectDevice(id));
+            }
             if Button::new("Diagnostics")
                 .icon(Icon::Activity, BUTTON_ICON)
                 .show(ui)

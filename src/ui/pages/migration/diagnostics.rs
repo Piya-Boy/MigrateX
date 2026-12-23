@@ -1,25 +1,28 @@
 //! Read-only Diagnostics (`Diagnostics.dc.html`): checks on one device, run one a
 //! second by the workspace, paused when a check needs administrator rights. The wizard
 //! shows it for its source; the Devices group shows it for the selected device (the
-//! mockup's `embedded ? srcDev : selDevice`).
+//! mockup's `embedded ? srcDev : selDevice`), under its own title and with a select of
+//! the online devices.
 
 use eframe::egui::{Sense, Ui, vec2};
 
 use super::{RowPad, check_row};
 use crate::application::services::workspace::{
-    CheckState, DiagnosticsSummary, RunStatus, WorkspaceState,
+    CheckState, DeviceSummary, DiagnosticsSummary, RunStatus, WorkspaceState,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::Button;
 use crate::ui::components::surface::{self, stretch_row};
 use crate::ui::components::{Lead, text};
-use crate::ui::pages::{Intent, page_header};
+use crate::ui::pages::{Intent, device_picker, page_header};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::{PAGE_GAP, SPACE_1, SPACE_1_5, SPACE_2, SPACE_4};
 use crate::ui::theme::typography::{self, Run};
 
 const TITLE: &str = "Read-only Diagnostics";
+/// The Devices group's title.
+const STANDALONE_TITLE: &str = "Device Diagnostics";
 const SUBTITLE_AFTER: &str = ". No settings, files or registry values are changed.";
 const PERMISSION_TEXT: &str = "Reading the HKLM registry and service list needs administrator rights. MigrateX only reads these values. Grant elevation for this session to continue; you can also skip this check and review a partial inventory.";
 pub(super) const BLOCKED_DETAIL: &str =
@@ -50,6 +53,7 @@ pub(in crate::ui) fn show(
     ui: &mut Ui,
     device: Option<&str>,
     ws: &WorkspaceState,
+    standalone: bool,
 ) -> Option<Intent> {
     let p = theme::palette(ui);
     let run = &ws.diagnostics.of(device);
@@ -63,7 +67,22 @@ pub(in crate::ui) fn show(
         Run::bold(name),
         Run::plain(SUBTITLE_AFTER),
     ];
-    page_header(ui, TITLE, &subtitle, |ui| {
+    let title = if standalone { STANDALONE_TITLE } else { TITLE };
+    page_header(ui, title, &subtitle, |ui| {
+        if standalone {
+            // The online devices, and the shown one even if it is not (the mockup's
+            // select would then name another device than the page reads).
+            let pickable: Vec<&DeviceSummary> = ws
+                .devices
+                .iter()
+                .filter(|d| d.online || Some(d.id.as_str()) == device)
+                .collect();
+            let shown = device.unwrap_or_default();
+            if let Some(id) = device_picker(ui, "diagnostics-picker", &pickable, shown) {
+                // As from Device Manager: select it and reset the run.
+                intent = Some(Intent::OpenDiagnostics(id));
+            }
+        }
         badge::badge(
             ui,
             Tone::Neutral,

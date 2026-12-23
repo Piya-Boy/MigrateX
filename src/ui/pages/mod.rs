@@ -17,11 +17,11 @@ pub mod test_support;
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::application::services::workspace::{
-    ConflictResolution, Decision, DeviceKind, Method, NewDevice, PluginAction, Setting,
-    SettingFlag, WorkspaceState,
+    ConflictResolution, Decision, DeviceKind, DeviceSummary, Method, NewDevice, PluginAction,
+    Setting, SettingFlag, WorkspaceState,
 };
 use crate::ui::components::badge::Tone;
-use crate::ui::components::{measure_size, surface, text};
+use crate::ui::components::{form, measure_size, surface, text};
 use crate::ui::navigation::{Page, Route};
 use crate::ui::theme;
 use crate::ui::theme::icons::Icon;
@@ -337,7 +337,7 @@ pub fn show(ui: &mut Ui, route: Route, pages: &mut Pages, ws: &WorkspaceState) -
         Page::Devices if route.sub == "discovery" => discovery::show(ui, ws),
         Page::Devices if route.sub == "diagnostics" => {
             let selected = Some(ws.selected_device.as_str()).filter(|s| !s.is_empty());
-            migration::diagnostics::show(ui, selected, ws)
+            migration::diagnostics::show(ui, selected, ws, true)
         }
         _ => {
             placeholder(ui, route);
@@ -370,6 +370,34 @@ fn placeholder(ui: &mut Ui, route: Route) {
 /// uses `page_title`.
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &[Run<'_>], actions: impl FnMut(&mut Ui)) {
     header(ui, None, title, subtitle, Some(actions));
+}
+
+/// A header's `Device` select (`.field` in a row): `devices` by name, `shown` picked.
+/// Returns the id the user changed to.
+pub(in crate::ui) fn device_picker(
+    ui: &mut Ui,
+    salt: &str,
+    devices: &[&DeviceSummary],
+    shown: &str,
+) -> Option<String> {
+    let p = theme::palette(ui);
+    let names: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
+    let mut picked = devices.iter().position(|d| d.id == shown).unwrap_or(0);
+    // Edge sizes the select in whole pixels (174 for the fixture's names).
+    let width = form::select_width(ui, &names).ceil();
+    let label = typography::T_LABEL.galley(ui, "Device", p.text2, None);
+    let mut changed = false;
+    ui.allocate_ui_with_layout(
+        vec2(label.size().x + 6.0 + width, 32.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            text::text(ui, typography::T_LABEL, p.text2, "Device");
+            changed =
+                form::select(ui, salt, "Device", &mut picked, &names, Some(width), true).changed();
+        },
+    );
+    changed.then(|| devices[picked].id.clone())
 }
 
 /// `.ph` whose title block leads with a 40px device tile (Device Details): the tile
@@ -503,7 +531,18 @@ mod tests {
         ws: &WorkspaceState,
         events: Vec<eframe::egui::Event>,
     ) -> (FullOutput, Option<Intent>) {
-        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 3000.0));
+        run_at(ctx, route, pages, ws, PAGE, events)
+    }
+
+    fn run_at(
+        ctx: &Context,
+        route: Route,
+        pages: &mut Pages,
+        ws: &WorkspaceState,
+        width: f32,
+        events: Vec<eframe::egui::Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width + 312.0, 3000.0));
         let input = RawInput {
             screen_rect: Some(window),
             events,
@@ -513,10 +552,10 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let mut col = ui.new_child(
                 UiBuilder::new()
-                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 3000.0)))
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 3000.0)))
                     .layout(Layout::top_down(Align::Min)),
             );
-            col.set_width(PAGE);
+            col.set_width(width);
             intent = show(&mut col, route, pages, ws);
         });
         out.textures_delta.clear();
@@ -561,9 +600,17 @@ mod tests {
         None
     }
 
-    /// The Devices group's Diagnostics view shows the same Read-only Diagnostics page
-    /// for the selected device (the mockup's `selDevice`), and its Run diagnostics
-    /// starts that device's run. Without a device the header names nobody.
+    fn shapes(ctx: &Context, ws: &WorkspaceState, width: f32) -> Vec<Shape> {
+        let route = Route::new(Page::Devices, "diagnostics");
+        let mut pages = Pages::default();
+        run_at(ctx, route, &mut pages, ws, width, vec![]);
+        let (out, _) = run_at(ctx, route, &mut pages, ws, width, vec![]);
+        out.shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// The Devices group's Diagnostics view shows the Read-only Diagnostics page for
+    /// the selected device (the mockup's `selDevice`), under its own title, and its Run
+    /// diagnostics starts that device's run. Without a device it names nobody.
     #[test]
     fn device_diagnostics_shows_the_selected_device() {
         let route = Route::new(Page::Devices, "diagnostics");
@@ -573,30 +620,94 @@ mod tests {
         // WORKSTATION-OLD selected, as the mockup's `selDevice` does.
         let mut none = state.clone();
         none.selected_device.clear();
-        let mut pages = Pages::default();
-        let t = texts_of(route, &mut pages, &none);
-        assert!(t.iter().any(|s| s == "Read-only Diagnostics"));
+        let t = texts_of(route, &mut Pages::default(), &none);
+        assert!(t.iter().any(|s| s == "Device Diagnostics"));
         assert!(t.iter().any(|s| s.starts_with("Read-only checks on —")));
-        // With a device selected, the header names it and Run diagnostics starts its
-        // run.
-        let mut pages = Pages::default();
-        let t = texts_of(route, &mut pages, state);
+        let t = texts_of(route, &mut Pages::default(), state);
         assert!(
             t.iter()
                 .any(|s| s.starts_with("Read-only checks on WORKSTATION-OLD"))
         );
         assert!(t.iter().any(|s| s == "Diagnostics have not run yet"));
-        let (out, _) = run(&ctx(), route, &mut pages, state, vec![]);
-        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
-        let mut buttons: Vec<Rect> = crate::ui::pages::test_support::rects(&s)
-            .into_iter()
-            .map(|r| r.rect)
-            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.top() < 40.0)
-            .collect();
-        buttons.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        buttons.dedup();
-        assert_eq!(buttons.len(), 1, "the header has Run diagnostics");
-        let intent = click(route, &mut pages, state, buttons[0].center());
+        let s = shapes(&ctx(), state, PAGE);
+        let at = crate::ui::pages::test_support::text(&s, "Run diagnostics").center();
+        let intent = click(route, &mut Pages::default(), state, at);
         assert_eq!(intent, Some(Intent::StartDiagnostics("d1".to_owned())));
+    }
+
+    /// `pick`: choosing another device selects it and resets the run, as opening the
+    /// page from Device Manager does. Offline devices are not offered.
+    #[test]
+    fn device_diagnostics_picks_among_the_online_devices() {
+        use eframe::egui::{Event, Modifiers, PointerButton};
+        let route = Route::new(Page::Devices, "diagnostics");
+        let ws = SimulatedWorkspace::new(1);
+        let state = ws.state();
+        let offline = state.devices.iter().find(|d| !d.online).expect("one is");
+        let other = state
+            .devices
+            .iter()
+            .find(|d| d.online && d.id != state.selected_device)
+            .expect("another");
+
+        let ctx = ctx();
+        let pages = &mut Pages::default();
+        run(&ctx, route, pages, state, vec![]);
+        let click_on = |pages: &mut Pages, label: &str| {
+            let (out, _) = run(&ctx, route, pages, state, vec![]);
+            let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let all: Vec<String> = texts(&s).into_iter().map(|(t, _)| t).collect();
+            let at = crate::ui::pages::test_support::text(&s, label).center();
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let mut intent = None;
+            for events in [
+                vec![Event::PointerMoved(at)],
+                vec![button(true)],
+                vec![button(false)],
+            ] {
+                intent = run(&ctx, route, pages, state, events).1.or(intent);
+            }
+            (intent, all)
+        };
+        click_on(pages, "WORKSTATION-OLD");
+        run(&ctx, route, pages, state, vec![]);
+        let (intent, open) = click_on(pages, &other.name);
+        assert_eq!(intent, Some(Intent::OpenDiagnostics(other.id.clone())));
+        assert!(!open.contains(&offline.name), "{open:?}");
+    }
+
+    /// Edge on a finished run (`board_probe.py Diagnostics.dc.html` at 1176 and 696):
+    /// the select, then Run again and Copy summary, on the line under the title.
+    #[test]
+    fn device_diagnostics_header_matches_edge() {
+        let mut ws = SimulatedWorkspace::new(1);
+        ws.start_diagnostics("d1");
+        ws.advance(60);
+        // Diagnostics waits for administrator rights part way.
+        ws.grant_elevation();
+        ws.advance(60);
+        for width in [PAGE, 672.0] {
+            let s = shapes(&ctx(), ws.state(), width);
+            let boxes = crate::ui::pages::test_support::rects(&s);
+            for [x, y, w, h] in [
+                [45.39, 70.0, 174.0, 32.0],
+                [326.42, 70.0, 107.45, 32.0],
+                [441.88, 70.0, 140.13, 32.0],
+            ] {
+                let want = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                assert!(
+                    boxes.iter().any(|r| {
+                        (r.rect.min - want.min).abs().max_elem() <= 0.1
+                            && (r.rect.max - want.max).abs().max_elem() <= 0.1
+                    }),
+                    "{width}: no rect {want:?}"
+                );
+            }
+        }
     }
 }

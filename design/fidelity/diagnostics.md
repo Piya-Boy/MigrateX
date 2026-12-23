@@ -33,6 +33,6 @@ Compared 2026-12-08: the `Main.dc.html` board on the Diagnostics step (`board_pr
 
 ### Not Compared
 
-- The standalone Device Diagnostics page (`devices/diagnostics`, with its device picker) is a later slice; this is the wizard step only.
+- The standalone Device Diagnostics page (`devices/diagnostics`): its title and the `Device` select over the online devices; on a finished run the select and both buttons match at 1152 and 672 (`device_diagnostics_header_matches_edge`, 2026-12-23). Deviation: a shown device that is offline stays in the select, so it names what the page reads.
 - The running state by screenshot: its row (loader tile, `b-info` Running, "Checking…") and the gate text are covered by tests; it lasts one second per check.
 - Hover and focus of the header and callout buttons were checked in code against `shared.css`, not by screenshot.
