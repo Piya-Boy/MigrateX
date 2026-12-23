@@ -1213,6 +1213,26 @@ mod tests {
     }
 
     #[test]
+    fn a_job_cancelled_after_its_checkpoint_still_loads() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut store = JobStateStore::new(dir.path()).expect("store");
+        let mut queue = JobQueue::new(ParallelLimit::new(2).expect("limit"));
+        queue
+            .enqueue(pending_job("MX-1", &["a"]), UNIX_EPOCH)
+            .expect("queued");
+        queue
+            .cancel(&JobId::new("MX-1").expect("id"), UNIX_EPOCH)
+            .expect("cancelled");
+        let checkpoint = checkpoint_for("MX-1", vec![("a", CompletionState::Completed)]);
+        store
+            .save(&queue, std::slice::from_ref(&checkpoint))
+            .expect("saved");
+        let loaded = store.load().expect("loaded").expect("a file");
+        assert_eq!(loaded.jobs[0].state(), JobState::Cancelled);
+        assert_eq!(loaded.checkpoints, [checkpoint]);
+    }
+
+    #[test]
     fn queued_times_survive_a_roundtrip() {
         let dir = tempfile::tempdir().expect("dir");
         let mut store = JobStateStore::new(dir.path()).expect("store");

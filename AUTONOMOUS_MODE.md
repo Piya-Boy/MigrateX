@@ -305,3 +305,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Environment variables are kept, sealed, before a restore writes over them (item 13 slice) | Completed | merge of feature/variable-backup
 2026-12-23 | A rollback undoes variables from the job's kept records, including after a crash and resume (item 14 slice) | Completed | merge of feature/rollback-from-records
 2026-12-23 | A rollback works without a restore report, after a crash or restart (item 14 slice) | Completed | merge of feature/rollback-without-report
+2026-12-23 | Only an ended job is rolled back, so it cannot be resumed (item 14 slice) | Completed | merge of feature/rollback-ends-job
