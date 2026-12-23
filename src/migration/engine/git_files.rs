@@ -78,6 +78,53 @@ pub fn check_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<(), R
     Ok(())
 }
 
+/// What [`write`] would create, replace, leave as it is and not write, from reading
+/// the destination only. Nothing fails here; a refusal is the one `write` would give.
+pub fn inspect(profile: &Path, files: &[Incoming<'_>]) -> Result<Written, Refused> {
+    let (found, not_read) = look(profile, files)?;
+    let mut would = Written {
+        not_read,
+        ..Written::default()
+    };
+    for (file, current) in found {
+        let path = file.path.to_owned();
+        match current {
+            None => would.created.push(path),
+            Some(held) if held == file.bytes => would.unchanged.push(path),
+            Some(_) => would.replaced.push(path),
+        }
+    }
+    Ok(would)
+}
+
+/// The files Git would read, each with what the destination holds now, and the paths
+/// of the rest.
+type Looked<'f, 'a> = (Vec<(&'f Incoming<'a>, Option<Vec<u8>>)>, Vec<String>);
+
+/// Checks every path and reads the destination; [`write`] and [`inspect`] share it,
+/// so what the user is shown is what would be written.
+fn look<'f, 'a>(profile: &Path, files: &'f [Incoming<'a>]) -> Result<Looked<'f, 'a>, Refused> {
+    // Folders are made below it, never it.
+    if !profile.is_dir() {
+        return Err(Refused::NoProfile);
+    }
+    check_paths(files.iter().map(|file| file.path))?;
+    let incoming: Vec<(&str, &[u8])> = files.iter().map(|f| (f.path, f.bytes)).collect();
+    let read = git::read_by_git(&incoming, profile);
+    let mut not_read = Vec::new();
+    let mut found = Vec::with_capacity(files.len());
+    for (file, read) in files.iter().zip(read) {
+        if !read {
+            not_read.push(file.path.to_owned());
+            continue;
+        }
+        let current =
+            current(profile, file.path).map_err(|()| Refused::Target(file.path.to_owned()))?;
+        found.push((file, current));
+    }
+    Ok((found, not_read))
+}
+
 /// Writes `files` under `profile`. `keep` records each file's state before any of
 /// them changes. A file that holds other bytes is replaced only when `replace` is
 /// set (the user's Overwrite resolution); otherwise nothing is kept or written. A
@@ -88,26 +135,16 @@ pub fn write(
     replace: bool,
     mut keep: impl FnMut(Original<'_>) -> Result<(), ()>,
 ) -> Result<Written, Refused> {
-    // Folders are made below it, never it.
-    if !profile.is_dir() {
-        return Err(Refused::NoProfile);
-    }
-    check_paths(files.iter().map(|file| file.path))?;
-    let incoming: Vec<(&str, &[u8])> = files.iter().map(|f| (f.path, f.bytes)).collect();
-    let read = git::read_by_git(&incoming, profile);
-    let mut written = Written::default();
-    let mut found = Vec::with_capacity(files.len());
-    for (file, read) in files.iter().zip(read) {
-        if !read {
-            written.not_read.push(file.path.to_owned());
-            continue;
-        }
-        let current =
-            current(profile, file.path).map_err(|()| Refused::Target(file.path.to_owned()))?;
-        if !replace && current.as_deref().is_some_and(|held| held != file.bytes) {
-            return Err(Refused::Differs(file.path.to_owned()));
-        }
-        found.push((file, current));
+    let (found, not_read) = look(profile, files)?;
+    let mut written = Written {
+        not_read,
+        ..Written::default()
+    };
+    let differs = found
+        .iter()
+        .find(|(file, current)| current.as_deref().is_some_and(|held| held != file.bytes));
+    if let Some((file, _)) = differs.filter(|_| !replace) {
+        return Err(Refused::Differs(file.path.to_owned()));
     }
     for (file, current) in &found {
         if current.as_deref() != Some(file.bytes) {

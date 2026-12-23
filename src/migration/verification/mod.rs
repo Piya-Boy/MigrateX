@@ -2,10 +2,13 @@
 //! Verification Engine): the destination is read again after restore and compared with
 //! what the package asked for.
 //!
-//! This slice verifies user environment variables. Items no check exists for are
+//! This slice verifies user environment variables and Git's files. Items no check exists for are
 //! Unverified, as are guided manual steps, which only the user can check
 //! (`ItemVerification::of`). A restore that failed is reported Failed without a check.
 
+use std::path::Path;
+
+use crate::domain::entities::configuration::{ConfigFile, Configuration};
 use crate::domain::entities::inventory::ComponentValue;
 use crate::domain::entities::migration_item::{MethodChoice, MigrationMethod};
 use crate::domain::entities::migration_job::MigrationJob;
@@ -13,6 +16,7 @@ use crate::domain::value_objects::check_results::{
     CheckStatus, ItemVerification, VerificationResult,
 };
 use crate::domain::value_objects::completion_state::CompletionState;
+use crate::migration::engine::git_files::{self, Incoming};
 use crate::migration::engine::restore::VariablePayload;
 use crate::platform::abstraction::VariableStore;
 
@@ -20,9 +24,12 @@ use crate::platform::abstraction::VariableStore;
 /// Completed with Warnings is read from `store` and must hold its payload's value; for
 /// PATH, every payload entry must be present, and an expandable entry with a `%`
 /// reference must still be expandable. A variable that cannot be read is Unverified.
+/// `git` is the destination's profile folder and Git's files as the package holds
+/// them: every one Git would read there must hold those bytes.
 pub fn verify(
     job: &MigrationJob,
     variables: &[VariablePayload],
+    git: Option<(&Path, &[ConfigFile])>,
     store: &dyn VariableStore,
 ) -> VerificationResult {
     let items = job
@@ -43,12 +50,39 @@ pub fn verify(
                         .and_then(|p| check_variable(p, store));
                     ItemVerification::of(choice, checked)
                 }
+                (MethodChoice::Migrate(MigrationMethod::FileBased), Some(_))
+                    if *item.id() == Configuration::item_id() =>
+                {
+                    let checked = git.and_then(|(profile, files)| check_files(profile, files));
+                    ItemVerification::of(choice, checked)
+                }
                 _ => ItemVerification::of(choice, None),
             };
             Some((item.id().clone(), status))
         })
         .collect();
     VerificationResult { items }
+}
+
+/// Compares the destination itself, not the restore's report, which says nothing of
+/// an item finished before a resume. `None` when the destination cannot be read.
+fn check_files(profile: &Path, files: &[ConfigFile]) -> Option<CheckStatus> {
+    let incoming: Vec<Incoming<'_>> = files
+        .iter()
+        .map(|file| Incoming {
+            path: file.path.as_str(),
+            bytes: &file.bytes,
+        })
+        .collect();
+    let found = git_files::inspect(profile, &incoming).ok()?;
+    let missing = !found.created.is_empty() || !found.replaced.is_empty();
+    Some(if missing || found.unchanged.is_empty() {
+        CheckStatus::Failed
+    } else if !found.not_read.is_empty() {
+        CheckStatus::Warning
+    } else {
+        CheckStatus::Passed
+    })
 }
 
 /// `None` when the destination cannot be read.
@@ -120,7 +154,7 @@ mod tests {
     fn restored_variables_are_read_back() {
         let mut store = FakeStore::default();
         let job = restored(&mut store);
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         for s in ["var:path", "var:editor", "var:lang"] {
             assert_eq!(status(&result, s), ItemVerification::Passed, "{s}");
         }
@@ -149,7 +183,7 @@ mod tests {
             .values
             .push(("EDITOR".to_owned(), Text("vim".to_owned())));
         let job = restored_with(plan, &mut store);
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         assert_eq!(status(&result, "var:path"), ItemVerification::Passed);
         assert_eq!(status(&result, "var:editor"), ItemVerification::Skipped);
     }
@@ -161,7 +195,7 @@ mod tests {
             .values
             .push(("PATH".to_owned(), Text(r"%USERPROFILE%\bin".to_owned())));
         let job = restored(&mut store);
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         assert_eq!(status(&result, "var:path"), ItemVerification::Passed);
     }
 
@@ -170,7 +204,7 @@ mod tests {
         let mut store = FakeStore::default();
         let mut job = restored(&mut store);
         record_manual_step(&mut job, &id("app:notes"), ManualStep::NotDone).expect("manual");
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         assert_eq!(status(&result, "app:notes"), ItemVerification::Failed);
     }
 
@@ -183,7 +217,7 @@ mod tests {
             .values
             .push(("EDITOR".to_owned(), Text("vim".to_owned())));
         store.values.retain(|(n, _)| n != "LANG");
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         assert_eq!(status(&result, "var:editor"), ItemVerification::Failed);
         assert_eq!(status(&result, "var:lang"), ItemVerification::Failed);
         assert_eq!(result.verdict(), VerificationVerdict::Failed);
@@ -216,7 +250,7 @@ mod tests {
         let mut store = FakeStore::default();
         let job = restored(&mut store);
         store.fail_read = true;
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         assert_eq!(status(&result, "var:editor"), ItemVerification::Unverified);
     }
 
@@ -229,7 +263,7 @@ mod tests {
         let mut job = restored(&mut store);
         record_manual_step(&mut job, &id("app:notes"), ManualStep::Done).expect("manual");
         store.fail_write = false;
-        let result = verify(&job, &payloads(), &store);
+        let result = verify(&job, &payloads(), None, &store);
         assert_eq!(status(&result, "var:editor"), ItemVerification::Failed);
         // A guided step the user confirmed is still only Unverified.
         assert_eq!(status(&result, "app:notes"), ItemVerification::Unverified);
