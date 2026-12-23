@@ -819,8 +819,10 @@ pub fn tabs(ui: &mut Ui, selected: &mut usize, tabs: &[Tab<'_>]) -> Response {
             .interact(rect, ui.auto_id_with(("tab", i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let on = i == *selected;
+        let name = tab.count.map(|n| format!("{} {n}", tab.label));
         r.widget_info(|| {
-            eframe::egui::WidgetInfo::selected(eframe::egui::Role::Tab, true, on, tab.label)
+            let name = name.as_deref().unwrap_or(tab.label);
+            eframe::egui::WidgetInfo::selected(eframe::egui::Role::Tab, true, on, name)
         });
         // The 2px bottom border is part of the tab's height: content centers above it.
         let cy = rect.top() + 17.0;

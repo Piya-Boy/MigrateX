@@ -309,8 +309,7 @@ pub fn link(ui: &mut Ui, label: &str, size: f32, color: Color32, underline: bool
     let p = theme::palette(ui);
     let galley = typography::control(size, WEIGHT).galley(ui, label, color, None);
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
-    response
-        .widget_info(|| eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Link, true, label));
+    super::button_name(&response, label);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if underline {
