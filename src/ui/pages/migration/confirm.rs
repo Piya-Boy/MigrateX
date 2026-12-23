@@ -138,7 +138,7 @@ pub(super) fn facts(page: &MigrationPage, ws: &WorkspaceState) -> Facts {
         backups: if backup.overwrite {
             format!(
                 "Before overwrite{}",
-                if backup.restore {
+                if backup.restore && ws.simulated {
                     " + restore point"
                 } else {
                     ""

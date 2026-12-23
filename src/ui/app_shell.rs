@@ -146,6 +146,7 @@ const RESTORE_SETTINGS_BODY: &str = "All options on this screen return to their 
      Packages, jobs and devices are not affected.";
 /// The mockup's toasts on the Settings page.
 const SETTINGS_RESTORED: &str = "Settings restored to defaults.";
+const NO_SCAN_CACHE: &str = "There is no scan cache to clear yet.";
 const SCAN_CACHE_CLEARED: &str = "Scan cache cleared (simulated).";
 /// The Dashboard card's Reset layout, as the Dashboard page words its own toast.
 const DASHBOARD_LAYOUT_RESET: &str = "Dashboard layout reset to default.";
@@ -643,7 +644,12 @@ impl Shell {
             Intent::ClearScanCache => {
                 self.toasts.push(Toast {
                     notice: Notice {
-                        text: SCAN_CACHE_CLEARED.to_owned(),
+                        text: if ws.state().simulated {
+                            SCAN_CACHE_CLEARED
+                        } else {
+                            NO_SCAN_CACHE
+                        }
+                        .to_owned(),
                         kind: EventKind::Ok,
                     },
                     ttl: ACTION_TOAST_TICKS,
@@ -1243,12 +1249,17 @@ impl Shell {
                 Dialog::About => {
                     overlay::modal_header(ui, Tone::Info, Icon::Info, "About MigrateX");
                     overlay::modal_body(ui, |ui| {
+                        let does = if state.simulated {
+                            "Every operation in this build is simulated. No files, apps or \
+                             settings on this PC are read or changed."
+                        } else {
+                            "Scans and diagnostics only read this PC. Migrations cannot be \
+                             started yet."
+                        };
                         overlay::modal_text(
                             ui,
                             &format!(
-                                "MigrateX {}\nRust + egui, Windows desktop, offline first.\n\n\
-                             Every operation in this build is simulated. No files, apps or \
-                             settings on this PC are read or changed.",
+                                "MigrateX {}\nRust + egui, Windows desktop, offline first.\n\n{does}",
                                 env!("CARGO_PKG_VERSION")
                             ),
                         );
@@ -2756,6 +2767,7 @@ mod tests {
         let ctx = ctx();
         let mut shell = Shell::default();
         let mut ws = SimulatedWorkspace::new(1);
+        ws.start_validation(Some("d3"), Default::default());
         shell.apply(Intent::Confirm(Confirmation::DisableBackups), &mut ws);
         let shapes = settle(&ctx, &mut shell);
         text_rect(&shapes, DISABLE_BACKUPS_TITLE);
@@ -2764,14 +2776,31 @@ mod tests {
         assert!(shell.pages.migration.backup.overwrite);
         shell.apply(Intent::Confirm(Confirmation::DisableBackups), &mut ws);
         let shapes = settle(&ctx, &mut shell);
-        click(
-            &ctx,
-            &mut shell,
-            text_rect(&shapes, "Turn off backups").center(),
-        );
+        // Clicked with this workspace, not the frame helper's, to see it told.
+        let at = text_rect(&shapes, "Turn off backups").center();
+        for pressed in [true, false] {
+            let button = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PROBE)),
+                events: vec![Event::PointerMoved(at), button],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+            output.textures_delta.clear();
+        }
         assert_eq!(shell.dialog, None);
         assert!(!shell.pages.migration.backup.overwrite);
         assert!(!shell.pages.migration.package.secrets, "not the secrets");
+        assert_eq!(
+            ws.state().validation.status,
+            RunStatus::Idle,
+            "checked again"
+        );
         shell.apply(Intent::NewMigration, &mut ws);
         assert!(shell.pages.migration.backup.overwrite);
     }
@@ -3727,7 +3756,8 @@ mod tests {
         let screens = crate::ui::navigation::SCREENS
             .iter()
             .map(|(_, _, route)| (*route, 0))
-            .chain((0..7).map(|tab| (Route::new(Page::Devices, "details"), tab)));
+            .chain((0..7).map(|tab| (Route::new(Page::Devices, "details"), tab)))
+            .chain((0..4).map(|tab| (Route::new(Page::Packages, ""), tab)));
         let mut failures = vec![];
         for (route, tab) in screens {
             let ctx = ctx();
@@ -3738,6 +3768,7 @@ mod tests {
             for i in 0..3 {
                 if i == 1 {
                     shell.pages.device_details.tab = tab;
+                    shell.pages.packages.tab = tab;
                 }
                 let input = RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
@@ -3762,6 +3793,14 @@ mod tests {
                 "inbound allowed",
                 // MigrateX installs nothing: an application is the user's to install.
                 "Applications are installed",
+                // Backup places and a restore point nothing provides.
+                "SAMSUNG-T7",
+                "NAS-DS920",
+                "D:\\MigrateX",
+                "USB 3.2",
+                "Will be created",
+                "+ restore point",
+                "File picking is simulated",
             ] {
                 if drawn.iter().any(|t| t.contains(claim)) {
                     failures.push(format!("{:?} {} {tab}: {claim}", route.page, route.sub));
@@ -3826,6 +3865,75 @@ mod tests {
         let first = &ws.state().validation.checks[0];
         assert_eq!(first.outcome, ValidationOutcome::Failed, "{}", first.detail);
         assert!(first.detail.contains("destination PC"), "{}", first.detail);
+    }
+
+    /// The dialog, the toasts and the clipboard text of real data claim no simulation,
+    /// and the Backup page's unusable choices stay unused.
+    #[test]
+    fn the_local_workspace_says_nothing_is_simulated_when_asked() {
+        use crate::ui::pages::migration::backup::BackupForm;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            Arc::new(read_computer()),
+        );
+        assert!(!BackupForm::default().policy(ws.state()).restore_point);
+        let ctx = ctx();
+        let mut shell = Shell::default();
+        let draw = |shell: &mut Shell, ws: &mut LocalWorkspace, events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| shell.show(ui, ws));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .map(|c| c.shape)
+                .collect::<Vec<_>>()
+        };
+        shell.dialog = Some(Dialog::About);
+        let mut drawn = vec![];
+        for _ in 0..2 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        assert!(
+            drawn.iter().any(|t| t.0.contains("MigrateX 0.")),
+            "{drawn:?}"
+        );
+        assert!(drawn.iter().all(|t| !t.0.contains("imulated")), "{drawn:?}");
+        shell.dialog = None;
+        shell.apply(Intent::ClearScanCache, &mut ws);
+        shell.go(Route::new(Page::Migration, "items"));
+        let mut shapes = vec![];
+        for _ in 0..2 {
+            shapes = draw(&mut shell, &mut ws, vec![]);
+        }
+        let at = text_rect(&shapes, "Save draft").center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            shapes = draw(&mut shell, &mut ws, events);
+        }
+        shapes.extend(draw(&mut shell, &mut ws, vec![]));
+        let said: Vec<String> = texts(&shapes).into_iter().map(|t| t.0).collect();
+        assert!(
+            said.iter().all(|t| !t.contains("imulated")
+                && !t.contains("Draft saved")
+                && !t.contains("Scan cache cleared")),
+            "{said:?}"
+        );
     }
 
     /// Every tab that shows a device or the store: nothing unread reads as a fact.

@@ -33,6 +33,7 @@ pub(super) const OVERWRITE_TITLE: &str = "Back up destination files before overw
 const OVERWRITE_NOTE: &str = "Copies every file or setting that would be replaced into the \
                               backup location, so it can be restored.";
 pub(super) const RESTORE_TITLE: &str = "Create a Windows restore point on the destination";
+const UNAVAILABLE: &str = "Not available yet.";
 const RESTORE_NOTE: &str = "Needed for a system-level rollback of installed applications. \
                             Requires System Protection to be enabled.";
 pub(super) const BACKUPS_OFF: &str = "Backups are off. Items you resolve with “Overwrite \
@@ -110,12 +111,14 @@ impl BackupForm {
     pub(crate) fn policy(&self, ws: &WorkspaceState) -> BackupPolicy {
         let on = |kind, none: &str| {
             let id = storage_device(ws, kind).map_or(none, |d| d.id.as_str());
-            DeviceId::new(id).map_or(BackupLocation::Destination, BackupLocation::Storage)
+            let id = DeviceId::new(id).or_else(|| DeviceId::new(none));
+            BackupLocation::Storage(id.expect("the stand-in is not empty"))
         };
         let days = |days| NonZeroU32::new(days).map_or(Retention::UntilRemoved, Retention::Days);
         BackupPolicy {
             before_overwrite: self.overwrite,
-            restore_point: self.restore,
+            // Nothing creates one for real data, so the plan does not record one.
+            restore_point: self.restore && ws.simulated,
             location: match self.location {
                 Location::Destination => BackupLocation::Destination,
                 Location::Ssd => on(DeviceKind::Drive, "external-drive"),
@@ -153,7 +156,7 @@ fn places(page: &MigrationPage, ws: &WorkspaceState) -> [Place; 3] {
         d.map_or_else(|| fallback.to_owned(), |d| d.name.clone())
     };
     let nas_name = name(nas, "NAS-DS920");
-    [
+    let mut places = [
         Place {
             location: Location::Destination,
             icon: Icon::Devices,
@@ -179,7 +182,19 @@ fn places(page: &MigrationPage, ws: &WorkspaceState) -> [Place; 3] {
             text: format!("{nas_name} share \\\\{nas_name}\\migratex"),
             free: free(nas),
         },
-    ]
+    ];
+    if !ws.simulated {
+        let [here, others @ ..] = &mut places;
+        here.text = format!(
+            "MigrateX's backups folder on {}",
+            name(destination, "the destination")
+        );
+        for place in others {
+            place.text = UNAVAILABLE.to_owned();
+            place.free = "—".to_owned();
+        }
+    }
+    places
 }
 
 /// The Backup estimate's values.
@@ -215,7 +230,7 @@ pub(super) fn estimate_of(form: &BackupForm, ws: &WorkspaceState) -> Estimate {
         } else {
             "No backup"
         },
-        restore: if form.restore {
+        restore: if form.restore && ws.simulated {
             "Will be created"
         } else {
             "Not created"
@@ -240,8 +255,8 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
         "backup",
         CARD_GAP,
         |ui| {
-            intent = policy_card(ui, form);
-            location_card(ui, form, &places);
+            intent = policy_card(ui, form, ws.simulated);
+            location_card(ui, form, &places, ws.simulated);
             retention_card(ui, form);
         },
         |ui| estimate_card(ui, &estimate),
@@ -254,7 +269,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
 }
 
 /// Backup policy: the two switches, and a warning while backups are off.
-fn policy_card(ui: &mut Ui, form: &mut BackupForm) -> Option<Intent> {
+fn policy_card(ui: &mut Ui, form: &mut BackupForm, simulated: bool) -> Option<Intent> {
     titled(ui, "Backup policy", |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, CARD_GAP);
         let mut intent = None;
@@ -274,13 +289,26 @@ fn policy_card(ui: &mut Ui, form: &mut BackupForm) -> Option<Intent> {
             }
         }
         surface::hr(ui);
-        switch_row(
-            ui,
-            RESTORE_TITLE,
-            RESTORE_NOTE,
-            "Create restore point",
-            &mut form.restore,
-        );
+        if simulated {
+            switch_row(
+                ui,
+                RESTORE_TITLE,
+                RESTORE_NOTE,
+                "Create restore point",
+                &mut form.restore,
+            );
+        } else {
+            let mut off = false;
+            ui.add_enabled_ui(false, |ui| {
+                switch_row(
+                    ui,
+                    RESTORE_TITLE,
+                    UNAVAILABLE,
+                    "Create restore point",
+                    &mut off,
+                )
+            });
+        }
         if !form.overwrite {
             surface::callout(ui, Tone::Warn, Icon::Alert, |ui| {
                 surface::callout_text(ui, &[Run::plain(BACKUPS_OFF)]);
@@ -317,13 +345,15 @@ fn switch_row(ui: &mut Ui, title: &str, note: &str, label: &str, on: &mut bool) 
 }
 
 /// Backup location: one `.opt` per place, the picked one marked.
-fn location_card(ui: &mut Ui, form: &mut BackupForm, places: &[Place; 3]) {
+fn location_card(ui: &mut Ui, form: &mut BackupForm, places: &[Place; 3], simulated: bool) {
     titled(ui, "Backup location", |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, OPT_GAP);
         for place in places {
             let on = form.location == place.location;
             let label = place.location.label();
-            if form::opt(ui, on, true, label, |ui| option(ui, place)).clicked() {
+            // Real backups are kept on the destination only.
+            let usable = simulated || place.location == Location::Destination;
+            if form::opt(ui, on, usable, label, |ui| option(ui, place)).clicked() {
                 form.location = place.location;
             }
         }
