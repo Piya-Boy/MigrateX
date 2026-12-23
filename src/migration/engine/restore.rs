@@ -2033,14 +2033,14 @@ pub(crate) mod tests {
     }
 
     /// Git's item copied as files, restored into a temporary profile folder.
-    mod git {
+    pub(crate) mod git {
         use super::*;
         use crate::domain::entities::configuration::{ConfigFile, Configuration};
         use crate::domain::entities::conflict::ConflictResolution;
         use crate::domain::entities::package_manifest::EntryPath;
         use std::fs;
 
-        fn files(list: &[(&str, &str)]) -> Vec<ConfigFile> {
+        pub(crate) fn files(list: &[(&str, &str)]) -> Vec<ConfigFile> {
             list.iter()
                 .map(|&(path, text)| ConfigFile {
                     path: EntryPath::new(path).expect("path"),
@@ -2050,7 +2050,7 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        fn job(resolution: Option<ConflictResolution>) -> MigrationJob {
+        pub(crate) fn job(resolution: Option<ConflictResolution>) -> MigrationJob {
             let found = Configuration {
                 files: files(&[(".gitconfig", "new")]),
                 skipped: Vec::new(),
@@ -2088,7 +2088,19 @@ pub(crate) mod tests {
             job
         }
 
-        fn package() -> Package {
+        pub(crate) fn store() -> FakeStore {
+            FakeStore::default()
+        }
+
+        pub(crate) fn destination() -> Device {
+            super::device("new-pc", DeviceRole::Destination)
+        }
+
+        pub(crate) fn approval() -> RestoreApproval {
+            super::approval()
+        }
+
+        pub(crate) fn package() -> Package {
             let mut package = super::package();
             package.manifest.items = vec![Configuration::item_id()];
             package

@@ -15,7 +15,7 @@ use crate::domain::entities::package::Package;
 use crate::infrastructure::logging::audit::{AuditError, AuditLog, SecurityEvent};
 use crate::migration::engine::restore::VariablePayload;
 use crate::migration::engine::restore::{
-    self, ItemResult, RestoreApproval, RestoreError, RestoreReport,
+    self, GitRestore, ItemResult, RestoreApproval, RestoreError, RestoreReport,
 };
 use crate::platform::abstraction::VariableStore;
 use crate::recovery::checkpoint::{RecoveryProblem, validate};
@@ -46,6 +46,8 @@ pub struct ResumeInputs<'a> {
     pub package: &'a Package,
     pub approval: &'a RestoreApproval,
     pub variables: &'a [VariablePayload],
+    /// Git's files, with the keeper the first run used (`back_up_restore`).
+    pub git: Option<GitRestore<'a>>,
 }
 
 /// Validates the checkpoint, resumes the restore, records the event. A checkpoint
@@ -64,12 +66,13 @@ pub fn resume_restore<W: Write>(
         package,
         approval,
         variables,
+        git,
     } = inputs;
     match validate(checkpoint, job, destination) {
         Ok(_verified) => {}
         Err(problems) => return Err(ResumeProblem::Checkpoint(problems)),
     }
-    let report = match restore::resume_restore(job, package, approval, variables, None, store) {
+    let report = match restore::resume_restore(job, package, approval, variables, git, store) {
         Ok(report) => report,
         Err(e) => return Err(ResumeProblem::Restore(e)),
     };
@@ -167,6 +170,7 @@ mod tests {
                 package: &fixtures::package(),
                 approval: &fixtures::approval(),
                 variables: &fixtures::payloads(),
+                git: None,
             },
             &mut store,
             &mut log,
@@ -218,6 +222,7 @@ mod tests {
                     package: &fixtures::package(),
                     approval: &fixtures::approval(),
                     variables: &fixtures::payloads(),
+                    git: None,
                 },
                 &mut store,
                 &mut log,
@@ -254,6 +259,7 @@ mod tests {
                 package: &fixtures::package(),
                 approval: &other,
                 variables: &fixtures::payloads(),
+                git: None,
             },
             &mut store,
             &mut log,
@@ -290,6 +296,7 @@ mod tests {
                 package: &fixtures::package(),
                 approval: &fixtures::approval(),
                 variables: &fixtures::payloads(),
+                git: None,
             },
             &mut store,
             &mut log,

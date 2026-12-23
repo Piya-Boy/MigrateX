@@ -4,6 +4,12 @@ pub mod choose_devices;
 
 pub mod scan_device;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the restore flow (item 16)")
+)]
+pub mod back_up_restore;
+
 pub mod plan_migration;
 
 #[cfg_attr(
