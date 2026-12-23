@@ -325,3 +325,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Narrow-window drawers and dialogs need no comparison (fixed widths); mockup texts not found by script are fragments or state | Completed | merge of docs/narrow-overlays
 2026-12-23 | Check-row and Jobs drawer titles use the 600 face the mockup renders | Completed | merge of fix/row-title-weight
 2026-12-23 | The selected tab's underline is 1px, as Edge draws it | Completed | merge of fix/tab-underline
+2026-12-23 | Devices group, Packages, Notifications, Plugins, Settings and Reports: screenshots match, rows Completed | Completed | merge of docs/device-pages-screenshots
