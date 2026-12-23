@@ -67,6 +67,10 @@ pub(super) fn restore_label(result: &RestoreResult) -> String {
         RestoreResult::WriteFailed(message) => format!("Write failed: {message}"),
         RestoreResult::Waiting(method) => format!("Waiting: {}", method_label(*method)),
         RestoreResult::AlreadyRestored => "Restored before the interruption".to_owned(),
+        RestoreResult::Redirected(names) => format!(
+            "Not written: Git reads its settings elsewhere ({})",
+            names.join(", ")
+        ),
         RestoreResult::Files {
             written,
             unchanged,
@@ -233,6 +237,10 @@ mod tests {
                 "Destination value differs",
             ),
             (RestoreResult::NotText, "Not a text value"),
+            (
+                RestoreResult::Redirected(vec!["HOME".to_owned()]),
+                "Not written: Git reads its settings elsewhere (HOME)",
+            ),
             (
                 RestoreResult::Files {
                     written: vec!["a".to_owned(), "b".to_owned()],

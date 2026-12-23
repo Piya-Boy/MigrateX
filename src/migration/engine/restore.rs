@@ -33,6 +33,7 @@ use crate::domain::value_objects::job_state::JobState;
 use crate::domain::value_objects::shown_text::readable;
 use crate::migration::dependencies::{RestoreStep, restore_order};
 use crate::migration::engine::git_files::{self, Incoming, Original, Refused, Written};
+use crate::migration::strategies::git;
 use crate::platform::abstraction::{StoreError, VariableStore};
 
 /// The user's explicit approval to restore one package to one destination, given by
@@ -65,6 +66,9 @@ pub struct VariablePayload {
 pub struct GitRestore<'a> {
     pub profile: &'a Path,
     pub files: &'a [ConfigFile],
+    /// The destination's process environment, as `PlatformAdapter::user_profile`
+    /// reads it.
+    pub environment: &'a [(String, String)],
     /// Keeps a file's present state before it changes (`SPEC.md` §9).
     pub keep: &'a mut dyn FnMut(Original<'_>) -> Result<(), ()>,
 }
@@ -150,6 +154,9 @@ pub enum ItemResult {
     NotText,
     ReadFailed(StoreError),
     WriteFailed(StoreError),
+    /// Git on the destination reads its settings from somewhere else, because of
+    /// these variables, so no file was written.
+    Redirected(Vec<&'static str>),
     /// What happened to each of the item's files, by path only.
     Files(Written),
     /// No executor for this item's method yet. No outcome is recorded.
@@ -173,7 +180,8 @@ impl ItemResult {
             Self::DestinationDiffers
             | Self::NotText
             | Self::ReadFailed(_)
-            | Self::WriteFailed(_) => Some(CompletionState::Failed),
+            | Self::WriteFailed(_)
+            | Self::Redirected(_) => Some(CompletionState::Failed),
             Self::Files(files) => Some(files_outcome(files, risky)),
             Self::Waiting(_) | Self::AlreadyRestored => None,
         }
@@ -248,6 +256,9 @@ impl ItemResult {
             Self::NotText => RestoreResult::NotText,
             Self::ReadFailed(e) => RestoreResult::ReadFailed(e.0.clone()),
             Self::WriteFailed(e) => RestoreResult::WriteFailed(e.0.clone()),
+            Self::Redirected(names) => {
+                RestoreResult::Redirected(names.iter().map(|n| (*n).to_owned()).collect())
+            }
             Self::Files(files) => {
                 let shown = |paths: &[String]| paths.iter().map(|p| shown(p)).collect();
                 RestoreResult::Files {
@@ -405,6 +416,17 @@ fn run_restore(
         )?;
     }
 
+    // Decided before anything is written: a variable restored before or after
+    // Git's files must give the same answer.
+    let redirected = git.as_ref().map(|git| {
+        let written: Vec<(&str, &ComponentValue)> = variables
+            .iter()
+            .filter(|p| writes(plan, p, store))
+            .map(|p| (p.name.as_str(), &p.value))
+            .collect();
+        git_redirected(git.profile, git.environment, store, &written)
+    });
+
     let steps = restore_order(plan);
     let not_installed: Vec<String> = steps
         .iter()
@@ -484,9 +506,12 @@ fn run_restore(
                 restore_variable(plan, payload, store)
             }
             (MigrationMethod::FileBased, None) if id == Configuration::item_id() => {
-                match git.as_mut() {
-                    Some(git) => restore_git(plan, &id, git),
-                    None => ItemResult::Waiting(method),
+                match (git.as_mut(), &redirected) {
+                    (Some(_), Some(names)) if !names.is_empty() => {
+                        ItemResult::Redirected(names.clone())
+                    }
+                    (Some(git), _) => restore_git(plan, &id, git),
+                    (None, _) => ItemResult::Waiting(method),
                 }
             }
             _ => ItemResult::Waiting(method),
@@ -695,6 +720,108 @@ fn restore_variable(
     }
 }
 
+/// The variables that decide where Git looks for its settings.
+const HOME_VARIABLES: [&str; 5] = [
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "XDG_CONFIG_HOME",
+    "GIT_CONFIG_GLOBAL",
+];
+
+/// Whether this restore would write `payload`'s variable: the item is migrated, and
+/// the destination has none or the user chose to replace it.
+fn writes(plan: &MigrationPlan, payload: &VariablePayload, store: &dyn VariableStore) -> bool {
+    let migrated = plan.items.iter().any(|i| {
+        *i.id() == payload.item
+            && i.choice()
+                == Some(MethodChoice::Migrate(
+                    MigrationMethod::ConfigurationExportImport,
+                ))
+    });
+    let overwrite = plan.conflicts.iter().any(|c| {
+        *c.item() == payload.item && c.resolution() == Some(ConflictResolution::Overwrite)
+    });
+    migrated && (overwrite || matches!(store.read_variable(&payload.name), Ok(None)))
+}
+
+/// The variables that make Git on the destination read other files than the ones
+/// restore writes: as this process sees them, as they are saved for the user (the
+/// process's go stale after a restore), and as `written` is about to save them. A
+/// saved one that cannot be read counts.
+pub(crate) fn git_redirected(
+    profile: &Path,
+    environment: &[(String, String)],
+    store: &dyn VariableStore,
+    written: &[(&str, &ComponentValue)],
+) -> Vec<&'static str> {
+    let process = |name: &str| {
+        environment
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    // As a program started afterwards would see it. Only an expandable value has its
+    // references replaced; one that cannot be read as text is some other place.
+    let seen = |value: &ComponentValue| match value {
+        ComponentValue::Expandable(text) => expand(text, profile, &process),
+        other => other.text().map_or_else(|| "%?%".to_owned(), str::to_owned),
+    };
+
+    let mut found = git::redirections(process, profile);
+    let mut saved = Vec::new();
+    for name in HOME_VARIABLES {
+        match store.read_variable(name) {
+            Ok(Some(value)) => saved.push((name, seen(&value))),
+            Ok(None) => {}
+            Err(_) => found.push(name),
+        }
+    }
+    let written: Vec<(&str, String)> = written.iter().map(|&(n, v)| (n, seen(v))).collect();
+    for source in [saved, written] {
+        let value = |name: &str| {
+            let own = source.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+            // The drive and path come from the logon when nothing saves them.
+            own.map(|(_, value)| value.clone()).or_else(|| {
+                matches!(name, "HOMEDRIVE" | "HOMEPATH")
+                    .then(|| process(name))
+                    .flatten()
+            })
+        };
+        found.extend(git::redirections(value, profile));
+    }
+    let mut once = HashSet::new();
+    found.retain(|name| once.insert(*name));
+    found
+}
+
+/// `text` with each `%NAME%` replaced; one that names nothing stays, so it is not
+/// taken for the profile folder.
+fn expand(text: &str, profile: &Path, env: &impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out.push_str(before);
+        let Some((name, after)) = after.split_once('%') else {
+            out.push('%');
+            rest = after;
+            break;
+        };
+        let value = if name.eq_ignore_ascii_case("USERPROFILE") {
+            Some(profile.to_string_lossy().into_owned())
+        } else {
+            env(name)
+        };
+        match value {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(&format!("%{name}%")),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Git's files as the writer takes them.
 pub(crate) fn incoming(files: &[ConfigFile]) -> Vec<Incoming<'_>> {
     files
@@ -869,8 +996,8 @@ pub(crate) mod tests {
 
     const VARIABLES: [&str; 3] = ["PATH", "EDITOR", "LANG"];
 
-    fn snapshot() -> ScanSnapshot {
-        let variable = |name: &str| EnvironmentComponent {
+    fn variable(name: &str) -> EnvironmentComponent {
+        EnvironmentComponent {
             kind: ComponentKind::EnvironmentVariable,
             key: name.to_lowercase(),
             name: name.to_owned(),
@@ -878,7 +1005,10 @@ pub(crate) mod tests {
             value: None,
             sensitive: false,
             freshness: Freshness::Current,
-        };
+        }
+    }
+
+    fn snapshot() -> ScanSnapshot {
         let app = ApplicationInfo {
             key: "notes".to_owned(),
             name: "Notes".to_owned(),
@@ -2076,21 +2206,6 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn job(resolution: Option<ConflictResolution>) -> MigrationJob {
-            let found = Configuration {
-                files: files(&[(".gitconfig", "new")]),
-                skipped: Vec::new(),
-                redirected: Vec::new(),
-            };
-            let snapshot = ScanSnapshot::first(
-                DeviceId::new("old-pc").expect("id"),
-                ScanResults {
-                    configuration: AreaScan::Scanned(Findings::complete(found)),
-                    applications: AreaScan::Scanned(Findings::complete(Vec::new())),
-                    environment: AreaScan::Scanned(Findings::complete(Vec::new())),
-                    capabilities: AreaScan::Unsupported,
-                    fingerprints: Vec::new(),
-                },
-            );
             let copy = MigrationMethod::FileBased;
             let mut plan = plan();
             plan.items = vec![item("config:git", copy, MethodChoice::Migrate(copy))];
@@ -2105,12 +2220,53 @@ pub(crate) mod tests {
                 conflict.resolve(resolution).expect("allowed");
                 plan.conflicts = vec![conflict];
             }
+            job_of(plan, &[])
+        }
+
+        fn job_of(plan: MigrationPlan, variables: &[&str]) -> MigrationJob {
+            let found = Configuration {
+                files: files(&[(".gitconfig", "new")]),
+                skipped: Vec::new(),
+                redirected: Vec::new(),
+            };
+            let snapshot = ScanSnapshot::first(
+                DeviceId::new("old-pc").expect("id"),
+                ScanResults {
+                    configuration: AreaScan::Scanned(Findings::complete(found)),
+                    applications: AreaScan::Scanned(Findings::complete(Vec::new())),
+                    environment: AreaScan::Scanned(Findings::complete(
+                        variables.iter().map(|n| variable(n)).collect(),
+                    )),
+                    capabilities: AreaScan::Unsupported,
+                    fingerprints: Vec::new(),
+                },
+            );
             let mut job =
                 MigrationJob::new(JobId::new("g1").expect("id"), plan, &snapshot).expect("ready");
             job.advance(JobState::Preparing, UNIX_EPOCH)
                 .expect("allowed");
             job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");
             job
+        }
+
+        /// Git's item and a `HOME` variable, in either order; `recorded` as after
+        /// an interrupted run that wrote the variable.
+        fn job_with_home(home_first: bool, recorded: bool) -> MigrationJob {
+            let mut plan = job(None).plan().clone();
+            let home = named(
+                "var:home",
+                "HOME",
+                MigrationMethod::ConfigurationExportImport,
+                export(),
+            );
+            plan.items.insert(usize::from(!home_first), home);
+            let mut snapshot_job = job_of(plan, &["HOME"]);
+            if recorded {
+                snapshot_job
+                    .record(&id("var:home"), CompletionState::Completed)
+                    .expect("recorded");
+            }
+            snapshot_job
         }
 
         pub(crate) fn store() -> FakeStore {
@@ -2146,6 +2302,7 @@ pub(crate) mod tests {
             let git = GitRestore {
                 profile,
                 files: &files,
+                environment: &[],
                 keep: &mut keep,
             };
             let mut store = FakeStore::default();
@@ -2295,7 +2452,7 @@ pub(crate) mod tests {
             run(&mut job, home.path(), &list).0.expect("ran");
             let status = |job: &MigrationJob, list: &[(&str, &str)], profile: &Path| {
                 let held = files(list);
-                let git = Some((profile, held.as_slice()));
+                let git = Some((profile, held.as_slice(), &[][..]));
                 verify(job, &[], git, &FakeStore::default()).items[0].1
             };
             // One file Git would not read, then none.
@@ -2319,6 +2476,113 @@ pub(crate) mod tests {
             // Without the files there is nothing to compare.
             let none = verify(&job, &[], None, &FakeStore::default()).items[0].1;
             assert_eq!(none, ItemVerification::Unverified);
+        }
+
+        #[test]
+        fn a_redirection_from_any_source_is_found() {
+            let profile = Path::new(r"C:\Users\new");
+            let elsewhere = Text(r"C:\Users\old".to_owned());
+            let found = |env: &[(&str, &str)],
+                         saved: &[(&str, ComponentValue)],
+                         written: &[(&str, &ComponentValue)]| {
+                let env: Vec<(String, String)> = env
+                    .iter()
+                    .map(|&(n, v)| (n.to_owned(), v.to_owned()))
+                    .collect();
+                git_redirected(profile, &env, &FakeStore::with(saved), written)
+            };
+            assert_eq!(found(&[], &[], &[]), [""; 0]);
+            assert_eq!(found(&[("home", r"D:\x")], &[], &[]), ["HOME"]);
+            assert_eq!(found(&[], &[("HOME", elsewhere.clone())], &[]), ["HOME"]);
+            assert_eq!(found(&[], &[], &[("Home", &elsewhere)]), ["HOME"]);
+            // The profile, as a program would read it.
+            for value in [r"%USERPROFILE%", r"%HOMEDRIVE%%HOMEPATH%"] {
+                let env = [("HOMEDRIVE", "C:"), ("HOMEPATH", r"\Users\new")];
+                let value = Expandable(value.to_owned());
+                assert_eq!(found(&env, &[("HOME", value)], &[]), [""; 0]);
+            }
+            // Stored as plain text the reference stays, and an unknown one too.
+            for value in [
+                Text("%USERPROFILE%".to_owned()),
+                Expandable("%NOWHERE%".to_owned()),
+                Expandable(r"C:\Users\new%".to_owned()),
+            ] {
+                assert_eq!(found(&[], &[("HOME", value)], &[]), ["HOME"]);
+            }
+            let path = Text(r"\Users\old".to_owned());
+            assert_eq!(
+                found(&[("HOMEDRIVE", "C:")], &[], &[("HOMEPATH", &path)]),
+                ["HOMEDRIVE and HOMEPATH"]
+            );
+            let git = Text("x".to_owned());
+            assert_eq!(
+                found(&[], &[("GIT_CONFIG_GLOBAL", git)], &[]),
+                ["GIT_CONFIG_GLOBAL"]
+            );
+            let broken = FakeStore {
+                fail_read: true,
+                ..FakeStore::default()
+            };
+            assert_eq!(git_redirected(profile, &[], &broken, &[]), HOME_VARIABLES);
+        }
+
+        #[test]
+        fn a_home_that_this_job_restores_keeps_git_from_being_written() {
+            let elsewhere = r"C:\Users\old";
+            // Before Git's item in the plan, after it, and already written by an
+            // interrupted run.
+            for (home_first, resumed) in [(true, false), (false, false), (false, true)] {
+                let home = tempfile::tempdir().expect("profile");
+                let mut job = job_with_home(home_first, resumed);
+                let list = files(&[(".gitconfig", "new")]);
+                let mut keep = |_: Original<'_>| Ok(());
+                let git = GitRestore {
+                    profile: home.path(),
+                    files: &list,
+                    environment: &[],
+                    keep: &mut keep,
+                };
+                let payloads = [payload("HOME", Text(elsewhere.to_owned()))];
+                let mut package = package();
+                package.manifest.items.push(id("var:home"));
+                let saved = [("HOME", Text(elsewhere.to_owned()))];
+                let mut store = FakeStore::with(if resumed { &saved } else { &[] });
+                let restore = if resumed { resume_restore } else { restore };
+                let report = restore(
+                    &mut job,
+                    &package,
+                    &approval(),
+                    &payloads,
+                    Some(git),
+                    &mut store,
+                )
+                .expect("ran");
+                let item = report
+                    .items
+                    .iter()
+                    .find(|i| i.item == Configuration::item_id())
+                    .expect("reported");
+                assert_eq!(item.result, ItemResult::Redirected(vec!["HOME"]));
+                assert_eq!(item.outcome, Some(CompletionState::Failed));
+                assert!(!home.path().join(".gitconfig").exists());
+            }
+        }
+
+        #[test]
+        fn verification_fails_files_git_would_not_read_from_there() {
+            use crate::domain::value_objects::check_results::ItemVerification;
+            use crate::migration::verification::verify;
+
+            let home = tempfile::tempdir().expect("profile");
+            let mut job = job(None);
+            run(&mut job, home.path(), &[(".gitconfig", "new")])
+                .0
+                .expect("ran");
+            let held = files(&[(".gitconfig", "new")]);
+            let moved = [("XDG_CONFIG_HOME".to_owned(), r"D:\x".to_owned())];
+            let git = Some((home.path(), held.as_slice(), &moved[..]));
+            let found = verify(&job, &[], git, &FakeStore::default());
+            assert_eq!(found.items[0].1, ItemVerification::Failed);
         }
 
         #[test]
