@@ -8,11 +8,13 @@
 use std::io::Write;
 use std::time::SystemTime;
 
+use crate::application::use_cases::back_up_restore::{BackedUpStore, GitFiles, RestoreBackup};
 use crate::domain::entities::checkpoint::Checkpoint;
 use crate::domain::entities::device::Device;
 use crate::domain::entities::migration_job::MigrationJob;
 use crate::domain::entities::package::Package;
 use crate::infrastructure::logging::audit::{AuditError, AuditLog, SecurityEvent};
+use crate::migration::engine::git_files::Original;
 use crate::migration::engine::restore::VariablePayload;
 use crate::migration::engine::restore::{
     self, GitRestore, ItemResult, RestoreApproval, RestoreError, RestoreReport,
@@ -46,8 +48,9 @@ pub struct ResumeInputs<'a> {
     pub package: &'a Package,
     pub approval: &'a RestoreApproval,
     pub variables: &'a [VariablePayload],
-    /// Git's files, with the keeper the first run used (`back_up_restore`).
-    pub git: Option<GitRestore<'a>>,
+    pub git: Option<GitFiles<'a>>,
+    /// The job's backup, the one the first run used: the resume writes through it.
+    pub backup: &'a RestoreBackup<'a>,
 }
 
 /// Validates the checkpoint, resumes the restore, records the event. A checkpoint
@@ -67,12 +70,24 @@ pub fn resume_restore<W: Write>(
         approval,
         variables,
         git,
+        backup,
     } = inputs;
     match validate(checkpoint, job, destination) {
         Ok(_verified) => {}
         Err(problems) => return Err(ResumeProblem::Checkpoint(problems)),
     }
-    let report = match restore::resume_restore(job, package, approval, variables, git, store) {
+    let mut keep = |original: Original<'_>| backup.keep(original);
+    let git = git.map(|git| GitRestore {
+        profile: git.profile,
+        files: git.files,
+        environment: git.environment,
+        keep: &mut keep,
+    });
+    let mut store = BackedUpStore {
+        inner: store,
+        backup,
+    };
+    let report = match restore::resume_restore(job, package, approval, variables, git, &mut store) {
         Ok(report) => report,
         Err(e) => return Err(ResumeProblem::Restore(e)),
     };
@@ -94,13 +109,17 @@ pub fn resume_restore<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::services::backup_registry::BackupStore;
+    use crate::application::use_cases::roll_back_restore::roll_back;
     use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole, TrustState};
     use crate::domain::entities::inventory::ComponentValue;
     use crate::domain::value_objects::job_state::JobState;
     use crate::infrastructure::logging::audit::{ChainEnd, verify};
     use crate::migration::engine::restore::tests as fixtures;
+    use crate::migration::engine::restore::{RollbackReport, RollbackResult};
     use crate::platform::abstraction::StoreError;
     use std::collections::HashMap;
+    use std::sync::Mutex;
     use std::time::{Duration, UNIX_EPOCH};
 
     #[derive(Default)]
@@ -160,6 +179,8 @@ mod tests {
     #[test]
     fn a_validated_checkpoint_resumes_and_is_recorded() {
         let (mut job, checkpoint) = interrupted();
+        let backups = Backups::new();
+        let backup = backups.of(&job);
         let mut store = Store::default();
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
         let done = resume_restore(
@@ -171,6 +192,7 @@ mod tests {
                 approval: &fixtures::approval(),
                 variables: &fixtures::payloads(),
                 git: None,
+                backup: &backup,
             },
             &mut store,
             &mut log,
@@ -195,11 +217,177 @@ mod tests {
         assert!(lines[0].contains("j1"), "{}", lines[0]);
     }
 
+    /// Where a test's backups go.
+    struct Backups {
+        folder: tempfile::TempDir,
+        registry: Mutex<BackupStore>,
+    }
+
+    impl Backups {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().expect("dir");
+            let registry = Mutex::new(BackupStore::new(folder.path()).expect("registry"));
+            Self { folder, registry }
+        }
+
+        fn of(&self, job: &MigrationJob) -> RestoreBackup<'_> {
+            RestoreBackup::new(&self.registry, self.folder.path(), job, UNIX_EPOCH).expect("backup")
+        }
+    }
+
+    fn text(s: &str) -> ComponentValue {
+        ComponentValue::Text(s.to_owned())
+    }
+
+    fn resume(
+        job: &mut MigrationJob,
+        backup: &RestoreBackup<'_>,
+        store: &mut Store,
+    ) -> RestoreReport {
+        let checkpoint = job.checkpoint(UNIX_EPOCH).expect("running");
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        resume_restore(
+            job,
+            ResumeInputs {
+                checkpoint,
+                destination: &destination(),
+                package: &fixtures::package(),
+                approval: &fixtures::approval(),
+                variables: &fixtures::payloads(),
+                git: None,
+                backup,
+            },
+            store,
+            &mut log,
+            UNIX_EPOCH,
+        )
+        .expect("resumed")
+        .report
+    }
+
+    fn undo(
+        job: &MigrationJob,
+        report: &RestoreReport,
+        backup: &RestoreBackup<'_>,
+        store: &mut Store,
+    ) -> RollbackReport {
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        roll_back(job, report, backup, store, &mut log, UNIX_EPOCH).report
+    }
+
+    /// The first run's write of `name`, which stopped before its outcome was saved.
+    fn write_then_stop(backup: &RestoreBackup<'_>, store: &mut Store, name: &str, value: &str) {
+        BackedUpStore {
+            inner: store,
+            backup,
+        }
+        .write_variable(name, &text(value))
+        .expect("written");
+    }
+
     #[test]
-    fn a_rollback_after_a_resume_is_partial() {
-        use crate::application::use_cases::roll_back_restore::roll_back;
+    fn a_write_made_before_the_interruption_is_undone_after_the_resume() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        write_then_stop(&backup, &mut store, "EDITOR", "code");
+
+        let report = resume(&mut job, &backup, &mut store);
+        assert!(
+            report
+                .items
+                .iter()
+                .any(|i| i.result == ItemResult::AlreadyPresent)
+        );
+        let undone = undo(&job, &report, &backup, &mut store);
+        assert!(undone.is_complete(), "{undone:?}");
+        assert!(store.0.is_empty(), "nothing was there before");
+    }
+
+    #[test]
+    fn a_rollback_returns_what_the_resume_replaced() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        store.0.insert("PATH".to_owned(), text(r"C:\old"));
+        write_then_stop(&backup, &mut store, "PATH", r"C:\old;C:\tools");
+        // The user's own edit between the interruption and the resume.
+        store.0.insert("PATH".to_owned(), text(r"C:\mine"));
+
+        let report = resume(&mut job, &backup, &mut store);
+        assert_ne!(store.0["PATH"], text(r"C:\mine"), "merged again");
+        let undone = undo(&job, &report, &backup, &mut store);
+        assert!(undone.is_complete(), "{undone:?}");
+        assert_eq!(store.0.len(), 1);
+        assert_eq!(store.0["PATH"], text(r"C:\mine"));
+    }
+
+    #[test]
+    fn an_edit_after_the_restore_is_left_alone() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        let report = resume(&mut job, &backup, &mut store);
+        store.0.insert("EDITOR".to_owned(), text("nano"));
+
+        let undone = undo(&job, &report, &backup, &mut store);
+        assert!(!undone.is_complete());
+        assert_eq!(store.0.len(), 1);
+        assert_eq!(store.0["EDITOR"], text("nano"));
+    }
+
+    #[test]
+    fn an_unreadable_newest_record_is_not_replaced_by_an_older_one() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        write_then_stop(&backup, &mut store, "EDITOR", "old");
+        let records = backups
+            .folder
+            .path()
+            .join("backups/job-j1/variables/records");
+        let names = |records: &std::path::Path| -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(records)
+                .expect("records")
+                .map(|e| e.expect("entry").path())
+                .collect()
+        };
+        let older = names(&records);
+        write_then_stop(&backup, &mut store, "EDITOR", "code");
+        let newest: Vec<_> = names(&records)
+            .into_iter()
+            .filter(|path| !older.contains(path))
+            .collect();
+        assert_eq!(newest.len(), 1);
+        std::fs::write(&newest[0], b"damaged").expect("damaged");
+
+        let report = resume(&mut job, &backup, &mut store);
+        let undone = undo(&job, &report, &backup, &mut store);
+        assert!(!undone.is_complete());
+        assert_eq!(store.0["EDITOR"], text("code"), "left as it is");
+    }
+
+    #[test]
+    fn a_write_that_missed_the_backup_is_reported_not_undone() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let backup = backups.of(&job);
+        let mut store = Store::default();
+        let report = resume(&mut job, &backup, &mut store);
+        // The same report against a job folder that holds no records.
+        let elsewhere = Backups::new();
+        let undone = undo(&job, &report, &elsewhere.of(&job), &mut store);
+        assert!(!undone.is_complete());
+        assert_eq!(store.0.len(), 3);
+    }
+
+    #[test]
+    fn a_rollback_after_a_resume_without_backups_is_partial() {
         use crate::domain::value_objects::completion_state::CompletionState;
-        use crate::migration::engine::restore::RollbackResult;
 
         // What was recorded before the interruption, and whether a rollback can
         // then be complete: nothing was changed for a skipped item.
@@ -208,42 +396,40 @@ mod tests {
             (CompletionState::Failed, false),
             (CompletionState::Skipped, true),
         ] {
-            let mut job = fixtures::running(fixtures::plan());
+            let backups = Backups::new();
+            let mut plan = fixtures::plan();
+            plan.backup.before_overwrite = false;
+            let mut job = fixtures::running(plan);
             job.record(&fixtures::id("var:path"), recorded)
                 .expect("recorded");
-            let checkpoint = job.checkpoint(UNIX_EPOCH).expect("running");
+            let backup = backups.of(&job);
             let mut store = Store::default();
-            let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-            let done = resume_restore(
-                &mut job,
-                ResumeInputs {
-                    checkpoint,
-                    destination: &destination(),
-                    package: &fixtures::package(),
-                    approval: &fixtures::approval(),
-                    variables: &fixtures::payloads(),
-                    git: None,
-                },
-                &mut store,
-                &mut log,
-                UNIX_EPOCH,
-            )
-            .expect("resumed");
-            let undone = roll_back(job.id(), &done.report, &mut store, &mut log, UNIX_EPOCH);
-            assert_eq!(undone.report.is_complete(), complete, "{recorded:?}");
-            let listed = undone
-                .report
+            // LANG is already there: the interrupted run may have written it.
+            store.0.insert("LANG".to_owned(), text("th_TH"));
+            let report = resume(&mut job, &backup, &mut store);
+            let undone = undo(&job, &report, &backup, &mut store);
+            assert!(!undone.is_complete(), "{recorded:?}");
+            let not_undone: Vec<_> = undone
                 .items
                 .iter()
-                .any(|(_, r)| *r == RollbackResult::NotUndone);
-            assert_eq!(listed, !complete, "{recorded:?}");
-            assert!(store.0.is_empty(), "what the resume wrote is undone");
+                .filter(|(_, r)| *r == RollbackResult::NotUndone)
+                .map(|(i, _)| i.clone())
+                .collect();
+            assert!(not_undone.contains(&fixtures::id("var:lang")));
+            assert_eq!(
+                not_undone.contains(&fixtures::id("var:path")),
+                !complete,
+                "{recorded:?}"
+            );
+            assert_eq!(store.0.len(), 1, "what the resume wrote is undone");
         }
     }
 
     #[test]
     fn a_restore_gate_refuses_with_its_own_error() {
         let (mut job, checkpoint) = interrupted();
+        let backups = Backups::new();
+        let backup = backups.of(&job);
         // The approval names another package: the restore gate, not the checkpoint.
         let other = crate::migration::engine::restore::RestoreApproval::new(
             "p2",
@@ -260,6 +446,7 @@ mod tests {
                 approval: &other,
                 variables: &fixtures::payloads(),
                 git: None,
+                backup: &backup,
             },
             &mut store,
             &mut log,
@@ -277,6 +464,8 @@ mod tests {
     #[test]
     fn a_checkpoint_for_another_job_refuses_before_anything_runs() {
         let (mut job, _) = interrupted();
+        let backups = Backups::new();
+        let backup = backups.of(&job);
         // A checkpoint of a job that does not exist here.
         let other = crate::domain::entities::checkpoint::Checkpoint::from_stored(
             crate::domain::entities::migration_job::JobId::new("j2").expect("id"),
@@ -297,6 +486,7 @@ mod tests {
                 approval: &fixtures::approval(),
                 variables: &fixtures::payloads(),
                 git: None,
+                backup: &backup,
             },
             &mut store,
             &mut log,
