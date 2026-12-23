@@ -682,6 +682,7 @@ pub fn log(ui: &mut Ui, lines: &[&str]) -> Response {
             ui.set_max_width(ui.available_width());
             eframe::egui::ScrollArea::vertical()
                 .max_height(180.0 - 20.0)
+                .min_scrolled_height(180.0 - 20.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -742,6 +743,25 @@ mod tests {
         })
         .rect
         .height()
+    }
+
+    /// The log is as tall as its lines, up to 180, wherever the page has been scrolled
+    /// to: a box low on the screen is not squeezed to what is left of it.
+    #[test]
+    fn a_log_low_on_the_screen_keeps_its_height() {
+        let height_of = |count: usize| {
+            measure(|ui| {
+                let lines = vec!["\u{2713} restored and hashed."; count];
+                ui.allocate_ui_with_layout(vec2(WIDTH, 40.0), Layout::top_down(Align::Min), |ui| {
+                    log(ui, &lines)
+                })
+                .inner
+            })
+            .rect
+            .height()
+        };
+        assert_eq!(height_of(6), 6.0 * 18.0 + 20.0);
+        assert_eq!(height_of(20), 180.0);
     }
 
     fn stats(ui: &mut Ui) {
