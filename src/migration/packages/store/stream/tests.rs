@@ -55,7 +55,10 @@ fn a_package_survives_the_round_trip_beside_what_is_there() {
     let store = temp.path().join("store");
 
     let first = unpack(stream.as_slice(), &store, "Laptop", &limits()).expect("unpacked");
-    let second = unpack(stream.as_slice(), &store, "Laptop", &limits()).expect("again");
+    // The same entries encrypted anew: the manifest is the same, the bytes are not.
+    let (other, _) = written(&temp.path().join("other"));
+    let other = packed(&other);
+    let second = unpack(other.as_slice(), &store, "Laptop", &limits()).expect("another");
     assert_eq!(names(&store), ["Laptop (2).mxpkg", "Laptop.mxpkg"]);
     for folder in [first, second] {
         let read = read_package(
@@ -67,6 +70,31 @@ fn a_package_survives_the_round_trip_beside_what_is_there() {
         assert_eq!(read.manifest, package.manifest);
         assert!(!folder.join("notes.txt").exists());
     }
+}
+
+/// A sender that never read the result sends the same stream again.
+#[test]
+fn a_stream_already_unpacked_is_not_unpacked_twice() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (dir, _) = written(temp.path());
+    let stream = packed(&dir);
+    let store = temp.path().join("store");
+    let go = || unpack(stream.as_slice(), &store, "Laptop", &limits()).expect("unpacked");
+
+    let first = go();
+    assert_eq!(go(), first);
+    assert_eq!(names(&store), ["Laptop.mxpkg"]);
+
+    // A copy with one byte changed is not that package.
+    let entry = first.join("config/one.json");
+    fs::write(&entry, b"{\"a\":2}").expect("changed");
+    let second = go();
+    assert_eq!(second, store.join("Laptop (2).mxpkg"));
+    // Found past the first name, and past a name that is free again.
+    assert_eq!(go(), second);
+    fs::remove_dir_all(&first).expect("removed");
+    assert_eq!(go(), second);
+    assert_eq!(names(&store), ["Laptop (2).mxpkg"]);
 }
 
 #[test]
