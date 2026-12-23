@@ -607,7 +607,9 @@ impl LocalWorkspace {
     }
 
     /// Hands over the validated run for `destination`: its plan and its package,
-    /// once. The run is over, and the package is removed when the taker drops it.
+    /// once. The run is over, and the package is removed when the taker drops it. A
+    /// run whose checks failed is handed over too, so a job's start checks everything
+    /// first and takes this last: a refusal must not lose the package.
     #[cfg_attr(not(test), expect(dead_code, reason = "start_job takes it"))]
     fn take_validated(&mut self, destination: &str) -> Option<Written> {
         let written = self
@@ -1869,6 +1871,8 @@ impl Workspace for LocalWorkspace {
             });
             return;
         }
+        // The run was made from the earlier scan.
+        self.reset_validation();
         self.state.scan = Scan {
             device: device.to_owned(),
             status: RunStatus::Running,
@@ -2024,6 +2028,7 @@ impl Workspace for LocalWorkspace {
     }
 
     fn restore_settings(&mut self, settings: Settings) {
+        self.reset_validation();
         self.state.restore_settings(settings);
     }
 
@@ -3647,7 +3652,7 @@ mod tests {
             .find(|i| i.selected)
             .map(|i| i.id.clone())
             .expect("selected");
-        let changes: [&dyn Fn(&mut LocalWorkspace); 6] = [
+        let changes: [&dyn Fn(&mut LocalWorkspace); 9] = [
             &|ws| ws.set_method(&id, Some(Method::Skip)),
             &|ws| ws.toggle_item(&id),
             &|ws| ws.set_selected(std::slice::from_ref(&id), false),
@@ -3655,6 +3660,14 @@ mod tests {
             &|ws| ws.set_flag(SettingFlag::ExportSecrets, false),
             &|ws| {
                 ws.apply_recommended_methods();
+            },
+            &|ws| ws.restore_settings(ws.state().settings.clone()),
+            &|ws| {
+                scan(ws);
+            },
+            &|ws| {
+                let id = ws.state().devices[1].id.clone();
+                ws.untrust_device(&id);
             },
         ];
         for (n, change) in changes.iter().enumerate() {
