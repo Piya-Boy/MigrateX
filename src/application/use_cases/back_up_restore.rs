@@ -188,8 +188,8 @@ impl<'a> RestoreBackup<'a> {
         Ok(())
     }
 
-    /// Adds this job's entry, unless it is there; the one there keeps its time and
-    /// retention.
+    /// Adds this job's entry. A resume or rollback that finds it leaves it, with its
+    /// time and retention; a first run that finds it fails.
     fn register(&self) -> Result<(), ()> {
         let mut registry = self.registry.lock().map_err(|_| ())?;
         let mut backups = registry.load().map_err(|_| ())?.unwrap_or_default();
