@@ -249,9 +249,6 @@ pub const PAIRING_TIMEOUT: Duration = Duration::from_secs(10);
 /// Frame magic that opens the post-handshake name exchange.
 const WIRE_MAGIC: &[u8; 4] = b"MXPS";
 
-/// Longest peer name the name frame carries.
-const MAX_NAME_LEN: usize = 64;
-
 /// What one side of a completed pairing session learned about the other.
 ///
 /// Nothing here is trusted yet: `peer_id` is the certificate's fingerprint, not yet
@@ -439,10 +436,8 @@ fn exchange_names<S: io::Read + io::Write>(
 /// frame can carry is a programming error, refused rather than truncated:
 /// truncation would show the human a different device name than the peer sent.
 fn write_name<S: io::Write>(stream: &mut S, name: &str) -> Result<(), PairingSessionError> {
-    let len = u8::try_from(name.len())
-        .ok()
-        .filter(|len| usize::from(*len) <= MAX_NAME_LEN)
-        .ok_or(PairingSessionError::Wire("own name too long"))?;
+    let len =
+        u8::try_from(name.len()).map_err(|_| PairingSessionError::Wire("own name too long"))?;
     stream.write_all(WIRE_MAGIC)?;
     stream.write_all(&[len])?;
     stream.write_all(name.as_bytes())?;
@@ -458,7 +453,7 @@ fn read_name<S: io::Read>(stream: &mut S) -> Result<String, PairingSessionError>
         return Err(PairingSessionError::Wire("bad magic"));
     }
     let len = usize::from(header[4]);
-    if len == 0 || len > MAX_NAME_LEN {
+    if len == 0 {
         return Err(PairingSessionError::Wire("bad name length"));
     }
     let mut name = vec![0u8; len];
@@ -588,18 +583,21 @@ mod tests {
             read_name(&mut io::Cursor::new(empty)),
             Err(PairingSessionError::Wire(_))
         ));
-        let mut oversized = b"MXPS".to_vec();
-        oversized.push(u8::try_from(MAX_NAME_LEN).expect("fits") + 1);
-        assert!(matches!(
-            read_name(&mut io::Cursor::new(oversized)),
-            Err(PairingSessionError::Wire(_))
-        ));
+    }
+
+    /// Windows allows 63 characters, which in Thai are 189 bytes.
+    #[test]
+    fn the_longest_computer_name_fits_the_frame() {
+        let name = "\u{e01}".repeat(63);
+        let mut buf = Vec::new();
+        write_name(&mut buf, &name).expect("written");
+        assert_eq!(read_name(&mut io::Cursor::new(buf)).expect("read"), name);
     }
 
     #[test]
     fn an_own_name_longer_than_the_frame_is_refused_unwritten() {
         let mut buf = Vec::new();
-        let long = "x".repeat(MAX_NAME_LEN + 1);
+        let long = "x".repeat(usize::from(u8::MAX) + 1);
         assert!(matches!(
             write_name(&mut buf, &long),
             Err(PairingSessionError::Wire(_))

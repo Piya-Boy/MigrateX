@@ -1042,6 +1042,11 @@ fn scan_failed(error: &DiscoveryServiceError) -> Notice {
     }
 }
 
+fn announced_label(name: &str) -> &str {
+    // An mDNS label holds 63 bytes (RFC 6763 4.1.1); pairing sends the whole name.
+    &name[..name.floor_char_boundary(63)]
+}
+
 /// What this computer is called: the OS's name without control or direction
 /// characters, or words that name no other machine when there is none.
 fn local_name(found: Option<String>) -> String {
@@ -1812,6 +1817,7 @@ impl Workspace for LocalWorkspace {
             return None;
         }
         let name = self.registry.devices()[0].device.name.clone();
+        let label = announced_label(&name).to_owned();
         // Listening first: what is announced must be there to connect to.
         let done = match on {
             true => self.listen(&name).and_then(|()| self.answer_presence()),
@@ -1819,7 +1825,7 @@ impl Workspace for LocalWorkspace {
         }
         .and_then(|()| {
             self.network()
-                .and_then(|scan| scan.announce(on.then_some(name.as_str())))
+                .and_then(|scan| scan.announce(on.then_some(label.as_str())))
                 .map_err(|e| e.to_string())
         });
         if done.is_err() || !on {
@@ -1834,14 +1840,14 @@ impl Workspace for LocalWorkspace {
         match done {
             Ok(()) => {
                 self.state.discoverable = on;
-                self.announced_as = name.clone();
+                self.announced_as = label.clone();
                 Some(Notice {
                     text: match on {
                         true => format!(
-                            "{name} is announced on the local network and takes pairing \
+                            "{label} is announced on the local network and takes pairing \
                              requests."
                         ),
-                        false => format!("{name} is no longer announced."),
+                        false => format!("{label} is no longer announced."),
                     },
                     kind: EventKind::Info,
                 })
@@ -3533,6 +3539,32 @@ mod tests {
         let notice = ws.set_discoverable(true).expect("notice");
         assert_eq!(notice.kind, EventKind::Err);
         assert!(!ws.state().discoverable);
+    }
+
+    /// An mDNS label holds 63 bytes: a longer name is announced cut at a character, and
+    /// the cut is not mistaken for another device holding the name.
+    #[test]
+    fn a_long_computer_name_is_announced_cut_to_a_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scan = FakeScan::default();
+        // 22 Thai characters are 66 bytes.
+        let adapter = FixtureAdapter {
+            name: Some("\u{e01}".repeat(22)),
+            ..fixture()
+        };
+        let mut ws = open_with(dir.path(), adapter);
+        settle(&mut ws);
+        ws.discovery = Some(Box::new(scan.clone()));
+        ws.start_discovery();
+
+        let notice = ws.set_discoverable(true).expect("notice");
+        let cut = "\u{e01}".repeat(21);
+        assert_eq!(
+            *scan.announced.lock().expect("announced"),
+            Some(cut.clone())
+        );
+        assert!(notice.text.contains(&cut), "{}", notice.text);
+        assert!(ws.advance(1).iter().all(|n| n.kind != EventKind::Warn));
     }
 
     fn host(name: &str) -> Announcement {

@@ -228,6 +228,8 @@ pub mod fixture {
         pub environment: Option<Findings<Vec<EnvironmentComponent>>>,
         pub diagnostics: Option<Findings<DeviceCapabilities>>,
         pub profile: Option<UserProfile>,
+        /// The computer's name, `THIS-PC` when a test names none.
+        pub name: Option<String>,
     }
 
     impl FixtureAdapter {
@@ -241,7 +243,7 @@ pub mod fixture {
 
     impl PlatformAdapter for FixtureAdapter {
         fn computer_name(&self) -> Option<String> {
-            Some("THIS-PC".to_owned())
+            Some(self.name.clone().unwrap_or_else(|| "THIS-PC".to_owned()))
         }
 
         fn supports(&self, capability: PlatformCapability) -> bool {
