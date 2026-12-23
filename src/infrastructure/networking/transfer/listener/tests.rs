@@ -4,6 +4,7 @@ use super::*;
 use crate::infrastructure::networking::secure_channel::server_config;
 use crate::infrastructure::security::device_identity::DeviceIdentity;
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 fn listening(pair: &Pair, folder: &std::path::Path) -> (TransferListener<()>, SocketAddr) {
@@ -17,9 +18,14 @@ fn serving<T: Send + 'static>(
 ) -> (TransferListener<T>, SocketAddr) {
     let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let address = socket.local_addr().expect("address");
-    let listener =
-        TransferListener::start(socket, pair.server.clone(), folder.into(), u64::MAX, after)
-            .expect("listener");
+    let listener = TransferListener::start(
+        socket,
+        pair.server.clone(),
+        folder.into(),
+        Arc::new(|| u64::MAX),
+        after,
+    )
+    .expect("listener");
     (listener, address)
 }
 
@@ -55,7 +61,13 @@ fn one_transfer_at_a_time_and_the_next_one_after_it() {
     let (listener, address) = listening(&pair, into.path());
 
     let open = half_sent(&pair, address);
-    let second = send(address, pair.client.clone(), source(dir.path()), "Laptop");
+    let second = send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &Arc::default(),
+    );
     assert!(
         matches!(second, Err(TransferError::Refused(Refusal::Busy))),
         "{second:?}"
@@ -64,7 +76,14 @@ fn one_transfer_at_a_time_and_the_next_one_after_it() {
 
     drop(open);
     assert!(next(&listener).is_err(), "the first one broke off");
-    send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("sent");
+    send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &Arc::default(),
+    )
+    .expect("sent");
     let (received, ()) = next(&listener).expect("received");
     assert_eq!(std::fs::read(received.path).expect("file"), contents());
 }
@@ -101,10 +120,26 @@ fn a_new_list_of_paired_devices_cuts_what_is_open_and_applies_at_once() {
     let started = Instant::now();
     assert!(next(&listener).is_err(), "cut");
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(send(address, pair.client.clone(), source(dir.path()), "Laptop").is_err());
+    assert!(
+        send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default()
+        )
+        .is_err()
+    );
 
     listener.set_config(pair.server.clone());
-    send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("paired again");
+    send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &Arc::default(),
+    )
+    .expect("paired again");
 }
 
 #[test]
@@ -123,8 +158,21 @@ fn no_other_transfer_is_taken_until_what_arrived_is_dealt_with() {
     });
     let (listener, address) = serving(&pair, into.path(), after);
 
-    send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("sent");
-    let second = send(address, pair.client.clone(), source(dir.path()), "Laptop");
+    send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &Arc::default(),
+    )
+    .expect("sent");
+    let second = send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &Arc::default(),
+    );
     assert!(
         matches!(second, Err(TransferError::Refused(Refusal::Busy))),
         "{second:?}"
@@ -133,5 +181,105 @@ fn no_other_transfer_is_taken_until_what_arrived_is_dealt_with() {
     let (_, length) = next(&listener).expect("received");
     assert_eq!(length, contents().len() as u64);
     drop(release);
-    send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("taken again");
+    send(
+        address,
+        pair.client.clone(),
+        source(dir.path()),
+        "Laptop",
+        &Arc::default(),
+    )
+    .expect("taken again");
+}
+
+#[test]
+fn room_is_asked_for_each_transfer() {
+    let dir = tempfile::tempdir().expect("dir");
+    let into = tempfile::tempdir().expect("into");
+    let pair = pair();
+    let free = Arc::new(AtomicUsize::new(0));
+    let room = free.clone();
+    let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+    let address = socket.local_addr().expect("address");
+    let listener = TransferListener::start(
+        socket,
+        pair.server.clone(),
+        into.path().into(),
+        Arc::new(move || room.load(Ordering::Relaxed) as u64),
+        Arc::new(|_: &Received| ()),
+    )
+    .expect("listener");
+
+    let sent = send_all(&pair, address, dir.path());
+    assert!(
+        matches!(sent, Err(TransferError::Refused(Refusal::TooLarge))),
+        "{sent:?}"
+    );
+    free.store(2 * contents().len(), Ordering::Relaxed);
+    send_all(&pair, address, dir.path()).expect("room now");
+    next(&listener).expect("received");
+}
+
+/// Stops the sender partway through the data, once.
+struct PauseAfter {
+    inner: std::fs::File,
+    pause: Arc<AtomicBool>,
+    seeks: usize,
+    reads: usize,
+}
+
+impl std::io::Read for PauseAfter {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // The second seek starts the data.
+        if self.seeks == 2 {
+            self.reads += 1;
+            if self.reads == 3 {
+                self.pause.store(true, Ordering::Relaxed);
+            }
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for PauseAfter {
+    fn seek(&mut self, to: std::io::SeekFrom) -> io::Result<u64> {
+        self.seeks += 1;
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn a_paused_send_goes_on_from_what_arrived() {
+    let dir = tempfile::tempdir().expect("dir");
+    let into = tempfile::tempdir().expect("into");
+    let pair = pair();
+    let (listener, address) = listening(&pair, into.path());
+    let pause: Arc<AtomicBool> = Arc::default();
+    let paused = PauseAfter {
+        inner: source(dir.path()),
+        pause: pause.clone(),
+        seeks: 0,
+        reads: 0,
+    };
+
+    let sent = send(address, pair.client.clone(), paused, "Laptop", &pause);
+    assert!(matches!(sent, Err(TransferError::Paused)), "{sent:?}");
+    assert!(next(&listener).is_err(), "the receiver saw it break off");
+    let part = into.path().join(format!("{}.part", sha()));
+    let held = std::fs::metadata(&part).expect("kept").len();
+    assert!(held > 0 && held < contents().len() as u64, "{held}");
+
+    send_all(&pair, address, dir.path()).expect("resumed");
+    let (received, ()) = next(&listener).expect("received");
+    assert_eq!(std::fs::read(received.path).expect("file"), contents());
+}
+
+/// Sends the test's source, never pausing.
+fn send_all(pair: &Pair, address: SocketAddr, dir: &std::path::Path) -> Result<(), TransferError> {
+    send(
+        address,
+        pair.client.clone(),
+        source(dir),
+        "Laptop",
+        &Arc::default(),
+    )
 }

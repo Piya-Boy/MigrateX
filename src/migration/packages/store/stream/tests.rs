@@ -217,11 +217,11 @@ fn a_package_arrives_readable_over_the_pinned_channel() {
     let held = temp.path().to_owned();
     let taken = std::thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
-        receive(stream, server, &held, u64::MAX, &mut Session::default()).expect("received")
+        receive(stream, server, &held, &|| u64::MAX, &mut Session::default()).expect("received")
     });
 
     let stream = pack(&dir, &limits()).expect("packed");
-    send(address, client, stream, "Laptop").expect("sent");
+    send(address, client, stream, "Laptop", &Arc::default()).expect("sent");
     let received = taken.join().expect("thread");
     let file = File::open(&received.path).expect("stream");
     let folder =

@@ -108,10 +108,11 @@ fn a_sent_package_lands_in_the_receivers_store() {
     let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
     let address = socket.local_addr().expect("address");
     let listener =
-        TransferListener::start(socket, server, store.clone(), u64::MAX, after).expect("listener");
+        TransferListener::start(socket, server, store.clone(), Arc::new(|| u64::MAX), after)
+            .expect("listener");
 
     let stream = File::open(&received.path).expect("packed");
-    send(address, client, stream, "Laptop").expect("sent");
+    send(address, client, stream, "Laptop", &Arc::default()).expect("sent");
     let started = Instant::now();
     let unpacked = loop {
         if let Some(finished) = listener.next_finished() {
