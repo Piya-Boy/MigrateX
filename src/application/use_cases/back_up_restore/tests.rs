@@ -34,7 +34,11 @@ fn backup<'a>(
     id: &str,
 ) -> Result<RestoreBackup<'a>, BackupRefused> {
     let job = job(id, BackupPolicy::default());
-    RestoreBackup::new(registry, folder, &job, UNIX_EPOCH)
+    RestoreBackup::new(registry, folder, &job, UNIX_EPOCH, Run::First)
+}
+
+fn job_again(id: &str) -> MigrationJob {
+    job(id, BackupPolicy::default())
 }
 
 fn entries(registry: &Mutex<BackupStore>) -> Vec<StoredBackup> {
@@ -78,8 +82,14 @@ fn each_job_is_registered_once_with_its_first_time_and_retention() {
         ..BackupPolicy::default()
     };
     let later = UNIX_EPOCH + Duration::from_secs(9);
-    let again =
-        RestoreBackup::new(&registry, state.path(), &job("MX-1", policy), later).expect("backup");
+    let again = RestoreBackup::new(
+        &registry,
+        state.path(),
+        &job("MX-1", policy),
+        later,
+        Run::Again,
+    )
+    .expect("backup");
     again.keep(original(".gitconfig", "z")).expect("kept");
 
     let listed = entries(&registry);
@@ -105,9 +115,12 @@ fn nothing_is_kept_without_its_registry_entry() {
     let state = tempfile::tempdir().expect("state");
     let registry = registry(state.path());
     let file = registry.lock().expect("lock").path().to_owned();
+    // Made before the damage: a first run on a damaged registry is refused.
+    let made = backup(&registry, state.path(), "j1").expect("backup");
     fs::write(&file, b"not the registry").expect("damaged");
-    let backup = backup(&registry, state.path(), "j1").expect("backup");
-    assert_eq!(backup.keep(original(".gitconfig", "a")), Err(()));
+    let refused = backup(&registry, state.path(), "j1").err();
+    assert_eq!(refused, Some(BackupRefused::Registry));
+    assert_eq!(made.keep(original(".gitconfig", "a")), Err(()));
     assert!(!state.path().join("backups").exists());
     assert_eq!(fs::read(&file).expect("file"), b"not the registry");
 
@@ -115,7 +128,7 @@ fn nothing_is_kept_without_its_registry_entry() {
     let (key, _) = StateKey::load_or_create(&state.path().join("backups.state.key")).expect("key");
     let (_, sealed) = key.seal(5, b"backups.state", b"{}").expect("sealed");
     fs::write(&file, &sealed).expect("file");
-    assert_eq!(backup.keep(original(".gitconfig", "a")), Err(()));
+    assert_eq!(made.keep(original(".gitconfig", "a")), Err(()));
     assert!(!state.path().join("backups").exists());
     assert_eq!(fs::read(&file).expect("file"), sealed);
 }
@@ -126,7 +139,14 @@ fn two_ids_that_would_share_a_folder_do_not() {
     let registry = registry(state.path());
     let lower = backup(&registry, state.path(), "j1").expect("backup");
     lower.keep(original(".gitconfig", "a")).expect("kept");
-    let upper = backup(&registry, state.path(), "J1").expect("backup");
+    let upper = RestoreBackup::new(
+        &registry,
+        state.path(),
+        &job_again("J1"),
+        UNIX_EPOCH,
+        Run::Again,
+    )
+    .expect("backup");
     assert_eq!(upper.keep(original(".gitconfig", "b")), Err(()));
     assert_eq!(entries(&registry).len(), 1);
 }
@@ -143,7 +163,13 @@ fn what_cannot_be_kept_safely_is_refused() {
         location: BackupLocation::Storage(DeviceId::new("ssd").expect("id")),
         ..BackupPolicy::default()
     };
-    let refused = RestoreBackup::new(&registry, state.path(), &job("j1", elsewhere), UNIX_EPOCH);
+    let refused = RestoreBackup::new(
+        &registry,
+        state.path(),
+        &job("j1", elsewhere),
+        UNIX_EPOCH,
+        Run::First,
+    );
     assert_eq!(refused.err(), Some(BackupRefused::Storage));
 }
 
@@ -155,8 +181,14 @@ fn backups_turned_off_keep_and_list_nothing() {
         before_overwrite: false,
         ..BackupPolicy::default()
     };
-    let backup =
-        RestoreBackup::new(&registry, state.path(), &job("j1", off), UNIX_EPOCH).expect("backup");
+    let backup = RestoreBackup::new(
+        &registry,
+        state.path(),
+        &job("j1", off),
+        UNIX_EPOCH,
+        Run::First,
+    )
+    .expect("backup");
     backup
         .keep(original(".gitconfig", "a"))
         .expect("nothing to do");
@@ -182,7 +214,14 @@ fn a_restore_interrupted_between_two_files_resumes_with_both_originals() {
 
     let mut job = fixtures::job(Some(ConflictResolution::Overwrite));
     let files = fixtures::files(&[(".gitconfig", "new"), (ignore, "new")]);
-    let resumed = backup(&registry, state.path(), "g1").expect("backup");
+    let resumed = RestoreBackup::new(
+        &registry,
+        state.path(),
+        &job_again("g1"),
+        UNIX_EPOCH,
+        Run::Again,
+    )
+    .expect("backup");
     let git = GitFiles {
         profile: home.path(),
         files: &files,
@@ -293,14 +332,17 @@ fn a_variable_that_cannot_be_kept_is_not_written() {
     let state = tempfile::tempdir().expect("state");
     let registry = registry(state.path());
     let file = registry.lock().expect("lock").path().to_owned();
+    // Made before the damage: a first run on a damaged registry is refused.
+    let made = backup(&registry, state.path(), "j1").expect("backup");
     fs::write(&file, b"not the registry").expect("damaged");
-    let backup = backup(&registry, state.path(), "j1").expect("backup");
+    let refused = backup(&registry, state.path(), "j1").err();
+    assert_eq!(refused, Some(BackupRefused::Registry));
     let old = ComponentValue::Text("old".to_owned());
     let mut inner = fixtures::store();
     inner.write_variable("A", &old).expect("set");
     let mut store = BackedUpStore {
         inner: &mut inner,
-        backup: &backup,
+        backup: &made,
     };
     let new = ComponentValue::Text("new".to_owned());
     assert!(store.write_variable("A", &new).is_err());
@@ -315,8 +357,14 @@ fn backups_turned_off_write_variables_and_keep_nothing() {
         before_overwrite: false,
         ..BackupPolicy::default()
     };
-    let backup =
-        RestoreBackup::new(&registry, state.path(), &job("j1", off), UNIX_EPOCH).expect("backup");
+    let backup = RestoreBackup::new(
+        &registry,
+        state.path(),
+        &job("j1", off),
+        UNIX_EPOCH,
+        Run::First,
+    )
+    .expect("backup");
     let mut inner = fixtures::store();
     let new = ComponentValue::Text("new".to_owned());
     let mut store = BackedUpStore {
@@ -335,7 +383,8 @@ fn a_restore_through_the_store_keeps_each_value_it_changes() {
     let state = tempfile::tempdir().expect("state");
     let registry = registry(state.path());
     let mut job = engine::running(engine::plan());
-    let backup = RestoreBackup::new(&registry, state.path(), &job, UNIX_EPOCH).expect("backup");
+    let backup =
+        RestoreBackup::new(&registry, state.path(), &job, UNIX_EPOCH, Run::First).expect("backup");
     // PATH is merged into what is there, the others are new.
     let old = ComponentValue::Expandable(r"C:\old".to_owned());
     let mut inner = fixtures::store();
@@ -365,4 +414,42 @@ fn before_of(backup: &RestoreBackup<'_>, name: &str) -> Option<ComponentValue> {
         .expect("read")
         .expect("kept")
         .before
+}
+
+#[test]
+fn a_first_run_is_refused_where_a_backup_is_already_held() {
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let one = backup(&registry, state.path(), "MX-1").expect("backup");
+    one.keep(original(".gitconfig", "a")).expect("kept");
+
+    for id in ["MX-1", "mx-1"] {
+        let refused = backup(&registry, state.path(), id).err();
+        assert_eq!(refused, Some(BackupRefused::Taken), "{id}");
+    }
+    // The records were removed, and the entry stayed.
+    let folder = state.path().join("backups").join("job-MX-1");
+    let aside = state.path().join("aside");
+    fs::rename(&folder, &aside).expect("moved");
+    let refused = backup(&registry, state.path(), "MX-1").err();
+    assert_eq!(refused, Some(BackupRefused::Taken));
+    fs::rename(&aside, &folder).expect("moved back");
+    // The registry was reset, and the records stayed.
+    registry.lock().expect("lock").save(&[]).expect("saved");
+    let refused = backup(&registry, state.path(), "MX-1").err();
+    assert_eq!(refused, Some(BackupRefused::Taken));
+    assert_eq!(
+        first(state.path(), "MX-1", ".gitconfig"),
+        Some(b"a".to_vec())
+    );
+}
+
+#[test]
+fn a_first_run_that_loses_the_race_keeps_nothing() {
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let one = backup(&registry, state.path(), "MX-1").expect("backup");
+    let two = backup(&registry, state.path(), "MX-1").expect("neither has kept yet");
+    one.keep(original(".gitconfig", "a")).expect("kept");
+    assert_eq!(two.keep(original(".config/git/ignore", "b")), Err(()));
 }

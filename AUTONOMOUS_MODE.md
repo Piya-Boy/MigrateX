@@ -333,3 +333,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | The local workspace shows none of the sample's made-up text | Completed | merge of fix/local-fixture-text
 2026-12-23 | Backup Configuration choices reach the migration plan | Completed | merge of fix/backup-choices-in-plan
 2026-12-23 | Backup page and remaining texts claim nothing unavailable on real data | Completed | merge of fix/local-backup-page
+2026-12-23 | A first restore run never adds to a backup already held under its job's id | Completed | merge of fix/first-run-backup

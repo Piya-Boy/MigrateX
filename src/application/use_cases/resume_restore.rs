@@ -110,6 +110,7 @@ pub fn resume_restore<W: Write>(
 mod tests {
     use super::*;
     use crate::application::services::backup_registry::BackupStore;
+    use crate::application::use_cases::back_up_restore::Run;
     use crate::application::use_cases::roll_back_restore::roll_back;
     use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole, TrustState};
     use crate::domain::entities::inventory::ComponentValue;
@@ -231,7 +232,8 @@ mod tests {
         }
 
         fn of(&self, job: &MigrationJob) -> RestoreBackup<'_> {
-            RestoreBackup::new(&self.registry, self.folder.path(), job, UNIX_EPOCH).expect("backup")
+            let path = self.folder.path();
+            RestoreBackup::new(&self.registry, path, job, UNIX_EPOCH, Run::Again).expect("backup")
         }
     }
 
