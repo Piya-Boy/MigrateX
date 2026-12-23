@@ -4,16 +4,19 @@
 //! complete or partial. Asking the user first, behind a confirmation dialog, is the
 //! caller's (item 16).
 //!
-//! A variable is undone from the job's own record of what it last wrote, which
-//! survives a crash and a resume. Only with backups off is the restore's report all
-//! there is.
+//! A variable is undone from the job's own record of what it last wrote, which is on
+//! disk: it needs no restore report, so it works after a crash or a restart. With
+//! backups off the report is all there is, and without it nothing that may have been
+//! written is called undone.
 
 use std::io::Write;
 use std::time::SystemTime;
 
 use crate::application::use_cases::back_up_restore::RestoreBackup;
-use crate::domain::entities::migration_item::{ItemId, MethodChoice, MigrationMethod};
+use crate::domain::entities::configuration::Configuration;
+use crate::domain::entities::migration_item::{MethodChoice, MigrationItem, MigrationMethod};
 use crate::domain::entities::migration_job::MigrationJob;
+use crate::domain::value_objects::completion_state::CompletionState;
 use crate::infrastructure::logging::audit::{AuditError, AuditLog, SecurityEvent};
 use crate::migration::engine::restore::{
     self, Announcement, ItemResult, RestoreReport, RollbackReport, RollbackResult,
@@ -30,16 +33,15 @@ pub struct RolledBack {
 
 pub fn roll_back<W: Write>(
     job: &MigrationJob,
-    restored: &RestoreReport,
+    restored: Option<&RestoreReport>,
     backup: &RestoreBackup<'_>,
     store: &mut dyn VariableStore,
     log: &mut AuditLog<W>,
     at: SystemTime,
 ) -> RolledBack {
-    let report = if backup.is_on() {
-        from_records(job, restored, backup, store)
-    } else {
-        from_report(restored, store)
+    let report = match restored {
+        Some(restored) if !backup.is_on() => from_report(restored, store),
+        _ => from_job(job, restored, backup, store),
     };
     let event = SecurityEvent::RestoreRolledBack {
         job: job.id().as_str().to_owned(),
@@ -51,59 +53,83 @@ pub fn roll_back<W: Write>(
     }
 }
 
-/// Each variable put back from its last recorded change, and the rest as the report
-/// has it.
-fn from_records(
+/// The job's plan undone, latest item first: each variable from its last recorded
+/// change, and the rest as the report has it, or without one as not undone.
+fn from_job(
     job: &MigrationJob,
-    restored: &RestoreReport,
+    restored: Option<&RestoreReport>,
     backup: &RestoreBackup<'_>,
     store: &mut dyn VariableStore,
 ) -> RollbackReport {
-    let variable = |id: &ItemId| {
-        job.plan().items.iter().find(|i| {
-            i.id() == id
-                && i.choice()
-                    == Some(MethodChoice::Migrate(
-                        MigrationMethod::ConfigurationExportImport,
-                    ))
-        })
+    let method = |item: &MigrationItem| match item.choice() {
+        Some(MethodChoice::Migrate(method)) => Some(method),
+        _ => None,
     };
-    let others = RestoreReport {
-        items: restored
-            .items
-            .iter()
-            .filter(|i| variable(&i.item).is_none())
-            .cloned()
-            .collect(),
-        not_installed: Vec::new(),
-        announcement: Announcement::NotNeeded,
-        resumed: restored.resumed,
-    };
-    let mut report = restore::roll_back(&others, store);
-    let mut changed = false;
-    for item in restored.items.iter().rev() {
-        let Some(planned) = variable(&item.item) else {
-            continue;
-        };
-        let name = planned.name();
-        let result = match backup.last_change(name) {
-            Ok(Some(change)) => {
-                restore::roll_back_variable(name, change.before.as_ref(), &change.after, store)
+    let is_variable =
+        |item: &MigrationItem| method(item) == Some(MigrationMethod::ConfigurationExportImport);
+    let mut items = Vec::new();
+    for planned in job.plan().items.iter().rev() {
+        let id = planned.id();
+        let reported = restored.and_then(|r| r.items.iter().find(|i| i.item == *id));
+        // Without a report or a record, only a recorded skip says nothing was
+        // written: the app may have stopped between a write and its outcome.
+        let maybe_written = job.outcome(id) != Some(CompletionState::Skipped);
+        let result = if is_variable(planned) {
+            let name = planned.name();
+            match backup.last_change(name) {
+                Ok(Some(change)) => Some(restore::roll_back_variable(
+                    name,
+                    change.before.as_ref(),
+                    &change.after,
+                    store,
+                )),
+                // A write this job did not make through its backup: what it
+                // replaced is not known here.
+                Ok(None) if matches!(reported, Some(i) if matches!(i.result, ItemResult::Written { .. })) => {
+                    Some(RollbackResult::NotUndone)
+                }
+                // Nothing was kept, so nothing was written.
+                Ok(None) if backup.is_on() => None,
+                Ok(None) => maybe_written.then_some(RollbackResult::NotUndone),
+                Err(_) => Some(RollbackResult::NotUndone),
             }
-            // A write this job did not make through its backup: what it replaced
-            // is not known here.
-            Ok(None) if matches!(item.result, ItemResult::Written { .. }) => {
-                RollbackResult::NotUndone
-            }
-            // Nothing was kept, so nothing was written.
-            Ok(None) => continue,
-            Err(_) => RollbackResult::NotUndone,
+        } else if restored.is_none() {
+            // Git's files are the only other thing a restore writes.
+            (method(planned) == Some(MigrationMethod::FileBased)
+                && *id == Configuration::item_id()
+                && maybe_written)
+                .then_some(RollbackResult::NotUndone)
+        } else {
+            None
         };
-        changed |= matches!(result, RollbackResult::Restored | RollbackResult::Removed);
-        report.items.push((item.item.clone(), result));
+        items.extend(result.map(|result| (id.clone(), result)));
     }
-    report.announcement = restore::announce(changed, store);
-    report
+    if let Some(restored) = restored {
+        let others = RestoreReport {
+            items: restored
+                .items
+                .iter()
+                .filter(|i| {
+                    !job.plan()
+                        .items
+                        .iter()
+                        .any(|p| *p.id() == i.item && is_variable(p))
+                })
+                .cloned()
+                .collect(),
+            not_installed: Vec::new(),
+            announcement: Announcement::NotNeeded,
+            resumed: restored.resumed,
+        };
+        items.extend(restore::roll_back(&others, store).items);
+    }
+    let changed = items
+        .iter()
+        .any(|(_, r)| matches!(r, RollbackResult::Restored | RollbackResult::Removed));
+    RollbackReport {
+        announcement: restore::announce(changed, store),
+        items,
+    }
 }
 
 /// The report's own rollback. After a resume, a value already there may be one the
@@ -210,7 +236,7 @@ mod tests {
         let job = job();
         let backup =
             RestoreBackup::new(&registry, folder.path(), &job, UNIX_EPOCH).expect("backup");
-        roll_back(&job, &restored(), &backup, store, log, at)
+        roll_back(&job, Some(&restored()), &backup, store, log, at)
     }
 
     fn entries(log: AuditLog<Vec<u8>>) -> Vec<String> {

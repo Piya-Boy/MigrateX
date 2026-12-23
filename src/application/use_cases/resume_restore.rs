@@ -116,7 +116,7 @@ mod tests {
     use crate::domain::value_objects::job_state::JobState;
     use crate::infrastructure::logging::audit::{ChainEnd, verify};
     use crate::migration::engine::restore::tests as fixtures;
-    use crate::migration::engine::restore::{RollbackReport, RollbackResult};
+    use crate::migration::engine::restore::{Announcement, RollbackReport, RollbackResult};
     use crate::platform::abstraction::StoreError;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -272,7 +272,17 @@ mod tests {
         store: &mut Store,
     ) -> RollbackReport {
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-        roll_back(job, report, backup, store, &mut log, UNIX_EPOCH).report
+        roll_back(job, Some(report), backup, store, &mut log, UNIX_EPOCH).report
+    }
+
+    /// A rollback after a crash or restart: no restore report is left.
+    fn undo_without_report(
+        job: &MigrationJob,
+        backup: &RestoreBackup<'_>,
+        store: &mut Store,
+    ) -> RollbackReport {
+        let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
+        roll_back(job, None, backup, store, &mut log, UNIX_EPOCH).report
     }
 
     /// The first run's write of `name`, which stopped before its outcome was saved.
@@ -422,6 +432,82 @@ mod tests {
                 "{recorded:?}"
             );
             assert_eq!(store.0.len(), 1, "what the resume wrote is undone");
+        }
+    }
+
+    #[test]
+    fn a_write_is_undone_after_a_crash_without_a_resume() {
+        let backups = Backups::new();
+        let job = fixtures::running(fixtures::plan());
+        let mut store = Store::default();
+        write_then_stop(&backups.of(&job), &mut store, "EDITOR", "code");
+
+        let undone = undo_without_report(&job, &backups.of(&job), &mut store);
+        assert!(undone.is_complete(), "{undone:?}");
+        assert_eq!(undone.items.len(), 1);
+        assert_eq!(undone.announcement, Announcement::Sent);
+        assert!(store.0.is_empty());
+    }
+
+    #[test]
+    fn a_finished_restore_is_undone_after_its_report_is_gone() {
+        let backups = Backups::new();
+        let mut job = fixtures::running(fixtures::plan());
+        let mut store = Store::default();
+        let backup = backups.of(&job);
+        resume(&mut job, &backup, &mut store);
+        assert_eq!(store.0.len(), 3);
+
+        let undone = undo_without_report(&job, &backups.of(&job), &mut store);
+        assert!(undone.is_complete(), "{undone:?}");
+        assert!(store.0.is_empty());
+    }
+
+    #[test]
+    fn without_backups_or_a_report_nothing_written_is_called_undone() {
+        use crate::domain::value_objects::completion_state::CompletionState;
+
+        let backups = Backups::new();
+        let mut plan = fixtures::plan();
+        plan.backup.before_overwrite = false;
+        let mut job = fixtures::running(plan);
+        job.record(&fixtures::id("var:path"), CompletionState::Skipped)
+            .expect("recorded");
+        job.record(&fixtures::id("var:editor"), CompletionState::Completed)
+            .expect("recorded");
+        let mut store = Store::default();
+
+        // LANG has no outcome: the app may have stopped after writing it.
+        let undone = undo_without_report(&job, &backups.of(&job), &mut store);
+        let mut listed: Vec<_> = undone.items.iter().map(|(i, _)| i.clone()).collect();
+        listed.sort_by_key(|i| i.as_str().to_owned());
+        assert_eq!(
+            listed,
+            [fixtures::id("var:editor"), fixtures::id("var:lang")]
+        );
+        assert!(!undone.is_complete());
+    }
+
+    #[test]
+    fn git_files_are_not_called_undone_without_a_report() {
+        use crate::domain::entities::conflict::ConflictResolution;
+        use crate::domain::value_objects::completion_state::CompletionState;
+        use crate::migration::engine::restore::tests::git;
+
+        let backups = Backups::new();
+        for (recorded, listed) in [
+            (None, 1),
+            (Some(CompletionState::Completed), 1),
+            (Some(CompletionState::Skipped), 0),
+        ] {
+            let mut job = git::job(Some(ConflictResolution::Overwrite));
+            if let Some(recorded) = recorded {
+                job.record(&job.plan().items[0].id().clone(), recorded)
+                    .expect("recorded");
+            }
+            let undone = undo_without_report(&job, &backups.of(&job), &mut Store::default());
+            assert_eq!(undone.items.len(), listed, "{recorded:?}");
+            assert_eq!(undone.is_complete(), listed == 0, "{recorded:?}");
         }
     }
 
