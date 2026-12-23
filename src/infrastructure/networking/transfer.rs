@@ -257,12 +257,10 @@ pub fn send(
     name: &str,
     pause: &Arc<AtomicBool>,
 ) -> Result<(), TransferError> {
-    offer_and_send(peer, config, source, name, pause).map_err(|e| {
-        // Whatever the pause made fail.
-        match pause.load(Ordering::Relaxed) {
-            true => TransferError::Paused,
-            false => e,
-        }
+    offer_and_send(peer, config, source, name, pause).map_err(|e| match e {
+        // The connection the pause ended. An answer from the receiver stands.
+        TransferError::Io(_) if pause.load(Ordering::Relaxed) => TransferError::Paused,
+        e => e,
     })
 }
 
@@ -328,13 +326,14 @@ fn check_time(size: u64) -> Duration {
 }
 
 /// Takes one transfer on an accepted connection into `folder`. `config` is
-/// `secure_channel::server_config`, so only a paired device gets this far. At most
-/// `room` more bytes are written.
+/// `secure_channel::server_config`, so only a paired device gets this far. `free`
+/// gives the bytes free for `folder`: a transfer is taken only when the rest of the
+/// stream and, after it, its unpacked copy fit.
 pub fn receive(
     stream: TcpStream,
     config: Arc<ServerConfig>,
     folder: &Path,
-    room: u64,
+    free: &dyn Fn() -> u64,
     session: &mut Session,
 ) -> Result<Received, TransferError> {
     let mut socket = Deadline::new(stream, OFFER_TIMEOUT)?;
@@ -386,7 +385,9 @@ pub fn receive(
     {
         return Err(refuse(&mut tls, Refusal::Name));
     }
-    if offer.size - held > room {
+    // Asked now, with `busy` held. The size is the peer's number.
+    let need = (offer.size - held).checked_add(offer.size);
+    if need.is_none_or(|need| need > free()) {
         return Err(refuse(&mut tls, Refusal::TooLarge));
     }
 
@@ -508,13 +509,13 @@ mod tests {
     type Outcomes = JoinHandle<Result<Received, TransferError>>;
 
     /// Takes one connection into `folder`.
-    fn receiving(pair: &Pair, folder: &Path, room: u64) -> (SocketAddr, Outcomes) {
+    fn receiving(pair: &Pair, folder: &Path, free: u64) -> (SocketAddr, Outcomes) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
         let address = listener.local_addr().expect("address");
         let (config, folder) = (pair.server.clone(), folder.to_owned());
         let taken = thread::spawn(move || {
             let (stream, _) = listener.accept()?;
-            receive(stream, config, &folder, room, &mut Session::default())
+            receive(stream, config, &folder, &|| free, &mut Session::default())
         });
         (address, taken)
     }
@@ -596,8 +597,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let into = tempfile::tempdir().expect("into");
         let pair = pair();
-        for room in [u64::MAX, 0] {
-            let (address, taken) = receiving(&pair, into.path(), room);
+        // Already held, it still has to be unpacked.
+        for free in [u64::MAX, contents().len() as u64] {
+            let (address, taken) = receiving(&pair, into.path(), free);
             send(
                 address,
                 pair.client.clone(),
@@ -627,8 +629,8 @@ mod tests {
         assert!(taken.join().expect("thread").is_err());
         assert_eq!(files(into.path()), [format!("{}.part", sha())]);
 
-        // Only the rest is wanted, and only the rest needs room.
-        let (address, taken) = receiving(&pair, into.path(), size - CHUNK as u64);
+        // Only the rest is wanted: room for it and the unpacked copy is enough.
+        let (address, taken) = receiving(&pair, into.path(), 2 * size - CHUNK as u64);
         send(
             address,
             pair.client.clone(),
@@ -697,7 +699,8 @@ mod tests {
         let long = "n".repeat(MAX_NAME + 1);
         let size = contents().len() as u64;
         for (name, room, why) in [
-            ("Laptop", size - 1, Refusal::TooLarge),
+            // The stream fits; its unpacked copy beside it does not.
+            ("Laptop", 2 * size - 1, Refusal::TooLarge),
             ("Lap\u{202e}top", u64::MAX, Refusal::Name),
             ("", u64::MAX, Refusal::Name),
             ("a/b", u64::MAX, Refusal::Name),
@@ -720,6 +723,46 @@ mod tests {
             assert!(taken.join().expect("thread").is_err());
         }
         assert!(files(into.path()).is_empty());
+    }
+
+    #[test]
+    fn a_resumed_transfer_needs_room_to_unpack_all_of_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let size = contents().len() as u64;
+        let held = size - 10;
+        let part = into.path().join(format!("{}.part", sha()));
+        fs::write(&part, &contents()[..held as usize]).expect("part");
+
+        let need = 10 + size;
+        for (free, fits) in [(need - 1, false), (need, true)] {
+            let (address, taken) = receiving(&pair, into.path(), free);
+            let sent = send(
+                address,
+                pair.client.clone(),
+                source(dir.path()),
+                "Laptop",
+                &Arc::default(),
+            );
+            assert_eq!(sent.is_ok(), fits, "{free}: {sent:?}");
+            assert_eq!(taken.join().expect("thread").is_ok(), fits);
+        }
+    }
+
+    #[test]
+    fn a_size_too_large_to_add_up_is_refused() {
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let mut tls = raw(&pair, address);
+        write_control(&mut tls, OFFER, offer(u64::MAX, &sha()).body()).expect("offer");
+        let (kind, _) = read_frame(&mut tls).expect("answered");
+        assert_eq!(kind, REFUSE);
+        assert!(matches!(
+            taken.join().expect("thread"),
+            Err(TransferError::Refused(Refusal::TooLarge))
+        ));
     }
 
     #[test]

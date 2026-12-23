@@ -47,7 +47,8 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 - `room` covers the stream and the unpacked folder together.
 - Done in the listener: one at a time; stop and a new trusted list cut open sessions. The receiving socket is polled for this, because Windows leaves a blocked read waiting through a `shutdown` from another thread.
 - Call `set_config` after every removal. It cuts every open session, so a pairing made during a transfer must add the device without cutting, which the listener cannot do yet.
-- Read `room` for each offer (done: the listener asks for each connection; whoever starts it gives no more than half of the free space).
+- Read the free space for each offer (done: the listener asks with `busy` held, and takes a transfer only when the rest of the stream and its whole unpacked copy fit).
+- Open before this is wired: `.stream` is deleted after unpacking, so if the sender loses the result it sends everything again and a second package appears. A failed write of the result leaves the stream and unpacks nothing, so the window is small; ignore a pause once `done` is sent, or remember the digests unpacked.
 - Hold `busy` until unpacking ends and `.stream` is deleted (done): an offer of the same package would rename the file being read.
 - Time one large transfer in a release build: the polled socket sleeps at least 1 ms whenever it has nothing to read, which may limit a gigabit link.
 - Pause on the sending side (done): `send` takes a cancel flag and returns `Paused`; sending again resumes.

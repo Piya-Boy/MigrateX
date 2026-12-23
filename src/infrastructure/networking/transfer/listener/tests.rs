@@ -214,7 +214,7 @@ fn room_is_asked_for_each_transfer() {
         matches!(sent, Err(TransferError::Refused(Refusal::TooLarge))),
         "{sent:?}"
     );
-    free.store(contents().len(), Ordering::Relaxed);
+    free.store(2 * contents().len(), Ordering::Relaxed);
     send_all(&pair, address, dir.path()).expect("room now");
     next(&listener).expect("received");
 }

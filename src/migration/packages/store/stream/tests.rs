@@ -217,7 +217,7 @@ fn a_package_arrives_readable_over_the_pinned_channel() {
     let held = temp.path().to_owned();
     let taken = std::thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
-        receive(stream, server, &held, u64::MAX, &mut Session::default()).expect("received")
+        receive(stream, server, &held, &|| u64::MAX, &mut Session::default()).expect("received")
     });
 
     let stream = pack(&dir, &limits()).expect("packed");
