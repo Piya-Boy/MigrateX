@@ -9,8 +9,7 @@ use eframe::egui::{
 };
 
 use crate::application::services::workspace::{
-    BackupSummary, ImportablePackage, PackageSummary, Storage, Validation, WorkspaceState,
-    format_size,
+    BackupSummary, ImportablePackage, PackageSummary, Validation, WorkspaceState, format_size,
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
@@ -626,13 +625,10 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
         surface::card_body(ui, false, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, STORE_GAP);
             let segments = [
-                (segment(&storage, storage.packages_mb), colors::INFO),
-                (segment(&storage, storage.backups_mb), colors::SUCCESS),
-                (segment(&storage, storage.other_mb), colors::WARNING),
-                (
-                    segment(&storage, storage.free_mb),
-                    theme::palette(ui).border2,
-                ),
+                (storage.percent(storage.packages_mb), colors::INFO),
+                (storage.percent(storage.backups_mb), colors::SUCCESS),
+                (storage.percent(storage.other_mb), colors::WARNING),
+                (storage.percent(storage.free_mb), theme::palette(ui).border2),
             ];
             surface::stack(ui, &segments);
             surface::wrap_row(ui, LEGEND_GAP, segments.len(), |i, ui| {
@@ -673,10 +669,6 @@ fn storage_tab(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
 }
 
 /// A segment's percent of the store's capacity (`pc`).
-fn segment(storage: &Storage, mb: u64) -> f32 {
-    mb as f32 / storage.capacity_mb.max(1) as f32 * 100.0
-}
-
 /// One backup's row: an icon tile, name and caption, its badge, and Review.
 fn backup_row(ui: &mut Ui, b: &BackupSummary) -> Option<Intent> {
     let p = theme::palette(ui);

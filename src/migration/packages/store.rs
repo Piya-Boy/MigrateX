@@ -470,7 +470,7 @@ pub fn read_package(
         return Err(PackageReadError::NotADirectory);
     }
 
-    let (manifest, _) = read_manifest(dir, limits)?;
+    let manifest = read_manifest(dir, limits)?;
 
     let mut opening = None;
     if manifest.entries.iter().any(|e| e.encrypted) {
@@ -524,12 +524,8 @@ pub fn read_package(
     Ok(PackageContents { manifest, files })
 }
 
-/// The manifest of the package in `dir`, checked against its checksum and `limits`,
-/// with its bytes.
-fn read_manifest(
-    dir: &Path,
-    limits: &PackageLimits,
-) -> Result<(PackageManifest, Vec<u8>), PackageReadError> {
+/// The manifest of the package in `dir`, checked against its checksum and `limits`.
+fn read_manifest(dir: &Path, limits: &PackageLimits) -> Result<PackageManifest, PackageReadError> {
     let manifest_path = dir.join(MANIFEST_NAME);
     let file_type = fs::symlink_metadata(&manifest_path)
         .map_err(|e| match e.kind() {
@@ -549,7 +545,7 @@ fn read_manifest(
     if !problems.is_empty() {
         return Err(PackageReadError::Problems(problems));
     }
-    Ok((manifest, bytes))
+    Ok(manifest)
 }
 
 /// The manifest must describe exactly the payload files held in memory.

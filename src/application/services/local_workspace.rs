@@ -131,6 +131,8 @@ pub struct LocalWorkspace {
     unreadable: Option<String>,
     /// The store may hold other packages than the ones listed.
     library_stale: bool,
+    /// Each writer thread holds a clone, also after its run was abandoned.
+    writers: Arc<()>,
     listing: Option<Receiver<Result<Vec<StoredPackage>, PackageReadError>>>,
     checking: Option<Check>,
     /// Raised by the next [`Workspace::advance`].
@@ -172,6 +174,7 @@ impl LocalWorkspace {
             writing: None,
             written: None,
             library_stale: true,
+            writers: Arc::new(()),
             listing: None,
             checking: None,
             adapter,
@@ -611,6 +614,7 @@ impl LocalWorkspace {
         let store = PathBuf::from(settings.store_path.trim());
         let name = package.name.to_owned();
         let (send, receive) = mpsc::channel();
+        let writer = Arc::clone(&self.writers);
         std::thread::spawn(move || {
             // Nobody listening drops the package, which removes it.
             let _ = send.send(write_checked(
@@ -620,6 +624,8 @@ impl LocalWorkspace {
                 plan,
                 passphrase.as_ref(),
             ));
+            // Held until what `send` handed back has removed its folder.
+            drop(writer);
         });
         self.writing = Some(receive);
         Ok(())
@@ -663,6 +669,12 @@ impl LocalWorkspace {
         (!path.is_empty()).then(|| Path::new(path))
     }
 
+    /// Whether a package folder may be half there: a run is being written, or an
+    /// abandoned one has not removed its folder yet.
+    fn is_writing(&self) -> bool {
+        self.writing.is_some() || Arc::strong_count(&self.writers) > 1
+    }
+
     /// Lists the store again when it may have changed. Not while a package is being
     /// written: half of one would be listed as damaged.
     fn collect_library(&mut self) {
@@ -672,7 +684,7 @@ impl LocalWorkspace {
                 Ok(found) => {
                     self.listing = None;
                     match found {
-                        _ if self.writing.is_some() => self.library_stale = true,
+                        _ if self.is_writing() => self.library_stale = true,
                         Ok(found) => self.show_packages(found),
                         Err(why) => self.pending.push(Notice {
                             text: format!("The packages could not be listed: {why}."),
@@ -684,7 +696,7 @@ impl LocalWorkspace {
                 Err(TryRecvError::Disconnected) => self.listing = None,
             }
         }
-        if !self.library_stale || self.writing.is_some() {
+        if !self.library_stale || self.is_writing() {
             return;
         }
         self.library_stale = false;
@@ -1971,6 +1983,8 @@ impl Workspace for LocalWorkspace {
         };
         if kind != EventKind::Err {
             self.state.packages.remove(at);
+            // Its result would report on a package that is gone.
+            self.checking.take_if(|check| check.id == id);
         }
         self.library_stale = true;
         Some(Notice { text, kind })
@@ -4012,6 +4026,13 @@ mod tests {
         let sealed = ws.state().packages.iter().find(|p| p.name == "sealed");
         assert_eq!(sealed.expect("listed").validation, Validation::Unverified);
         ws.delete_package("sealed.mxpkg").expect("notice");
+        // Deleted while it is checked: nothing more is said about it.
+        stored(&store, "gone", false);
+        ws.library_stale = true;
+        settle_store(&mut ws);
+        ws.validate_package("gone.mxpkg");
+        ws.delete_package("gone.mxpkg").expect("notice");
+        assert!(settle_store(&mut ws).is_empty());
 
         std::fs::write(good.join("environments/0.json"), b"PLAIN").expect("change");
         ws.validate_package("good.mxpkg");
@@ -4051,6 +4072,33 @@ mod tests {
         assert!(ws.state().packages.is_empty());
         settle_store(&mut ws);
         assert_eq!(ws.state().packages[0].name, "elsewhere");
+    }
+
+    /// The abandoned writer's half a folder is not listed as a damaged package.
+    #[test]
+    fn a_run_abandoned_while_writing_lists_nothing() {
+        let folder = tempfile::tempdir().expect("temp");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, folder.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        let request = PackageRequest {
+            include_secrets: true,
+            name: "work",
+            passphrase: "correct horse battery",
+            backup: None,
+        };
+        ws.start_validation(Some(&destination), request);
+        assert!(ws.writing.is_some());
+        // The folder is there before the key is derived from the passphrase.
+        let started = Instant::now();
+        while !folder.path().join("packages/work.mxpkg").exists() {
+            assert!(started.elapsed() < Duration::from_secs(30), "never begun");
+            std::thread::yield_now();
+        }
+        ws.reset_validation();
+        settle_store(&mut ws);
+        assert!(ws.state().packages.is_empty(), "{:?}", ws.state().packages);
     }
 
     /// Pairing does not exist yet, so the test stores the trust a pairing would.

@@ -56,7 +56,7 @@ pub fn list_packages(store: &Path) -> Result<Vec<StoredPackage>, PackageReadErro
         if !is_folder || dir.extension().is_none_or(|x| x != EXTENSION) {
             continue;
         }
-        let contents = read_manifest(&dir, &LIBRARY_LIMITS).map(|(manifest, _)| {
+        let contents = read_manifest(&dir, &LIBRARY_LIMITS).map(|manifest| {
             let bytes = manifest.entries.iter().map(|e| e.size).sum();
             (manifest.items.len(), bytes)
         });
@@ -75,7 +75,7 @@ pub fn list_packages(store: &Path) -> Result<Vec<StoredPackage>, PackageReadErro
 /// every unencrypted file's hash, and every encrypted file's length. Returns how many
 /// files are encrypted, whose contents this does not check.
 pub fn check_stored(dir: &Path) -> Result<usize, PackageReadError> {
-    let (manifest, _) = read_manifest(dir, &LIBRARY_LIMITS)?;
+    let manifest = read_manifest(dir, &LIBRARY_LIMITS)?;
     let mut encrypted = 0;
     for entry in &manifest.entries {
         check_entry_path(dir, &entry.path)?;
@@ -123,7 +123,7 @@ pub fn delete_package(store: &Path, folder: &str) -> Result<bool, PackageWriteEr
     let mut files = vec![static_path(MANIFEST_NAME)];
     files.push(static_path(CRYPTO_METADATA_PATH));
     match read_manifest(&dir, &LIBRARY_LIMITS) {
-        Ok((manifest, _)) => files.extend(manifest.entries.into_iter().map(|e| e.path)),
+        Ok(manifest) => files.extend(manifest.entries.into_iter().map(|e| e.path)),
         Err(_) => {
             for folder in PAYLOAD_FOLDERS {
                 payload_files(&dir, folder, &mut files)?;
