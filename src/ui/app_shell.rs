@@ -448,6 +448,14 @@ impl Shell {
                     });
                 }
             }
+            Intent::ChooseImport => {
+                if let Some(notice) = ws.choose_import() {
+                    self.toasts.push(Toast {
+                        notice,
+                        ttl: ACTION_TOAST_TICKS,
+                    });
+                }
+            }
             Intent::ImportPackage(id) => {
                 if let Some(notice) = ws.import_package(&id) {
                     self.toasts.push(Toast {

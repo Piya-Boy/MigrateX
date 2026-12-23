@@ -353,3 +353,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Packages page on real data: list, check without the passphrase, delete; raised Q-034 | Completed | merge of feat/local-package-library
 2026-12-23 | Conflict detection for environment variables in the restore engine; its place in the flow waits for Q-026 | Completed | merge of feat/variable-conflict
 2026-12-23 | Export a stored package to a folder the user picks; the system dialog is compiled, not yet tried by a person | Completed | merge of feat/export-package
+2026-12-23 | Import a package folder the user picks into the store | Completed | merge of feat/import-package
