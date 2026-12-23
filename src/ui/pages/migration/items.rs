@@ -9,6 +9,7 @@ use crate::application::services::workspace::{
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button, Kind};
+use crate::ui::components::button_name;
 use crate::ui::components::form::{self, Input};
 use crate::ui::components::table::{self, Col, Table};
 use crate::ui::components::{measure_width, overlay, surface, text};
@@ -301,6 +302,7 @@ fn row_button(ui: &mut Ui, label: &str) -> Response {
     // An inline button: its text wraps in the cell like the text around it.
     let g = NAME_TEXT.galley(ui, label, p.text, Some(ui.available_width()));
     let (rect, response) = ui.allocate_exact_size(g.size(), Sense::click());
+    button_name(&response, label);
     ui.painter().galley(rect.min, g, p.text);
     if response.has_focus() {
         crate::ui::components::focus_ring(ui.painter(), rect, 0);
@@ -335,7 +337,8 @@ fn table_card(
             |ui, c| match c {
                 0 => {
                     let mut on = all_on;
-                    if table::th_check(ui, &mut on).changed() {
+                    if table::th_check(ui, &mut on, "Select all visible supported items").changed()
+                    {
                         let ids = selectable.iter().map(|i| i.id.clone()).collect();
                         head_intent = Some(Intent::SetSelected(ids, !all_on));
                     }
@@ -368,7 +371,8 @@ fn table_card(
                 match c {
                     0 => {
                         let mut on = item.selected;
-                        if table::td_check(ui, &mut on, !item.locked()).changed() {
+                        let name = format!("Select {}", item.name);
+                        if table::td_check(ui, &mut on, !item.locked(), &name).changed() {
                             cell_intent = Some(Intent::ToggleItem(item.id.clone()));
                         }
                     }
@@ -394,7 +398,9 @@ fn table_card(
                         table::td_badge(ui, tone, Some(icon), label);
                     }
                     _ => {
-                        if button::icon_button(ui, Icon::ChevR, CHEVRON).clicked() {
+                        let details = button::icon_button(ui, Icon::ChevR, CHEVRON);
+                        button_name(&details, &format!("Details for {}", item.name));
+                        if details.clicked() {
                             open = Some(item.id.clone());
                         }
                     }
@@ -472,7 +478,9 @@ fn drawer(ui: &mut Ui, view: &mut ItemsView, items: &[CatalogItem]) -> Option<In
                     text::text(ui, typography::T_CAP, p.text3, &caption);
                 },
             );
-            if button::icon_button(ui, Icon::X, DRAWER_ICON).clicked() {
+            let x = button::icon_button(ui, Icon::X, DRAWER_ICON);
+            button_name(&x, "Close");
+            if x.clicked() {
                 close = true;
             }
         });

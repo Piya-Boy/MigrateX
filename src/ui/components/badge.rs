@@ -186,14 +186,29 @@ pub fn count(ui: &mut Ui, label: &str) -> Response {
 /// Like every button, its label is 13px in `text` (`:is(.mx,.page) button` outranks
 /// `.chip`'s 12px `text2`); `.chip.on` is more specific and keeps `surface`.
 pub fn chip(ui: &mut Ui, label: &str, icon: Option<Lead>, on: bool) -> Response {
-    chip_with(ui, label, icon, None, None, on)
+    let response = chip_with(ui, label, icon, None, None, on);
+    toggled(&response, label, on);
+    response
+}
+
+/// A `.chip` that does something when clicked and is never on, as the hidden widgets'
+/// chips: a plain button, which the caller names.
+pub fn chip_action(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
+    chip_with(ui, label, icon, None, None, false)
+}
+
+/// Names a filter chip and says whether it is the one picked.
+fn toggled(response: &Response, name: &str, on: bool) {
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
 }
 
 /// A `.chip` led by a job id in `.t-mono` (12px 500), 4px before its label, as
 /// Recovery's job chips have.
 pub fn chip_id(ui: &mut Ui, id: &str, label: &str, on: bool) -> Response {
     let label = format!("{id}{BINDING}{label}");
-    chip_with(ui, &label, None, None, Some(CHIP_ID), on)
+    let response = chip_with(ui, &label, None, None, Some(CHIP_ID), on);
+    toggled(&response, &label, on);
+    response
 }
 
 const CHIP_ID: TextSpec = TextSpec {
@@ -205,7 +220,9 @@ const CHIP_ID: TextSpec = TextSpec {
 /// `margin-left:2px`, as the category chips of Item Selection have.
 pub fn chip_count(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
     let faint = theme::palette(ui).text3;
-    chip_with(ui, label, None, Some((count, faint, 2.0)), None, on)
+    let response = chip_with(ui, label, None, Some((count, faint, 2.0)), None, on);
+    toggled(&response, &format!("{label} {count}"), on);
+    response
 }
 
 /// A `.chip` whose count follows its label after a space (`{{label}} <span
@@ -213,7 +230,9 @@ pub fn chip_count(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
 /// gap separates them, as Migration Preview's risk chips have.
 pub fn chip_tally(ui: &mut Ui, label: &str, count: &str, on: bool) -> Response {
     let faint = theme::palette(ui).text3;
-    chip_with(ui, label, None, Some((count, faint, 0.0)), None, on)
+    let response = chip_with(ui, label, None, Some((count, faint, 0.0)), None, on);
+    toggled(&response, &format!("{label} {count}"), on);
+    response
 }
 
 fn chip_with(
@@ -268,7 +287,7 @@ fn chip_with(
 /// leading icon or `.dot`. Label 13px `text`, as on every button.
 pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
     let p = theme::palette(ui);
-    Inline {
+    let response = Inline {
         height: 28.0,
         pad_x: 10.0,
         min_width: 0.0,
@@ -294,7 +313,9 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
             content: p.text,
         },
         1.0,
-    )
+    );
+    super::button_name(&response, label);
+    response
 }
 
 #[cfg(test)]
@@ -417,5 +438,40 @@ mod tests {
         assert!(fills.contains(&DARK.surface), "off chip: {fills:?}");
         assert!(fills.contains(&DARK.warn_bg), "badge: {fills:?}");
         assert!(fills.contains(&colors::ERROR), "count: {fills:?}");
+    }
+
+    /// A filter chip says whether it is picked and how many it holds; a chip that only
+    /// acts is not announced as a toggle.
+    #[test]
+    fn a_chip_says_what_it_is() {
+        let ctx = eframe::egui::Context::default();
+        crate::ui::theme::install(&ctx, eframe::egui::ThemePreference::Light);
+        ctx.enable_accesskit();
+        let draw = || {
+            ctx.run_ui(Default::default(), |ui| {
+                chip_count(ui, "Apps", "5", true);
+                chip_action(ui, "Show jobs", None);
+            })
+        };
+        draw().textures_delta.clear();
+        let mut out = draw();
+        out.textures_delta.clear();
+        let nodes = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit")
+            .nodes;
+        let toggled = |name: &str| {
+            let found = nodes.iter().find(|(_, n)| n.label() == Some(name));
+            found.map(|(_, n)| n.toggled().is_some())
+        };
+        assert_eq!(toggled("Apps 5"), Some(true));
+        // `chip_action` leaves the naming to its caller.
+        assert_eq!(toggled("Show jobs"), None);
+        assert!(
+            nodes
+                .iter()
+                .all(|(_, n)| { n.toggled().is_none() || n.label() == Some("Apps 5") })
+        );
     }
 }
