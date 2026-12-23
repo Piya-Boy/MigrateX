@@ -22,6 +22,7 @@ Side-by-sides at 2× of the left half of the header, the note and the job card's
 | `.split` | Items 816 and aside 320, 16 apart, at 1152; one column at 672 with the aside last | Match | Match |
 | Items | 816 × 213 at 453. Header caption "2 of 3 done" at the right. Body padding-top 8; rows 51 apart: 10 padding, a 28px tile (15px icon) 12 from a column of the 20px name line (`<b>` 13px, the method and size 8 after it, "pct% · state" at the right) and 4 below it the 6px bar, then 10 and the 1px rule | Match | Match within 0.05 |
 | Activity log | 320 × 248 at 453; the `.log` at its 180px limit, scrolling; lines wrap at 262 | Match | Match |
+| Activity log, narrow page | As tall as its lines (`a_log_low_on_the_screen_keeps_its_height`) | Match | Fixed 2026-12-23: low on the screen it was squeezed to 64px and showed 4 of its 6 lines |
 | Other jobs | 320 × 100 at 717. One 32px `.btn` per running, paused or interrupted job: the 8px dot (`info` running, `warn` otherwise), the ID in `.t-mono` 12/500 6 after it, and "Status · pct%" in `.t-cap` at 500 at the right. "No other active jobs." when there are none | Match | Match |
 
 ### Findings
