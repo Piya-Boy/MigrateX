@@ -6,6 +6,17 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-027 — What should the two package figures say?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (changes approved wording and figures)
+- Blocks: enabling Start in the local workspace (the user would approve a statement that is not true). Everything else continues.
+- Context, encryption: Final Confirmation reads "<name>, encrypted", as `Confirm.dc.html` does. Only entries that may hold a secret are encrypted, which is what `SECURITY.md` §6.1 and `SPEC.md` ("Encrypted sensitive payloads") require; the rest of the package is readable. `PackageCfg.dc.html` says in its subtitle "It is encrypted automatically", and in its Encryption card "Sensitive package data is encrypted".
+- Context, size: the Package step's "Data size" and estimate still count items installed by hand, which put nothing in the package. Q-022's answer named only Preview and Final Confirmation, and a test holds this figure to the mockup's 182.3 GB.
+- Question 1: (a) make both texts say what this run really encrypts, for example "<name>, secrets encrypted" or "<name>, not encrypted" when it has none; or (b) encrypt every file, which means always asking for a passphrase?
+- Question 2: should the Package step's size, estimate and number of parts leave out items installed by hand, as Q-022 (a) does: (a) yes, or (b) no?
+- Recommendation: 1 (a) and 2 (a).
+
 ### Q-026 — Where does the receiving computer approve and run a restore?
 
 - Raised: 2026-12-23

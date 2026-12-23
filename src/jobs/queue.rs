@@ -981,6 +981,9 @@ pub(super) mod tests {
     fn a_retry_is_a_separate_job_checked_against_a_new_scan() {
         let mut queue = queue(1, &["a"]);
         failed(&mut queue, "a");
+        // The first job owns its package, built from the earlier scan.
+        let job = queue.job_mut(&id("a")).expect("stored");
+        assert!(job.keep_package(r"C:\store\work.mxpkg"));
         queue
             .retry(
                 &id("a"),
@@ -991,6 +994,7 @@ pub(super) mod tests {
                 UNIX_EPOCH,
             )
             .expect("queued");
+        assert_eq!(queue.job(&id("a-retry")).expect("queued").package(), None);
         assert_eq!(queued_ids(&queue), [id("a-retry")]);
         assert_eq!(queue.retry_of(&id("a-retry")), Some(&id("a")));
         assert_eq!(state(&queue, "a"), JobState::Failed);
