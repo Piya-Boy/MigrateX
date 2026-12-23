@@ -164,6 +164,7 @@ fn from_report(restored: &RestoreReport, store: &mut dyn VariableStore) -> Rollb
 mod tests {
     use super::*;
     use crate::application::services::backup_registry::BackupStore;
+    use crate::application::use_cases::back_up_restore::Run;
     use crate::domain::entities::inventory::ComponentValue;
     use crate::domain::entities::migration_item::ItemId;
     use crate::infrastructure::logging::audit::{ChainEnd, verify};
@@ -249,8 +250,8 @@ mod tests {
         let mut job = job();
         job.advance(JobState::Cancelled, UNIX_EPOCH)
             .expect("allowed");
-        let backup =
-            RestoreBackup::new(&registry, folder.path(), &job, UNIX_EPOCH).expect("backup");
+        let backup = RestoreBackup::new(&registry, folder.path(), &job, UNIX_EPOCH, Run::Again)
+            .expect("backup");
         roll_back(&job, Some(&restored()), &backup, store, log, at).expect("ended")
     }
 

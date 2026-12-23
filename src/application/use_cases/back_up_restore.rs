@@ -28,6 +28,13 @@ use crate::platform::abstraction::{StoreError, VariableStore};
 /// The folder of the state folder that holds each job's originals.
 const FOLDER: &str = "backups";
 
+/// Whether the job is restoring for the first time, or again: a resume or a rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    First,
+    Again,
+}
+
 /// Why originals cannot be kept for this job. Nothing was written.
 #[derive(Debug, PartialEq, Eq)]
 pub enum BackupRefused {
@@ -35,6 +42,10 @@ pub enum BackupRefused {
     Storage,
     /// The job's id cannot name a folder.
     JobId,
+    /// A first run found a backup already held under its job's id.
+    Taken,
+    /// Whether one is held cannot be told: the registry cannot be read.
+    Registry,
 }
 
 impl fmt::Display for BackupRefused {
@@ -42,6 +53,8 @@ impl fmt::Display for BackupRefused {
         f.write_str(match self {
             Self::Storage => "backups cannot be written to a storage device yet",
             Self::JobId => "the job's id cannot name a backup folder",
+            Self::Taken => "a backup is already held under this job's id",
+            Self::Registry => "the backup registry cannot be read",
         })
     }
 }
@@ -57,6 +70,7 @@ pub struct RestoreBackup<'a> {
     /// backing up before overwriting.
     originals: Option<(Originals, Originals)>,
     registered: Cell<bool>,
+    run: Run,
 }
 
 impl<'a> RestoreBackup<'a> {
@@ -65,6 +79,7 @@ impl<'a> RestoreBackup<'a> {
         state_folder: &Path,
         job: &MigrationJob,
         at: SystemTime,
+        run: Run,
     ) -> Result<Self, BackupRefused> {
         let policy = &job.plan().backup;
         let job = job.id();
@@ -77,6 +92,22 @@ impl<'a> RestoreBackup<'a> {
         }
         let name = format!("job-{id}");
         let folder: PathBuf = state_folder.join(FOLDER).join(&name);
+        // Only the same job going again may add to what is held: another job's
+        // originals under this id would be taken for its own.
+        if run == Run::First && policy.before_overwrite {
+            let mut store = registry.lock().map_err(|_| BackupRefused::Registry)?;
+            let listed = store.load().map_err(|_| BackupRefused::Registry)?;
+            let listed = listed.unwrap_or_default();
+            // The folder too: records outlive a registry that was reset. Either that
+            // cannot be looked at counts as there.
+            if listed
+                .iter()
+                .any(|b| b.backup.id.eq_ignore_ascii_case(&name))
+                || !matches!(folder.try_exists(), Ok(false))
+            {
+                return Err(BackupRefused::Taken);
+            }
+        }
         Ok(Self {
             registry,
             entry: StoredBackup {
@@ -96,6 +127,7 @@ impl<'a> RestoreBackup<'a> {
                 )
             }),
             registered: Cell::new(false),
+            run,
         })
     }
 
@@ -166,7 +198,10 @@ impl<'a> RestoreBackup<'a> {
             .iter()
             .find(|b| b.backup.id.eq_ignore_ascii_case(&self.entry.backup.id));
         match held {
-            Some(held) if held.backup.job == self.entry.backup.job => Ok(()),
+            // A first run that finds one now lost a race to another of its id.
+            Some(held) if self.run == Run::Again && held.backup.job == self.entry.backup.job => {
+                Ok(())
+            }
             Some(_) => Err(()),
             None => {
                 backups.push(self.entry.clone());
