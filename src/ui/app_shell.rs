@@ -4004,6 +4004,28 @@ mod tests {
         }
         let secrets = "Include detected secrets";
         assert!(drawn.iter().any(|t| t.0 == secrets), "{drawn:?}");
+        // Nothing is compressed, so the item list does not speak of it.
+        shell.go(Route::new(Page::Migration, "items"));
+        for _ in 0..3 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        assert!(
+            drawn.iter().all(|t| !t.0.contains("compression")),
+            "{drawn:?}"
+        );
+        shell.go(Route::new(Page::Migration, "package"));
+        for _ in 0..3 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        // The package is one uncompressed folder, whatever the sample offers.
+        for said in ["One package folder", "None (fastest)", "Splitting is not"] {
+            assert!(
+                drawn.iter().any(|t| t.0.contains(said)),
+                "{said}: {drawn:?}"
+            );
+        }
+        let not_yet = drawn.iter().any(|t| t.0.contains("Compression is not"));
+        assert!(not_yet, "{drawn:?}");
         // Settings > Diagnostics says what the scan cache button really does.
         shell.go(Route::page(Page::Settings));
         for i in 0..3 {

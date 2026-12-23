@@ -211,7 +211,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
     let view = &mut page.items;
     toolbar(ui, view, items);
     let rows = visible(items, view);
-    if let Some(asked) = table_card(ui, view, items, &rows, count) {
+    if let Some(asked) = table_card(ui, view, items, &rows, count, ws.simulated) {
         intent = Some(asked);
     }
     if let Some(asked) = drawer(ui, view, items) {
@@ -317,6 +317,7 @@ fn table_card(
     items: &[CatalogItem],
     rows: &[usize],
     count: usize,
+    simulated: bool,
 ) -> Option<Intent> {
     let p = theme::palette(ui);
     let selectable: Vec<&CatalogItem> = rows
@@ -434,7 +435,11 @@ fn table_card(
                     Run::bold(&n),
                     Run::plain(" selected · "),
                     Run::bold(&size),
-                    Run::plain(" to transfer (before compression)"),
+                    Run::plain(if simulated {
+                        " to transfer (before compression)"
+                    } else {
+                        " to transfer"
+                    }),
                 ],
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
