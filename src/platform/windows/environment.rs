@@ -260,6 +260,13 @@ mod tests {
         }
     }
 
+    /// What this marks is refused without authorization and sealed in the package.
+    #[test]
+    fn a_token_under_a_harmless_name_is_sensitive() {
+        let value = ComponentValue::Text("ghp_x".to_owned());
+        assert!(to_component("GH".to_owned(), value).sensitive);
+    }
+
     #[test]
     fn values_are_written_and_read_back_with_their_type() {
         let mut fixture = fixture_store();

@@ -131,7 +131,10 @@ fn classify(path: &str, included: bool, bytes: &[u8]) -> (bool, Vec<String>) {
     let is_config = included || path == MAIN_FILE || path.ends_with("/config");
     match std::str::from_utf8(bytes) {
         Ok(text) if is_config => inspect(text),
-        Ok(text) => (may_hold_secret("", text) || has_token(text), Vec::new()),
+        Ok(text) => (
+            may_hold_secret("", text) || has_authorization(text),
+            Vec::new(),
+        ),
         Err(_) => (true, Vec::new()),
     }
 }
@@ -312,20 +315,12 @@ fn resolve(target: &str, from: &str, profile: &Path) -> Result<String, Left> {
     Ok(parts.join("/"))
 }
 
-/// A token written out, under whatever key.
-fn has_token(text: &str) -> bool {
-    const STARTS: [&str; 9] = [
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "ghu_",
-        "ghr_",
-        "github_pat_",
-        "glpat-",
-        "Bearer ",
-        "Basic ",
-    ];
-    STARTS.iter().any(|start| text.contains(start))
+/// An HTTP authorization value written out, under whatever key. Git's files only: in
+/// a variable such as `PATH`, "Basic " is a product's name.
+fn has_authorization(text: &str) -> bool {
+    ["Bearer ", "Basic "]
+        .iter()
+        .any(|start| text.contains(start))
 }
 
 /// Git settings whose names look like a secret's and are not: a program, a key's
@@ -346,7 +341,7 @@ fn secret_setting(key: &str, value: &str) -> bool {
     let header = lower.contains("extraheader");
     let proxy = lower.contains("proxy") && value.contains('@');
     let name = if plain { "" } else { key };
-    header || proxy || may_hold_secret(name, value) || has_token(value)
+    header || proxy || may_hold_secret(name, value) || has_authorization(value)
 }
 
 /// Whether a configuration file may hold a secret, and the files it includes. Anything
@@ -367,7 +362,7 @@ fn inspect(text: &str) -> (bool, Vec<String>) {
             };
             let inside = &header[..end];
             // A subsection can be a URL with its token: `[url "https://user:x@host/"]`.
-            sensitive |= may_hold_secret("", inside) || has_token(inside);
+            sensitive |= may_hold_secret("", inside) || has_authorization(inside);
             section = inside
                 .split(|c: char| c.is_whitespace() || c == '.' || c == '"')
                 .next()
