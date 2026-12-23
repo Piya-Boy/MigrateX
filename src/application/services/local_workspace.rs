@@ -680,7 +680,9 @@ impl LocalWorkspace {
             .ok_or("there is no data folder")?;
         let identity = IdentityStore::new(folder)
             .and_then(|mut store| store.load_or_create(name))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            // Stored with the name the PC had when the identity was made.
+            .named(name);
         Ok(self.identity.insert(Arc::new(identity)).clone())
     }
 
@@ -3782,10 +3784,15 @@ mod tests {
     fn a_renamed_computer_keeps_its_stored_devices_and_is_listed_once() {
         let dir = tempfile::tempdir().expect("tempdir");
         let adapter = Failing::new();
-        let (ws, destination) = with_destination(&adapter, dir.path());
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        let first = ws.identity("THIS-PC").expect("identity");
         drop(ws);
         adapter.renamed.store(true, Ordering::SeqCst);
-        let ws = adapter.open(dir.path());
+        let mut ws = adapter.open(dir.path());
+        // Pairing sends the identity's name; the key stays, or pairings would break.
+        let again = ws.identity("NEW-NAME").expect("identity");
+        assert_eq!(again.name(), "NEW-NAME");
+        assert_eq!(again.device_id(), first.device_id());
         let names: Vec<&str> = ws.state().devices.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names.len(), 2, "{names:?}");
         assert_eq!(names[0], "NEW-NAME");

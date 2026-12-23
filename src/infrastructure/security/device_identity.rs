@@ -139,6 +139,12 @@ impl DeviceIdentity {
         &self.device_id
     }
 
+    /// The same identity, key and certificate, going by `name` when it pairs.
+    pub fn named(mut self, name: &str) -> Self {
+        name.clone_into(&mut self.name);
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
