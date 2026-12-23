@@ -36,7 +36,7 @@ The first file-based strategy (Q-015) is Git for Windows' user configuration: `%
 - Looking (`git_files::inspect`) and writing share one reading of the destination. A file that would be replaced raises one conflict for the item, offering Overwrite or Keep destination. Verification compares the package's files with the destination, not the restore's report.
 - Before anything is written, restore looks for what would send Git on the destination elsewhere: the process environment, the user's saved variables, and the variables the same job is about to save, with `%NAME%` expanded where the value is expandable. If any does, no file is written, the item fails and the report names the variables. Verification applies the same check.
 - Not built yet: placing that conflict in the flow (Q-026), showing the files and the settings that run programs before approval, and putting files back. `FileBased` is not offered until these are.
-- Restore (later) takes target paths from the strategy, never from the package, backs up before overwriting, shows settings that run programs (`alias.* = !…`, `core.sshCommand`, `core.hooksPath`, `credential.helper`) in the approval, and reports absolute paths from the old PC without rewriting them.
+- Restore takes its paths from the package and checks each (`restorable`, then what Git would read), backs up before overwriting, shows settings that run programs (`alias.* = !…`, `core.sshCommand`, `core.hooksPath`, `credential.helper`) in the approval, and reports absolute paths from the old PC without rewriting them.
 
 ## Sources (read 2026-12-23)
 

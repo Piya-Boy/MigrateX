@@ -421,7 +421,8 @@ fn run_restore(
     let redirected = git.as_ref().map(|git| {
         let written: Vec<(&str, &ComponentValue)> = variables
             .iter()
-            .filter(|p| writes(plan, p, store))
+            // An item already recorded is not written again.
+            .filter(|p| !already.contains(&p.item) && writes(plan, p, store))
             .map(|p| (p.name.as_str(), &p.value))
             .collect();
         git_redirected(git.profile, git.environment, store, &written)
@@ -507,7 +508,10 @@ fn run_restore(
             }
             (MigrationMethod::FileBased, None) if id == Configuration::item_id() => {
                 match (git.as_mut(), &redirected) {
-                    (Some(_), Some(names)) if !names.is_empty() => {
+                    // Keeping the destination writes nothing, wherever Git looks.
+                    (Some(git), _) if resolution(plan, &id) == KEEP => restore_git(plan, &id, git),
+                    (Some(_), Some(Err(e))) => ItemResult::ReadFailed(e.clone()),
+                    (Some(_), Some(Ok(names))) if !names.is_empty() => {
                         ItemResult::Redirected(names.clone())
                     }
                     (Some(git), _) => restore_git(plan, &id, git),
@@ -747,14 +751,14 @@ fn writes(plan: &MigrationPlan, payload: &VariablePayload, store: &dyn VariableS
 
 /// The variables that make Git on the destination read other files than the ones
 /// restore writes: as this process sees them, as they are saved for the user (the
-/// process's go stale after a restore), and as `written` is about to save them. A
-/// saved one that cannot be read counts.
+/// process's go stale after a restore), and as `written` is about to save them. An
+/// error when a saved one cannot be read: then it is not known where Git looks.
 pub(crate) fn git_redirected(
     profile: &Path,
     environment: &[(String, String)],
     store: &dyn VariableStore,
     written: &[(&str, &ComponentValue)],
-) -> Vec<&'static str> {
+) -> Result<Vec<&'static str>, StoreError> {
     let process = |name: &str| {
         environment
             .iter()
@@ -771,10 +775,8 @@ pub(crate) fn git_redirected(
     let mut found = git::redirections(process, profile);
     let mut saved = Vec::new();
     for name in HOME_VARIABLES {
-        match store.read_variable(name) {
-            Ok(Some(value)) => saved.push((name, seen(&value))),
-            Ok(None) => {}
-            Err(_) => found.push(name),
+        if let Some(value) = store.read_variable(name)? {
+            saved.push((name, seen(&value)));
         }
     }
     let written: Vec<(&str, String)> = written.iter().map(|&(n, v)| (n, seen(v))).collect();
@@ -792,7 +794,7 @@ pub(crate) fn git_redirected(
     }
     let mut once = HashSet::new();
     found.retain(|name| once.insert(*name));
-    found
+    Ok(found)
 }
 
 /// `text` with each `%NAME%` replaced; one that names nothing stays, so it is not
@@ -854,22 +856,29 @@ pub fn git_conflict(profile: &Path, files: &[ConfigFile]) -> Result<Option<Confl
     }))
 }
 
+const KEEP: Option<ConflictResolution> = Some(ConflictResolution::KeepDestination);
+
+/// The user's resolution of `item`'s conflict.
+fn resolution(plan: &MigrationPlan, item: &ItemId) -> Option<ConflictResolution> {
+    plan.conflicts
+        .iter()
+        .find(|c| c.item() == item)
+        .and_then(|c| c.resolution())
+}
+
 /// Writes Git's files. A file that differs is replaced only under the user's
 /// Overwrite resolution, as a variable is.
 fn restore_git(plan: &MigrationPlan, item: &ItemId, git: &mut GitRestore<'_>) -> ItemResult {
-    let resolution = plan
-        .conflicts
-        .iter()
-        .find(|c| c.item() == item)
-        .and_then(|c| c.resolution());
+    let resolution = resolution(plan, item);
+    // Kept as a whole: not even a file the destination lacks is added.
+    if resolution == KEEP {
+        return ItemResult::KeptDestination;
+    }
     let files = incoming(git.files);
     let replace = resolution == Some(ConflictResolution::Overwrite);
     let failed = |why: String| ItemResult::WriteFailed(StoreError(why));
     match git_files::write(git.profile, &files, replace, |o| (git.keep)(o)) {
         Ok(written) => ItemResult::Files(written),
-        Err(Refused::Differs(_)) if resolution == Some(ConflictResolution::KeepDestination) => {
-            ItemResult::KeptDestination
-        }
         Err(Refused::Differs(_)) => ItemResult::DestinationDiffers,
         Err(Refused::Target(path)) => ItemResult::ReadFailed(StoreError(format!(
             "{} is a link, not a file, or cannot be read",
@@ -2489,7 +2498,7 @@ pub(crate) mod tests {
                     .iter()
                     .map(|&(n, v)| (n.to_owned(), v.to_owned()))
                     .collect();
-                git_redirected(profile, &env, &FakeStore::with(saved), written)
+                git_redirected(profile, &env, &FakeStore::with(saved), written).expect("read")
             };
             assert_eq!(found(&[], &[], &[]), [""; 0]);
             assert_eq!(found(&[("home", r"D:\x")], &[], &[]), ["HOME"]);
@@ -2523,7 +2532,49 @@ pub(crate) mod tests {
                 fail_read: true,
                 ..FakeStore::default()
             };
-            assert_eq!(git_redirected(profile, &[], &broken, &[]), HOME_VARIABLES);
+            assert!(git_redirected(profile, &[], &broken, &[]).is_err());
+        }
+
+        #[test]
+        fn what_cannot_be_read_or_is_kept_is_not_called_redirected() {
+            let moved = [("HOME".to_owned(), r"D:\x".to_owned())];
+            for (resolution, fail_read, expected) in [
+                (None, true, None),
+                (
+                    Some(ConflictResolution::KeepDestination),
+                    false,
+                    Some(ItemResult::KeptDestination),
+                ),
+            ] {
+                let home = tempfile::tempdir().expect("profile");
+                let mut job = job(resolution);
+                let list = files(&[(".gitconfig", "new")]);
+                let mut keep = |_: Original<'_>| Ok(());
+                let git = GitRestore {
+                    profile: home.path(),
+                    files: &list,
+                    environment: &moved,
+                    keep: &mut keep,
+                };
+                let mut store = FakeStore {
+                    fail_read,
+                    ..FakeStore::default()
+                };
+                let report = restore(
+                    &mut job,
+                    &package(),
+                    &approval(),
+                    &[],
+                    Some(git),
+                    &mut store,
+                );
+                let got = only(report).0;
+                match expected {
+                    Some(expected) => assert_eq!(got, expected),
+                    None => assert!(matches!(got, ItemResult::ReadFailed(_)), "{got:?}"),
+                }
+                assert!(!home.path().join(".gitconfig").exists());
+            }
         }
 
         #[test]
@@ -2532,6 +2583,31 @@ pub(crate) mod tests {
             // Before Git's item in the plan, after it, and already written by an
             // interrupted run.
             for (home_first, resumed) in [(true, false), (false, false), (false, true)] {
+                // Recorded before the interruption and not saved: not about to be.
+                if resumed {
+                    let home = tempfile::tempdir().expect("profile");
+                    let mut job = job_with_home(home_first, true);
+                    let list = files(&[(".gitconfig", "new")]);
+                    let mut keep = |_: Original<'_>| Ok(());
+                    let git = GitRestore {
+                        profile: home.path(),
+                        files: &list,
+                        environment: &[],
+                        keep: &mut keep,
+                    };
+                    let mut package = package();
+                    package.manifest.items.push(id("var:home"));
+                    resume_restore(
+                        &mut job,
+                        &package,
+                        &approval(),
+                        &[payload("HOME", Text(elsewhere.to_owned()))],
+                        Some(git),
+                        &mut FakeStore::default(),
+                    )
+                    .expect("ran");
+                    assert!(home.path().join(".gitconfig").exists());
+                }
                 let home = tempfile::tempdir().expect("profile");
                 let mut job = job_with_home(home_first, resumed);
                 let list = files(&[(".gitconfig", "new")]);
@@ -2583,6 +2659,12 @@ pub(crate) mod tests {
             let git = Some((home.path(), held.as_slice(), &moved[..]));
             let found = verify(&job, &[], git, &FakeStore::default());
             assert_eq!(found.items[0].1, ItemVerification::Failed);
+            let broken = FakeStore {
+                fail_read: true,
+                ..FakeStore::default()
+            };
+            let found = verify(&job, &[], git, &broken);
+            assert_eq!(found.items[0].1, ItemVerification::Unverified);
         }
 
         #[test]

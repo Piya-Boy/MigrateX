@@ -74,7 +74,10 @@ fn check_files(
     (profile, files, environment): GitCheck<'_>,
     store: &dyn VariableStore,
 ) -> Option<CheckStatus> {
-    if !git_redirected(profile, environment, store, &[]).is_empty() {
+    if !git_redirected(profile, environment, store, &[])
+        .ok()?
+        .is_empty()
+    {
         return Some(CheckStatus::Failed);
     }
     let found = git_files::inspect(profile, &incoming(files)).ok()?;
