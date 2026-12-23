@@ -9,7 +9,7 @@ Measured 2026-12-22 with `board_probe.py Devices.dc.html 1176` (the 1152px page,
 | Cards grid: four across, row heights, wrapped header and connection line, footers | Matches |
 | Add device modal: 480x410 card, controls, callout | Matches |
 | Narrow page (672): header, toolbar, table tiles and badges, cards two across | Matches |
-| Dark theme: the table view's boxes are the same as Light's (`board_probe.py --dark`); colors in `README.md` | Matches |
+| Dark theme: the app paints the same boxes as in Light (table, cards, modal; `devices_paint_the_same_boxes_in_dark`), and the mockup's table and cards boxes do not change with the theme; colors in `README.md` | Matches |
 | Screenshots, Light and Dark | Pending |
 
 Fixed by this measurement:

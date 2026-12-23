@@ -955,6 +955,44 @@ mod tests {
         );
     }
 
+    /// The boxes above are Light's: Dark paints the same ones, so they hold there too.
+    #[test]
+    fn devices_paint_the_same_boxes_in_dark() {
+        let ws = ws();
+        let boxes = |theme, cards, add_open, width| {
+            let view = &mut DevicesView {
+                cards,
+                add_open,
+                ..DevicesView::default()
+            };
+            let ctx = Context::default();
+            crate::ui::theme::install(&ctx, theme);
+            run(&ctx, view, ws.state(), width, vec![]);
+            let (out, _) = run(&ctx, view, ws.state(), width, vec![]);
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            // Without the card shadows, which only Light paints.
+            let boxes: Vec<Rect> = rects(&shapes)
+                .into_iter()
+                .filter(|r| r.blur_width == 0.0)
+                .map(|r| r.rect)
+                .collect();
+            boxes
+        };
+        for (cards, add_open, width) in [
+            (false, false, PAGE),
+            (true, false, PAGE),
+            (false, true, PAGE),
+            (false, false, 672.0),
+            (true, false, 672.0),
+        ] {
+            assert_eq!(
+                boxes(ThemePreference::Dark, cards, add_open, width),
+                boxes(ThemePreference::Light, cards, add_open, width),
+                "cards {cards}, add {add_open}, width {width}"
+            );
+        }
+    }
+
     // ---- behavior ----------------------------------------------------------
 
     /// `rows`: the search matches a name or an address, case ignored; the role chips
