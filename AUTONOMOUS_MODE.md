@@ -307,3 +307,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A rollback works without a restore report, after a crash or restart (item 14 slice) | Completed | merge of feature/rollback-without-report
 2026-12-23 | Only an ended job is rolled back, so it cannot be resumed (item 14 slice) | Completed | merge of feature/rollback-ends-job
 2026-12-23 | The validated package keeps the plan it was built from, for a job to take once (local workspace jobs slice) | Completed | merge of feature/validated-plan
+2026-12-23 | A job records its package's path, and the package stays only once that job is saved (local workspace jobs slice); raised Q-027 | Completed | merge of feature/job-package-location

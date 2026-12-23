@@ -46,7 +46,7 @@ use crate::infrastructure::persistence::write_atomic;
 use crate::infrastructure::security::state_crypto::{StateCryptoError, StateKey};
 use crate::jobs::queue::{JobQueue, ParallelLimit};
 
-const VERSION: u64 = 3;
+const VERSION: u64 = 4;
 const FILE_NAME: &str = "jobs.state";
 const KEY_FILE_NAME: &str = "jobs.state.key";
 
@@ -474,6 +474,7 @@ fn encode_job(job: &MigrationJob) -> Value {
             }))
         }).collect::<Vec<_>>(),
         "plan": encode_plan(job.plan()),
+        "package": job.package(),
     })
 }
 
@@ -880,7 +881,7 @@ fn decode_job(value: &Value) -> Result<MigrationJob, JobStateStoreError> {
             Ok((item, outcome))
         })
         .collect::<Result<Vec<(ItemId, CompletionState)>, JobStateStoreError>>()?;
-    MigrationJob::from_stored(
+    let mut decoded = MigrationJob::from_stored(
         id,
         decode_plan(
             job.get("plan")
@@ -904,7 +905,21 @@ fn decode_job(value: &Value) -> Result<MigrationJob, JobStateStoreError> {
         opt_time(job, "started_at")?,
         opt_time(job, "ended_at")?,
     )
-    .map_err(|e| corrupt(e.to_string()))
+    .map_err(|e| corrupt(e.to_string()))?;
+    // Whether the folder is there is not checked: an unplugged drive or a deleted
+    // package must not stop every job from loading.
+    match job.get("package") {
+        Some(Value::Null) => {}
+        Some(Value::String(path)) if Path::new(path).is_absolute() => {
+            decoded.keep_package(path.clone());
+        }
+        _ => {
+            return Err(corrupt(
+                "a job's package is neither a full path nor empty".to_owned(),
+            ));
+        }
+    }
+    Ok(decoded)
 }
 
 fn decode_checkpoint(value: &Value) -> Result<Checkpoint, JobStateStoreError> {
@@ -1210,6 +1225,33 @@ mod tests {
                 .remove("before_overwrite");
         });
         assert!(matches!(broken, JobStateStoreError::Corrupt(_)), "{broken}");
+    }
+
+    #[test]
+    fn a_jobs_package_location_survives_a_save() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut store = JobStateStore::new(dir.path()).expect("store");
+        // Not there on the disk: the job still loads.
+        let package = dir.path().join("gone.mxpkg").display().to_string();
+        let mut owner = pending_job("MX-1", &["a"]);
+        owner.keep_package(package.clone());
+        let mut queue = JobQueue::new(ParallelLimit::new(2).expect("limit"));
+        queue.enqueue(owner, UNIX_EPOCH).expect("queued");
+        queue
+            .enqueue(pending_job("MX-2", &["b"]), UNIX_EPOCH)
+            .expect("queued");
+        store.save(&queue, &[]).expect("saved");
+        let loaded = store.load().expect("loaded").expect("a file");
+        assert_eq!(loaded.jobs[0].package(), Some(package.as_str()));
+        assert_eq!(loaded.jobs[1].package(), None);
+    }
+
+    #[test]
+    fn a_package_that_is_not_a_full_path_does_not_load() {
+        for bad in [Value::from(""), Value::from("work.mxpkg"), Value::from(7)] {
+            let broken = broken_file(|f| f["jobs"][0]["package"] = bad.clone());
+            assert!(matches!(broken, JobStateStoreError::Corrupt(_)), "{bad}");
+        }
     }
 
     #[test]
