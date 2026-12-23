@@ -148,6 +148,16 @@ impl EnvironmentComponent {
 /// Parts of a variable name that suggest a secret (`SECURITY.md` §7.2: passwords,
 /// tokens, API and private keys, certificates, credentials). Matched anywhere in the
 /// upper-cased name, so it masks more than it misses: `KEYBOARD` also matches.
+const TOKEN_STARTS: [&str; 7] = [
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+];
+
 const SECRET_NAME_PARTS: &[&str] = &[
     "PASS",
     "PWD",
@@ -170,7 +180,8 @@ const SECRET_NAME_PARTS: &[&str] = &[
 /// A heuristic that errs toward masking: a false positive hides a harmless value,
 /// a false negative shows a secret. Values flagged: a URL with credentials before
 /// the host (`scheme://user:pass@host`), a connection string with `Password=` or
-/// `Pwd=` (any case), and PEM blocks (`-----BEGIN`).
+/// `Pwd=` (any case), PEM blocks (`-----BEGIN`), and GitHub and GitLab tokens by
+/// their prefixes. A secret with none of these under a plain name is missed.
 pub fn may_hold_secret(name: &str, value: &str) -> bool {
     let name = name.to_uppercase();
     if SECRET_NAME_PARTS.iter().any(|part| name.contains(part)) {
@@ -185,7 +196,8 @@ pub fn may_hold_secret(name: &str, value: &str) -> bool {
     let connection_password = ["PASSWORD=", "PWD="]
         .iter()
         .any(|part| upper.contains(part));
-    url_with_credentials || connection_password || value.contains("-----BEGIN")
+    let token = TOKEN_STARTS.iter().any(|start| value.contains(start));
+    url_with_credentials || connection_password || token || value.contains("-----BEGIN")
 }
 
 #[cfg(test)]
@@ -225,6 +237,26 @@ mod tests {
         assert!(!may_hold_secret(
             "MYAPP_DB",
             "Server=db;Integrated Security=true"
+        ));
+    }
+
+    #[test]
+    fn a_token_is_flagged_whatever_its_name() {
+        let starts = [
+            "ghp_",
+            "gho_",
+            "ghs_",
+            "ghu_",
+            "ghr_",
+            "github_pat_",
+            "glpat-",
+        ];
+        for start in starts {
+            assert!(may_hold_secret("X", &format!("{start}x")), "{start}");
+        }
+        assert!(!may_hold_secret(
+            "PATH",
+            r"C:\Tools;C:\Program Files\Microsoft Visual Basic 6"
         ));
     }
 

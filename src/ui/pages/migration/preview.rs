@@ -36,7 +36,8 @@ pub(super) const BACKED_UP: &str =
 pub(super) const NOT_BACKED_UP: &str =
     "Overwritten destination files are not backed up: backups are off (see Backup Configuration).";
 const CREDENTIALS: &str =
-    "Credentials and private keys are not written unless you included them in the package.";
+    // Detection is a heuristic, so the promise is only for what it finds (deviation).
+    "Credentials and private keys that MigrateX detects are not written unless you included them in the package.";
 pub(super) const GUIDED: &str =
     "Guided items need your action on the destination after the job finishes.";
 /// `.g4` here: `repeat(auto-fit,minmax(170px,1fr))`; `.g2`: `minmax(320px,1fr)`.
