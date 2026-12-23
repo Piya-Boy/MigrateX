@@ -51,7 +51,8 @@ def main():
             off = [round(b - a, 2) for a, b in zip(want, best[0])]
             if max(map(abs, off)) > 0.15:
                 missing.append(f"  {words!r} x={x} y={y} {w}x{h} nearest off {off}")
-        print(f"== {route} @{page}: {total} boxes, {len(missing)} without a match")
+        low = ", LOW COVERAGE" if len(missing) > (1 - colors.ENOUGH) * total else ""
+        print(f"== {route} @{page}: {total} boxes, {len(missing)} without a match{low}")
         for line in missing[:20]:
             print(line)
 

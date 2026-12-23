@@ -6,7 +6,8 @@ Measured 2026-12-22 with `board_probe.py Discovery.dc.html 1176`, one `sims.disc
 |---|---|
 | Idle, scanning, finished, all handled | Matches |
 | Pair dialog, measured from its own corner | Matches |
-| Narrow page (672): before and after a scan, by script (`README.md`) | Match |
+| Narrow page (672): after a scan, by script (`README.md`) | Match |
+| Narrow page (672): before a scan and while it runs | Not measured |
 | Narrow page (672): the pair dialog | Not measured |
 | Dark theme: the theme picks colors only (`README.md`) | Same layout |
 | Screenshots, Light and Dark | Pending |
