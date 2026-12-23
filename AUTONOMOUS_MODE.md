@@ -310,3 +310,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A job records its package's path, and the package stays only once that job is saved (local workspace jobs slice); raised Q-027 | Completed | merge of feature/job-package-location
 2026-12-23 | A received stream is unpacked into the store while no other transfer is taken (item 11 slice) | Completed | merge of feature/unpack-received
 2026-12-23 | A send can be paused and resumed; the receiver reads its room per transfer (item 11 slice) | Completed | merge of feature/transfer-pause
+2026-12-23 | The polled transfer socket yields before it pauses: loopback 32 to 220 MiB/s (item 11 slice) | Completed | merge of feature/transfer-speed
