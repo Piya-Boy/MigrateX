@@ -94,6 +94,7 @@ Compared: a fragment with each control (`.field` with a select and an input, a p
 
 - `:is(.mx,.page) button{color:inherit;font-size:13px}` outranks `.tab`: tabs render 13px in `text`. `.seg button` comes later with the same specificity and keeps 12px `text2`.
 - `.cnt` inherits the tab's weight 500.
+- The selected tab's underline is 1px, not the 2px `.tab` declares: `.tabs{overflow-x:auto}` clips the pixel `margin-bottom:-1px` pushes out, leaving one accent row above the 1px `border` line. Found 2026-12-23 in full-window screenshots; the app drew 2px.
 - A `.seg` in a `.col` (Migration Progress's speed) is stretched across the column by `align-items:stretch`; its buttons stay at the start (`form::seg_stretched`, 2026-12-09).
 - `.input` comes after `.t-mono` in `shared.css`, so a mono input is 13px, not 12px.
 - `.opt:hover:not([disabled])` outranks `.opt.on`: a hovered selected option shows a `border2` border while its 1px `primary` inset shadow stays.
