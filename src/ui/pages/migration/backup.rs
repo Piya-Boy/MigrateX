@@ -346,7 +346,12 @@ fn estimate_card(ui: &mut Ui, e: &Estimate) {
     titled(ui, "Backup estimate", |ui| {
         surface::kv(ui, KV_LABEL, |kv| {
             kv.text("Conflicts", &e.conflicts);
-            kv.row("Backup size", |ui| estimate(ui, &e.size));
+            // Not a figure, so no "est." after it.
+            if e.size == NOT_CHECKED {
+                kv.text("Backup size", &e.size);
+            } else {
+                kv.row("Backup size", |ui| estimate(ui, &e.size));
+            }
             kv.text("Location", e.location);
             kv.text("Restore point", e.restore);
             kv.text("Retention", e.keep);

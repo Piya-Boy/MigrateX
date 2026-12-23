@@ -25,6 +25,7 @@ const NONE_TEXT: &str = "Nothing on the destination clashes with the items you c
 pub(super) const RESOLVED: &str = "Resolved";
 /// What stands where conflicts would be while the destination was not looked at.
 pub(super) const NOT_CHECKED: &str = "Not checked";
+const NOT_CHECKED_SUBTITLE: &str = "What the migration would overwrite is not known yet.";
 const NOT_CHECKED_TEXT: &str = "MigrateX does not look at the destination for conflicts yet. Files and settings that are already there have not been compared.";
 pub(super) const NEEDS_DECISION: &str = "Needs a decision";
 const SAFE: &str = "Safe";
@@ -121,12 +122,7 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
         ),
     ];
     if !ws.conflicts_checked {
-        page_header(
-            ui,
-            TITLE,
-            &[Run::bold(dest), Run::plain(" was not checked.")],
-            |_| {},
-        );
+        page_header(ui, TITLE, &[Run::plain(NOT_CHECKED_SUBTITLE)], |_| {});
         surface::card(ui, |ui| {
             surface::empty(
                 ui,

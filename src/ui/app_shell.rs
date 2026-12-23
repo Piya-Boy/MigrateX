@@ -3657,6 +3657,7 @@ mod tests {
         let ids: Vec<String> = ws.state().items.iter().map(|i| i.id.clone()).collect();
         ws.set_selected(&ids, true);
         assert!(ws.state().items.iter().any(|i| i.selected));
+        let mut failures = vec![];
         for sub in ["preview", "conflicts", "backup", "confirm"] {
             let ctx = ctx();
             let mut shell = Shell::default();
@@ -3673,7 +3674,9 @@ mod tests {
             }
             let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
             let has = |needle: &str| drawn.iter().any(|t| t.contains(needle));
-            assert!(has("Not checked"), "{sub}: {drawn:?}");
+            if !has("Not checked") {
+                failures.push(format!("{sub}: no \"Not checked\""));
+            }
             for claim in [
                 "No conflicts for your selection",
                 "clashes",
@@ -3681,9 +3684,12 @@ mod tests {
                 "0 resolved",
                 "items may overwrite",
             ] {
-                assert!(!has(claim), "{sub} claims {claim:?}: {drawn:?}");
+                if has(claim) {
+                    failures.push(format!("{sub} claims {claim:?}"));
+                }
             }
         }
+        assert_eq!(failures, Vec::<String>::new());
     }
 
     /// Every tab that shows a device or the store: nothing unread reads as a fact.
