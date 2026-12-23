@@ -606,29 +606,27 @@ impl LocalWorkspace {
         run.completed = run.checks.len();
     }
 
-    /// Gives the validated run for `destination` to a job, once. `save` stores the
-    /// job with the run's plan and the package's full path; only then does the run
-    /// end and the package stay on the disk. If `save` fails, the run keeps both.
-    /// `None` when there is no such run. A run whose checks failed is given too, so a
-    /// job's start checks everything before this.
+    /// The validated run for `destination`: its plan and its package's full path. A
+    /// run whose checks failed is given too, so a job's start checks everything
+    /// first. The run stays; `hand_over` ends it once the job is saved.
     #[cfg_attr(not(test), expect(dead_code, reason = "start_job calls it"))]
-    fn hand_to_job<E>(
-        &mut self,
-        destination: &str,
-        save: impl FnOnce(&MigrationPlan, &str) -> Result<(), E>,
-    ) -> Option<Result<(), E>> {
-        let written = self.written.as_mut()?;
-        if written.plan.destination.id.as_str() != destination {
-            return None;
-        }
-        if let Err(why) = save(&written.plan, &written.location()) {
-            return Some(Err(why));
-        }
-        // The job's now: dropping it no longer removes the folder.
+    fn validated(&self, destination: &str) -> Option<(MigrationPlan, String)> {
+        let written = self.written.as_ref()?;
+        (written.plan.destination.id.as_str() == destination)
+            .then(|| (written.plan.clone(), written.location()))
+    }
+
+    /// The saved job owns the package at `location` now: the run ends and the folder
+    /// stays on the disk. `false` when the run does not hold that package.
+    #[cfg_attr(not(test), expect(dead_code, reason = "start_job calls it"))]
+    fn hand_over(&mut self, location: &str) -> bool {
+        let Some(mut written) = self.written.take_if(|w| w.location() == location) else {
+            return false;
+        };
+        // Dropping it no longer removes the folder.
         written.package = None;
-        self.written = None;
         self.state.validation = no_validation();
-        Some(Ok(()))
+        true
     }
 
     /// Removes the package of the run that ended. One still being written removes itself.
@@ -1961,7 +1959,7 @@ impl Workspace for LocalWorkspace {
         _destination: &str,
         _transfer: &str,
     ) -> Result<Notice, StartBlocker> {
-        // A job that starts keeps its package: take it out of `written` here (Q-023).
+        // To start: `validated`, save the job with its package, then `hand_over`.
         Err(StartBlocker::Unavailable)
     }
 
@@ -3629,17 +3627,6 @@ mod tests {
         found
     }
 
-    /// Hands the run over and returns what the job was given.
-    fn hand(ws: &mut LocalWorkspace, destination: &str) -> Option<(MigrationPlan, String)> {
-        let mut given = None;
-        ws.hand_to_job(destination, |plan, package| {
-            given = Some((plan.clone(), package.to_owned()));
-            Ok::<_, ()>(())
-        })?
-        .expect("saved");
-        given
-    }
-
     #[test]
     fn a_job_is_given_the_validated_run_once() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3649,20 +3636,21 @@ mod tests {
         ws.set_flag(SettingFlag::ExportSecrets, true);
         validate_with(&mut ws, &destination, true);
 
-        assert!(hand(&mut ws, "another").is_none());
-        // A job that cannot be saved leaves the run as it was.
-        let refused = ws.hand_to_job(&destination, |_, _| Err("disk full"));
-        assert_eq!(refused, Some(Err("disk full")));
-        assert!(ws.state().validation.written);
-
-        let (plan, package) = hand(&mut ws, &destination).expect("validated");
+        assert!(ws.validated("another").is_none());
+        let (plan, package) = ws.validated(&destination).expect("validated");
         assert_eq!(plan.destination.id.as_str(), destination);
         assert_eq!(plan.items.len(), 1);
         assert_eq!(plan.items[0].name(), "EDITOR");
         assert!(plan.include_secrets, "the run's authorization");
         assert!(Path::new(&package).is_absolute(), "{package}");
+        // Until the job is saved the run keeps both, and another path ends nothing.
+        assert!(!ws.hand_over("another"));
+        assert!(ws.state().validation.written);
+
+        assert!(ws.hand_over(&package));
         assert!(!ws.state().validation.written);
-        assert!(hand(&mut ws, &destination).is_none(), "only once");
+        assert!(ws.validated(&destination).is_none());
+        assert!(!ws.hand_over(&package), "only once");
 
         // The job's package outlives the run and the app; the next run of the same
         // name takes another folder, which goes when it is abandoned.
@@ -3704,7 +3692,7 @@ mod tests {
             validate_with(&mut ws, &destination, true);
             assert!(ws.written.is_some(), "{n}");
             change(&mut ws);
-            assert!(hand(&mut ws, &destination).is_none(), "{n}");
+            assert!(ws.validated(&destination).is_none(), "{n}");
         }
 
         // A new scan, before it has finished, and then the destination's removal.
@@ -3712,12 +3700,12 @@ mod tests {
         validate_with(&mut ws, &destination, true);
         let this = ws.state().devices[0].id.clone();
         ws.start_scan(&this);
-        assert!(hand(&mut ws, &destination).is_none(), "scanning");
+        assert!(ws.validated(&destination).is_none(), "scanning");
         scan(&mut ws);
         validate_with(&mut ws, &destination, true);
         assert!(ws.written.is_some());
         ws.untrust_device(&destination);
-        assert!(hand(&mut ws, &destination).is_none(), "removed");
+        assert!(ws.validated(&destination).is_none(), "removed");
     }
 
     /// Q-023: one folder for the run, gone when the run is replaced or abandoned.

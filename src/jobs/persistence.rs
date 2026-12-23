@@ -908,16 +908,15 @@ fn decode_job(value: &Value) -> Result<MigrationJob, JobStateStoreError> {
     .map_err(|e| corrupt(e.to_string()))?;
     // Whether the folder is there is not checked: an unplugged drive or a deleted
     // package must not stop every job from loading.
-    match job.get("package") {
-        Some(Value::Null) => {}
-        Some(Value::String(path)) if Path::new(path).is_absolute() => {
-            decoded.keep_package(path.clone());
-        }
-        _ => {
-            return Err(corrupt(
-                "a job's package is neither a full path nor empty".to_owned(),
-            ));
-        }
+    let package = match job.get("package") {
+        Some(Value::Null) => return Ok(decoded),
+        Some(Value::String(path)) => Some(path),
+        _ => None,
+    };
+    if !package.is_some_and(|path| decoded.keep_package(path)) {
+        return Err(corrupt(
+            "a job's package is neither a full path nor empty".to_owned(),
+        ));
     }
     Ok(decoded)
 }
@@ -1234,7 +1233,10 @@ mod tests {
         // Not there on the disk: the job still loads.
         let package = dir.path().join("gone.mxpkg").display().to_string();
         let mut owner = pending_job("MX-1", &["a"]);
-        owner.keep_package(package.clone());
+        assert!(!owner.keep_package(r"\folder"), "no drive");
+        assert!(!owner.keep_package("C:folder"), "not from the root");
+        assert_eq!(owner.package(), None);
+        assert!(owner.keep_package(&package));
         let mut queue = JobQueue::new(ParallelLimit::new(2).expect("limit"));
         queue.enqueue(owner, UNIX_EPOCH).expect("queued");
         queue

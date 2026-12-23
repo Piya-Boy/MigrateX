@@ -982,10 +982,8 @@ pub(super) mod tests {
         let mut queue = queue(1, &["a"]);
         failed(&mut queue, "a");
         // The first job owns its package, built from the earlier scan.
-        queue
-            .job_mut(&id("a"))
-            .expect("stored")
-            .keep_package(r"C:\store\work.mxpkg".to_owned());
+        let job = queue.job_mut(&id("a")).expect("stored");
+        assert!(job.keep_package(r"C:\store\work.mxpkg"));
         queue
             .retry(
                 &id("a"),

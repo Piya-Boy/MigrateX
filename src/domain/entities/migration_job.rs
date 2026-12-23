@@ -2,6 +2,7 @@
 //! (`SPEC.md` §13, §18; `ARCHITECTURE.md` §11).
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::SystemTime;
 
 use super::checkpoint::Checkpoint;
@@ -220,10 +221,16 @@ impl MigrationJob {
         self.package.as_deref()
     }
 
-    /// Records the package folder this job owns, given as a full path. A retry is a
-    /// new job and starts with none.
-    pub fn keep_package(&mut self, location: String) {
-        self.package = Some(location);
+    /// Records the package folder this job owns. Only a full path is taken, since a
+    /// stored job with any other does not load: `false` leaves the job as it was. A
+    /// retry is a new job and starts with none.
+    #[must_use]
+    pub fn keep_package(&mut self, location: &str) -> bool {
+        let full = Path::new(location).is_absolute();
+        if full {
+            self.package = Some(location.to_owned());
+        }
+        full
     }
 
     pub fn started_at(&self) -> Option<SystemTime> {
