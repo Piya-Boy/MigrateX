@@ -16,8 +16,8 @@ use crate::domain::value_objects::check_results::{
     CheckStatus, ItemVerification, VerificationResult,
 };
 use crate::domain::value_objects::completion_state::CompletionState;
-use crate::migration::engine::git_files::{self, Incoming};
-use crate::migration::engine::restore::VariablePayload;
+use crate::migration::engine::git_files;
+use crate::migration::engine::restore::{VariablePayload, incoming};
 use crate::platform::abstraction::VariableStore;
 
 /// Verifies every item of `job` after restore. A variable restored as Completed or
@@ -67,14 +67,7 @@ pub fn verify(
 /// Compares the destination itself, not the restore's report, which says nothing of
 /// an item finished before a resume. `None` when the destination cannot be read.
 fn check_files(profile: &Path, files: &[ConfigFile]) -> Option<CheckStatus> {
-    let incoming: Vec<Incoming<'_>> = files
-        .iter()
-        .map(|file| Incoming {
-            path: file.path.as_str(),
-            bytes: &file.bytes,
-        })
-        .collect();
-    let found = git_files::inspect(profile, &incoming).ok()?;
+    let found = git_files::inspect(profile, &incoming(files)).ok()?;
     let missing = !found.created.is_empty() || !found.replaced.is_empty();
     Some(if missing || found.unchanged.is_empty() {
         CheckStatus::Failed

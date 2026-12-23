@@ -696,7 +696,7 @@ fn restore_variable(
 }
 
 /// Git's files as the writer takes them.
-fn incoming(files: &[ConfigFile]) -> Vec<Incoming<'_>> {
+pub(crate) fn incoming(files: &[ConfigFile]) -> Vec<Incoming<'_>> {
     files
         .iter()
         .map(|file| Incoming {
