@@ -2025,6 +2025,26 @@ mod tests {
     /// shows the empty state, whose Clear filters brings them back; a chevron opens and
     /// closes a row's steps; the effects follow the backups, WSL 2 and the guided items;
     /// the footer goes on to Conflicts, and the view starts over off the step.
+    /// With nothing rating risk, as in the local workspace, "High 0" would read as
+    /// "nothing is risky": the chips are not offered, and the column shows a dash.
+    #[test]
+    fn preview_offers_no_risk_filter_when_nothing_is_rated() {
+        let ws = preview_ws();
+        let mut state = ws.state().clone();
+        let chips = |state: &WorkspaceState| {
+            let s = preview_shapes(&mut approved(), state, PAGE);
+            texts(&s)
+                .iter()
+                .filter(|t| matches!(t.0.as_str(), "All" | "High" | "Medium" | "Low"))
+                .count()
+        };
+        assert!(chips(&state) >= 4);
+        for item in &mut state.items {
+            item.risk = None;
+        }
+        assert_eq!(chips(&state), 0);
+    }
+
     #[test]
     fn preview_controls() {
         use crate::application::services::workspace::{Decision, Risk};
