@@ -547,7 +547,10 @@ fn a_reset_registry_leaves_the_originals_and_their_ids_stay_taken() {
     let file = registry.lock().expect("lock").path().to_owned();
     fs::write(file, b"not the registry").expect("damaged");
 
-    *registry.lock().expect("lock") = BackupStore::reset(state.path()).expect("reset");
+    // The lock is held for the whole reset, as a caller must.
+    let mut held = registry.lock().expect("lock");
+    *held = BackupStore::reset(state.path()).expect("reset");
+    drop(held);
 
     assert!(entries(&registry).is_empty());
     assert_eq!(

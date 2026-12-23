@@ -6,7 +6,8 @@
 //! long it is kept, and when it was taken — never its contents. A job's originals
 //! are in a folder named after its id (`use_cases::back_up_restore`), so no more is
 //! needed to find them.
-//! Nothing here deletes anything: an expired backup is only offered for removal,
+//! No backup is deleted here ([`BackupStore::reset`] replaces only a damaged list
+//! and its key): an expired backup is only offered for removal,
 //! and the user confirms every removal (`SECURITY.md` §7.3).
 //!
 //! The file is sealed and written atomically like the queue state
@@ -148,11 +149,13 @@ impl BackupStore {
     }
 
     /// Replaces a damaged registry of `folder` with an empty one under a new key.
-    /// Only for damage: a file that cannot be read, or one a later version wrote,
-    /// is refused and left. Only on the user's confirmation, and nothing calls it
+    /// Only for damage: a file that cannot be read, or a list that names another
+    /// version, is refused and left. A later format of the sealed file or of the
+    /// key cannot be told from damage, and is replaced. Only on the user's confirmation, and nothing calls it
     /// by itself (`SECURITY.md` §7.3). The jobs' originals stay where they are,
     /// listed nowhere, so no retention period covers them any more. The caller
-    /// puts the returned store in place of its open one.
+    /// holds the lock of its shared store for the whole call and puts the returned
+    /// store in the old one's place.
     pub fn reset(folder: impl Into<PathBuf>) -> Result<Self, BackupStoreError> {
         let folder = folder.into();
         match Self::new(&folder).and_then(|mut store| store.load()) {
