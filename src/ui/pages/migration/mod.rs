@@ -5156,6 +5156,23 @@ mod tests {
         );
     }
 
+    /// Choices made before are dropped with the controls, so the summary describes the
+    /// one uncompressed folder that is written.
+    #[test]
+    fn a_real_workspace_summarizes_the_folder_that_is_written() {
+        let mut page = approved();
+        let mut ws = methods_ws();
+        ws.apply_recommended_methods();
+        let mut real = ws.state().clone();
+        real.simulated = false;
+        page.package.compression = package::Compression::Balanced;
+        page.package.structure = package::Structure::Split;
+        let ctx = ctx();
+        run_on(&ctx, route("package"), &mut page, PAGE, vec![], &real);
+        assert_eq!(page.package.structure, package::Structure::Single);
+        assert_eq!(page.package.compression, package::Compression::None);
+    }
+
     /// The summary follows the selection, the compression, and the structure.
     #[test]
     fn package_summary_follows_the_choices() {

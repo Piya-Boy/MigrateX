@@ -4004,8 +4004,21 @@ mod tests {
         }
         let secrets = "Include detected secrets";
         assert!(drawn.iter().any(|t| t.0 == secrets), "{drawn:?}");
+        // Nothing is compressed, so the item list does not speak of it.
+        shell.go(Route::new(Page::Migration, "items"));
+        for _ in 0..3 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        assert!(
+            drawn.iter().all(|t| !t.0.contains("compression")),
+            "{drawn:?}"
+        );
+        shell.go(Route::new(Page::Migration, "package"));
+        for _ in 0..3 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
         // The package is one uncompressed folder, whatever the sample offers.
-        for said in ["Single package file", "None (fastest)", "Splitting is not"] {
+        for said in ["One package folder", "None (fastest)", "Splitting is not"] {
             assert!(
                 drawn.iter().any(|t| t.0.contains(said)),
                 "{said}: {drawn:?}"

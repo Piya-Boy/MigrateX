@@ -69,6 +69,7 @@ pub(super) const KV_LABEL: f32 = 110.0;
 /// Bytes reserved for the passphrase before the buffer grows: growing would leave a copy
 /// that is not cleared. 1024 bytes hold 256 characters in any script (4 bytes at most).
 const DRAFT_CAPACITY: usize = 1024;
+const ONE_FOLDER: &str = "One package folder";
 const NO_SPLITTING: &str = "Splitting is not available yet.";
 /// `.split` of Structure parts: 4 GB.
 const PART_MB: f64 = 4096.0;
@@ -384,7 +385,10 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm, simulated: bool) -> bool {
         let mut field = |i: usize, ui: &mut Ui| {
             if i == 0 {
                 form::field(ui, &[Run::plain("Structure")], |ui| {
-                    let labels = STRUCTURES.map(|s| s.1);
+                    let mut labels = STRUCTURES.map(|s| s.1);
+                    if !simulated {
+                        labels[0] = ONE_FOLDER;
+                    }
                     form::select(
                         ui,
                         "pk-struct",
@@ -394,10 +398,12 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm, simulated: bool) -> bool {
                         None,
                         simulated,
                     );
-                    help(ui, STRUCTURES[structure].2, false);
-                    if !simulated {
-                        help(ui, NO_SPLITTING, false);
-                    }
+                    let note = if simulated {
+                        STRUCTURES[structure].2
+                    } else {
+                        NO_SPLITTING
+                    };
+                    help(ui, note, false);
                 });
             } else {
                 form::field(ui, &[Run::plain("Compression")], |ui| {

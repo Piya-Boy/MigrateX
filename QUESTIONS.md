@@ -10,7 +10,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 - Raised: 2026-12-23
 - Trigger: §4.1 (a crate that is not on the allowlist)
-- Blocks: the QR render named in the pairing row. Pairing by the 6-digit code is built and works without it.
+- Blocks: the QR render named in the pairing row. Pairing by the short code shown on both PCs is built and works without it.
 - Context: drawing a QR code needs a crate. None is on `dependency-allowlist.txt`. If approved, the loop researches and vets one first and names it here before adding it.
 - Question: (a) no QR code in Phase 1; or (b) approve researching one QR encoding crate?
 - Recommendation: (a). It adds a dependency for a second way to do what the code already does.
