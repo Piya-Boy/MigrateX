@@ -1431,6 +1431,8 @@ pub struct PackageRequest<'a> {
     pub include_secrets: bool,
     pub name: &'a str,
     pub passphrase: &'a str,
+    /// The Backup page's choices; `None` leaves the plan's defaults.
+    pub backup: Option<&'a BackupPolicy>,
 }
 
 /// The package validation of the wizard (`Validation.dc.html`, `sims.val`): manifest,
@@ -1633,6 +1635,7 @@ impl CatalogItem {
 
 /// The package's encryption parameters, and the passphrase generator, for the Package
 /// step (`infrastructure::security::package_crypto`).
+use crate::domain::entities::backup::BackupPolicy;
 pub use crate::infrastructure::security::package_crypto::{
     ARGON2_LANES, ARGON2_MEMORY_KIB, ARGON2_PASSES, MIN_PASSPHRASE_CHARS, generate_passphrase,
 };

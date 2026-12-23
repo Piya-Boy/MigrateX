@@ -8,10 +8,14 @@ use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::NOT_CHECKED;
 use super::package::{KV_LABEL, estimate, help, titled};
+use std::num::NonZeroU32;
+
 use super::{MigrationPage, destination_device, storage_device};
 use crate::application::services::workspace::{
     DeviceKind, DeviceSummary, WorkspaceState, active_conflicts, format_size,
 };
+use crate::domain::entities::backup::{BackupLocation, BackupPolicy, Retention};
+use crate::domain::entities::device::DeviceId;
 use crate::ui::components::badge::Tone;
 use crate::ui::components::{form, surface};
 use crate::ui::pages::{Confirmation, Intent, page_title};
@@ -96,6 +100,33 @@ impl Default for BackupForm {
             restore: true,
             location: Location::Destination,
             keep: 1,
+        }
+    }
+}
+
+impl BackupForm {
+    /// The choices as the plan carries them. A chosen place with no device keeps its
+    /// kind: it is never swapped for the destination.
+    pub(crate) fn policy(&self, ws: &WorkspaceState) -> BackupPolicy {
+        let on = |kind, none: &str| {
+            let id = storage_device(ws, kind).map_or(none, |d| d.id.as_str());
+            DeviceId::new(id).map_or(BackupLocation::Destination, BackupLocation::Storage)
+        };
+        let days = |days| NonZeroU32::new(days).map_or(Retention::UntilRemoved, Retention::Days);
+        BackupPolicy {
+            before_overwrite: self.overwrite,
+            restore_point: self.restore,
+            location: match self.location {
+                Location::Destination => BackupLocation::Destination,
+                Location::Ssd => on(DeviceKind::Drive, "external-drive"),
+                Location::Nas => on(DeviceKind::Server, "network-drive"),
+            },
+            retention: match self.keep {
+                0 => days(7),
+                2 => days(90),
+                3 => Retention::UntilRemoved,
+                _ => days(30),
+            },
         }
     }
 }
@@ -197,6 +228,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
     let places = places(page, ws);
     let estimate = estimate_of(&page.backup, ws);
     let form = &mut page.backup;
+    let before = *form;
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     page_title(ui, TITLE, &[Run::plain(SUBTITLE)]);
@@ -214,6 +246,10 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
         },
         |ui| estimate_card(ui, &estimate),
     );
+    // A validation run carries the choices it was started with.
+    if *form != before {
+        intent = Some(Intent::ResetValidation);
+    }
     intent
 }
 
