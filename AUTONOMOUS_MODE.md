@@ -338,3 +338,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A damaged backup registry can be reset without touching the originals (no UI yet) | Completed | merge of feat/reset-backup-registry
 2026-12-23 | Stripe, Slack and Anthropic secrets are detected in values | Completed | merge of feat/vendor-token-prefixes
 2026-12-23 | Diagnostics, Scanner, Package and Secrets texts claim only what real data backs; no preset store folder | Completed | merge of fix/local-unbacked-texts
+2026-12-23 | Clear scan cache makes the next scan read every area again | Completed | merge of fix/clear-scan-cache

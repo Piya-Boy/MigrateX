@@ -2610,6 +2610,9 @@ impl Workspace for SimulatedWorkspace {
         self.state.scan.completed = 0;
     }
 
+    // The sample keeps no snapshot to forget.
+    fn clear_scan_cache(&mut self) {}
+
     fn reset_scan(&mut self) {
         let scan = &mut self.state.scan;
         scan.status = RunStatus::Idle;

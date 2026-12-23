@@ -206,7 +206,8 @@ pub enum Intent {
     /// Put every setting back to the fixture (`resetAll`), once confirmed; the shell
     /// also turns the theme back to light and raises the mockup's toast.
     ResetSettings,
-    /// Clear scan cache (`clearCache`): a toast, nothing else.
+    /// Clear scan cache (`clearCache`): the next scan reads every area again, and a
+    /// toast says so.
     ClearScanCache,
     /// Show this Dashboard widget again or take it out (`dashVis`), from the Settings
     /// page's Dashboard card.
