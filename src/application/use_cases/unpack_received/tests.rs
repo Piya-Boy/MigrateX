@@ -112,7 +112,7 @@ fn a_sent_package_lands_in_the_receivers_store() {
             .expect("listener");
 
     let stream = File::open(&received.path).expect("packed");
-    send(address, client, stream, "Laptop", &Arc::default()).expect("sent");
+    send(address, client, stream, "Laptop", &Arc::default(), None).expect("sent");
     let started = Instant::now();
     let unpacked = loop {
         if let Some(finished) = listener.next_finished() {

@@ -8,10 +8,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
@@ -36,6 +37,9 @@ const CHUNK: usize = 64 * 1024;
 /// A cautious rate for the receiver to flush and hash the whole stream before it answers.
 const CHECK_BYTES_PER_SECOND: u64 = 20 * 1024 * 1024;
 const MAX_NAME: usize = 100;
+/// How far a capped send may run ahead after a slow moment, to make up for sleeps that
+/// overshoot.
+const PACE_SLACK: Duration = Duration::from_millis(50);
 /// The name handed to rustls. The pinned verifier never reads it.
 const PEER_NAME: &str = "migratex.transfer";
 
@@ -228,6 +232,30 @@ fn digest(from: &mut impl Read) -> io::Result<(u64, String)> {
     Ok((size, hex))
 }
 
+/// Spaces the data of a capped send. A stall earns no burst beyond [`PACE_SLACK`]: the
+/// cap is for a shared network, so it is not an average over the whole transfer.
+struct Pace {
+    bytes_per_second: f64,
+    due: Instant,
+}
+
+impl Pace {
+    fn new(mb_per_second: NonZeroU32, now: Instant) -> Self {
+        Self {
+            bytes_per_second: f64::from(mb_per_second.get()) * f64::from(1 << 20),
+            due: now,
+        }
+    }
+
+    /// How long to wait after sending `bytes` by `now`.
+    fn wait(&mut self, bytes: usize, now: Instant) -> Duration {
+        let earliest = now.checked_sub(PACE_SLACK).unwrap_or(now);
+        self.due =
+            self.due.max(earliest) + Duration::from_secs_f64(bytes as f64 / self.bytes_per_second);
+        self.due.saturating_duration_since(now)
+    }
+}
+
 /// A reader that ends once `cancel` is set: the hash of a large file takes long, and
 /// whoever stops the session waits for it.
 struct Cancellable<'a, R>(R, &'a AtomicBool);
@@ -251,15 +279,17 @@ fn file_digest(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
 /// whole, matching stream. A repeated call resumes where an interrupted one stopped.
 /// Setting `pause` ends the call with [`TransferError::Paused`], until the last data
 /// is sent: from there the call waits for the result, which a pause would lose.
+/// `limit` caps the data sent, in MB (1,048,576 bytes) a second.
 pub fn send(
     peer: SocketAddr,
     config: Arc<ClientConfig>,
     source: impl Read + Seek,
     name: &str,
     pause: &Arc<AtomicBool>,
+    limit: Option<NonZeroU32>,
 ) -> Result<(), TransferError> {
     let mut all_sent = false;
-    offer_and_send(peer, config, source, name, pause, &mut all_sent).map_err(|e| match e {
+    offer_and_send(peer, config, source, name, pause, limit, &mut all_sent).map_err(|e| match e {
         // The connection the pause ended. An answer from the receiver stands.
         TransferError::Io(_) if !all_sent && pause.load(Ordering::Relaxed) => TransferError::Paused,
         e => e,
@@ -272,6 +302,7 @@ fn offer_and_send(
     mut source: impl Read + Seek,
     name: &str,
     pause: &Arc<AtomicBool>,
+    limit: Option<NonZeroU32>,
     all_sent: &mut bool,
 ) -> Result<(), TransferError> {
     source.seek(SeekFrom::Start(0))?;
@@ -304,12 +335,17 @@ fn offer_and_send(
     source.seek(SeekFrom::Start(offset))?;
     let mut rest = source.take(size - offset);
     let mut buffer = vec![0; CHUNK];
+    let mut pace = limit.map(|limit| Pace::new(limit, Instant::now()));
     loop {
         let read = rest.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         write_frame(&mut tls, DATA, &buffer[..read])?;
+        if let Some(pace) = &mut pace {
+            // At most one chunk's time: 1/16 s at the lowest limit.
+            std::thread::sleep(pace.wait(read, Instant::now()));
+        }
     }
     if pause.load(Ordering::Relaxed) {
         return Err(TransferError::Paused);
@@ -592,6 +628,7 @@ mod tests {
             source(dir.path()),
             "Laptop",
             &Arc::default(),
+            None,
         )
         .expect("sent");
         let received = taken.join().expect("thread").expect("received");
@@ -615,6 +652,7 @@ mod tests {
                 source(dir.path()),
                 "Laptop",
                 &Arc::default(),
+                None,
             )
             .expect("sent");
             taken.join().expect("thread").expect("received");
@@ -646,10 +684,50 @@ mod tests {
             source(dir.path()),
             "Laptop",
             &Arc::default(),
+            None,
         )
         .expect("resumed");
         let received = taken.join().expect("thread").expect("received");
         assert_eq!(fs::read(received.path).expect("file"), contents());
+    }
+
+    #[test]
+    fn a_limit_spaces_the_data_and_a_stall_earns_no_burst() {
+        let start = Instant::now();
+        let mut pace = Pace::new(NonZeroU32::MIN, start);
+        let half = 1 << 19;
+        assert_eq!(pace.wait(half, start), Duration::from_millis(500));
+        // Sent on time: the next half takes half a second more.
+        let now = start + Duration::from_millis(500);
+        assert_eq!(pace.wait(half, now), Duration::from_millis(500));
+        // After a long stall only the slack is made up.
+        let later = start + Duration::from_secs(60);
+        assert_eq!(pace.wait(half, later), Duration::from_millis(450));
+    }
+
+    #[test]
+    fn a_capped_send_takes_at_least_as_long_as_the_cap_allows() {
+        let dir = tempfile::tempdir().expect("dir");
+        let into = tempfile::tempdir().expect("into");
+        let pair = pair();
+        let (address, taken) = receiving(&pair, into.path(), u64::MAX);
+        let started = Instant::now();
+        send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default(),
+            NonZeroU32::new(1),
+        )
+        .expect("sent");
+        let expected = contents().len() as f64 / f64::from(1 << 20);
+        assert!(
+            started.elapsed() >= Duration::from_secs_f64(expected * 0.9),
+            "{:?} for {expected} MB",
+            started.elapsed()
+        );
+        taken.join().expect("thread").expect("received");
     }
 
     #[test]
@@ -667,6 +745,7 @@ mod tests {
             source(dir.path()),
             "Laptop",
             &Arc::default(),
+            None,
         );
         assert!(matches!(sent, Err(TransferError::Corrupt)), "{sent:?}");
         assert!(matches!(
@@ -682,6 +761,7 @@ mod tests {
             source(dir.path()),
             "Laptop",
             &Arc::default(),
+            None,
         )
         .expect("clean");
         taken.join().expect("thread").expect("received");
@@ -695,6 +775,7 @@ mod tests {
             source(dir.path()),
             "Laptop",
             &Arc::default(),
+            None,
         )
         .expect("replaced");
         taken.join().expect("thread").expect("received");
@@ -724,6 +805,7 @@ mod tests {
                 source(dir.path()),
                 name,
                 &Arc::default(),
+                None,
             );
             assert!(
                 matches!(sent, Err(TransferError::Refused(r)) if r == why),
@@ -753,6 +835,7 @@ mod tests {
                 source(dir.path()),
                 "Laptop",
                 &Arc::default(),
+                None,
             );
             assert_eq!(sent.is_ok(), fits, "{free}: {sent:?}");
             assert_eq!(taken.join().expect("thread").is_ok(), fits);
@@ -916,7 +999,8 @@ mod tests {
                 pair.client.clone(),
                 source(dir.path()),
                 "x",
-                &Arc::default()
+                &Arc::default(),
+                None
             )
             .is_err()
         );
