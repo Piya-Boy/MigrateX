@@ -77,6 +77,7 @@ pub fn plan_migration(
         dependencies: Vec::new(),
         conflicts: Vec::new(),
         include_secrets: false,
+        backup: Default::default(),
     })
 }
 

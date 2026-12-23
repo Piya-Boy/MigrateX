@@ -127,6 +127,7 @@ mod tests {
             dependencies,
             conflicts: Vec::new(),
             include_secrets: false,
+            backup: Default::default(),
         }
     }
 

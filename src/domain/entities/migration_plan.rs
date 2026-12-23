@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::backup::BackupPolicy;
 use super::conflict::Conflict;
 use super::dependency::Dependency;
 use super::device::{ConnectionStatus, DestinationBlocker, Device, DeviceRole, TrustState};
@@ -54,6 +55,9 @@ pub struct MigrationPlan {
     /// user turns it on and confirms (`SECURITY.md` §7.2; the Package step's Secrets
     /// switch). While off, any such item not skipped blocks the plan.
     pub include_secrets: bool,
+    /// The backup settings the user approved. They travel with the job, so a resume
+    /// does not follow settings changed since.
+    pub backup: BackupPolicy,
 }
 
 impl MigrationPlan {
@@ -231,6 +235,7 @@ mod tests {
                 .expect("valid"),
             ],
             include_secrets: false,
+            backup: Default::default(),
         }
     }
 

@@ -1095,12 +1095,17 @@ pub(crate) mod tests {
             dependencies: Vec::new(),
             conflicts: Vec::new(),
             include_secrets: false,
+            backup: Default::default(),
         }
     }
 
     pub(crate) fn running(plan: MigrationPlan) -> MigrationJob {
-        let mut job = MigrationJob::new(JobId::new("j1").expect("id"), plan, &snapshot())
-            .expect("ready plan");
+        running_as("j1", plan)
+    }
+
+    pub(crate) fn running_as(id: &str, plan: MigrationPlan) -> MigrationJob {
+        let mut job =
+            MigrationJob::new(JobId::new(id).expect("id"), plan, &snapshot()).expect("ready plan");
         job.advance(JobState::Preparing, UNIX_EPOCH)
             .expect("allowed");
         job.advance(JobState::Running, UNIX_EPOCH).expect("allowed");

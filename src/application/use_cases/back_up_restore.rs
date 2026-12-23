@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use crate::application::services::backup_registry::{BackupStore, StoredBackup};
-use crate::domain::entities::backup::{Backup, BackupLocation, BackupPolicy};
-use crate::domain::entities::migration_job::JobId;
+use crate::domain::entities::backup::{Backup, BackupLocation};
+use crate::domain::entities::migration_job::MigrationJob;
 use crate::migration::engine::git_files::Original;
 use crate::migration::engine::git_originals::Originals;
 
@@ -52,10 +52,11 @@ impl<'a> RestoreBackup<'a> {
     pub fn new(
         registry: &'a Mutex<BackupStore>,
         state_folder: &Path,
-        job: &JobId,
-        policy: &BackupPolicy,
+        job: &MigrationJob,
         at: SystemTime,
     ) -> Result<Self, BackupRefused> {
+        let policy = &job.plan().backup;
+        let job = job.id();
         if policy.before_overwrite && policy.location != BackupLocation::Destination {
             return Err(BackupRefused::Storage);
         }

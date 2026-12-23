@@ -6,6 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::*;
 use crate::application::use_cases::resume_restore::{ResumeInputs, resume_restore};
+use crate::domain::entities::backup::BackupPolicy;
 use crate::domain::entities::backup::Retention;
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::device::DeviceId;
@@ -18,8 +19,11 @@ fn registry(folder: &Path) -> Mutex<BackupStore> {
     Mutex::new(BackupStore::new(folder).expect("store"))
 }
 
-fn job_id(id: &str) -> JobId {
-    JobId::new(id).expect("id")
+/// A running job under `id`, with `policy` approved.
+fn job(id: &str, policy: BackupPolicy) -> MigrationJob {
+    let mut plan = crate::migration::engine::restore::tests::plan();
+    plan.backup = policy;
+    crate::migration::engine::restore::tests::running_as(id, plan)
 }
 
 fn backup<'a>(
@@ -27,8 +31,8 @@ fn backup<'a>(
     folder: &Path,
     id: &str,
 ) -> Result<RestoreBackup<'a>, BackupRefused> {
-    let policy = BackupPolicy::default();
-    RestoreBackup::new(registry, folder, &job_id(id), &policy, UNIX_EPOCH)
+    let job = job(id, BackupPolicy::default());
+    RestoreBackup::new(registry, folder, &job, UNIX_EPOCH)
 }
 
 fn entries(registry: &Mutex<BackupStore>) -> Vec<StoredBackup> {
@@ -72,8 +76,8 @@ fn each_job_is_registered_once_with_its_first_time_and_retention() {
         ..BackupPolicy::default()
     };
     let later = UNIX_EPOCH + Duration::from_secs(9);
-    let mut again = RestoreBackup::new(&registry, state.path(), &job_id("MX-1"), &policy, later)
-        .expect("backup");
+    let mut again =
+        RestoreBackup::new(&registry, state.path(), &job("MX-1", policy), later).expect("backup");
     again.keep(original(".gitconfig", "z")).expect("kept");
 
     let listed = entries(&registry);
@@ -137,13 +141,7 @@ fn what_cannot_be_kept_safely_is_refused() {
         location: BackupLocation::Storage(DeviceId::new("ssd").expect("id")),
         ..BackupPolicy::default()
     };
-    let refused = RestoreBackup::new(
-        &registry,
-        state.path(),
-        &job_id("j1"),
-        &elsewhere,
-        UNIX_EPOCH,
-    );
+    let refused = RestoreBackup::new(&registry, state.path(), &job("j1", elsewhere), UNIX_EPOCH);
     assert_eq!(refused.err(), Some(BackupRefused::Storage));
 }
 
@@ -155,8 +153,8 @@ fn backups_turned_off_keep_and_list_nothing() {
         before_overwrite: false,
         ..BackupPolicy::default()
     };
-    let mut backup = RestoreBackup::new(&registry, state.path(), &job_id("j1"), &off, UNIX_EPOCH)
-        .expect("backup");
+    let mut backup =
+        RestoreBackup::new(&registry, state.path(), &job("j1", off), UNIX_EPOCH).expect("backup");
     backup
         .keep(original(".gitconfig", "a"))
         .expect("nothing to do");

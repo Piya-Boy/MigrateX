@@ -150,6 +150,7 @@ pub(super) mod tests {
             dependencies: vec![dep],
             conflicts: vec![],
             include_secrets: false,
+            backup: Default::default(),
         };
         let mut job = MigrationJob::new(
             JobId::new("MX-1").expect("valid id"),
