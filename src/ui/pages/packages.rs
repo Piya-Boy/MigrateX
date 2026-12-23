@@ -91,6 +91,9 @@ const EXPORT_TO: [&str; 3] = ["SAMSUNG-T7 (E:)", "NAS-DS920 share", "Choose a fo
 /// The caption beside Export package (`t-cap`).
 const EXPORT_NOTE: &str = "The package stays encrypted. The passphrase is never \
      exported.";
+/// A real package encrypts only its secrets, so "stays encrypted" would be false.
+const REAL_EXPORT_NOTE: &str = "The package is copied as it is stored: only its \
+     secrets are encrypted. The passphrase is never exported.";
 /// The drawer's callouts, by validation (`dr.note`).
 const VALID_NOTE: &str = "Integrity and encryption header verified. Re-checked \
      automatically for each new destination.";
@@ -363,23 +366,13 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
                                             *intent = Some(Intent::ValidatePackage(pkg.id.clone()));
                                         }
                                     });
-                                    // Nothing writes an export of a real package yet.
-                                    let export = ui
-                                        .add_enabled_ui(ws.simulated, |ui| {
-                                            let title = if ws.simulated {
-                                                "Export"
-                                            } else {
-                                                "Export \u{b7} Not available yet"
-                                            };
-                                            button::named_icon_button(
-                                                ui,
-                                                Icon::Upload,
-                                                ACTION_ICON,
-                                                &format!("Export {}", pkg.name),
-                                                title,
-                                            )
-                                        })
-                                        .inner;
+                                    let export = button::named_icon_button(
+                                        ui,
+                                        Icon::Upload,
+                                        ACTION_ICON,
+                                        &format!("Export {}", pkg.name),
+                                        "Export",
+                                    );
                                     if export.clicked() {
                                         to_export = ws.packages.iter().position(|q| q.id == pkg.id);
                                     }
@@ -576,7 +569,7 @@ fn export_tab(
                     if Button::new("Export package")
                         .icon(Icon::Upload, BUTTON_ICON)
                         .primary()
-                        .enabled(!none && ws.simulated)
+                        .enabled(!none)
                         .show(ui)
                         .clicked()
                         && let Some(pkg) = ws.packages.get(view.export_pkg)
@@ -590,7 +583,7 @@ fn export_tab(
                     let note = if ws.simulated {
                         EXPORT_NOTE
                     } else {
-                        "Not available yet."
+                        REAL_EXPORT_NOTE
                     };
                     text::text(ui, typography::T_CAP, p.text3, note);
                 });
@@ -1195,28 +1188,20 @@ mod tests {
         assert!(view.open.is_none(), "validating closed the drawer");
     }
 
-    /// Nothing exports a real package yet, so the controls say so and do nothing.
+    /// A real package's export says what stays encrypted, and its drawer describes
+    /// only what was checked.
     #[test]
-    fn export_is_off_for_real_packages() {
+    fn real_packages_are_described_as_they_are() {
         let ws = ws();
         let mut state = ws.state().clone();
         state.simulated = false;
-        let view = &mut PackagesView::default();
-        let squares: Vec<Rect> = rects(&shapes(view, &state))
-            .into_iter()
-            .map(|r| r.rect)
-            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.top() > 120.0 && r.width() <= 40.0)
-            .collect();
-        for square in squares {
-            click(view, &state, square.center());
-            assert_eq!(view.tab, 0, "no jump to the Export tab");
-        }
-        view.tab = 2;
-        assert!(
-            texts_of(view, &state)
-                .iter()
-                .any(|t| t == "Not available yet.")
-        );
+        let view = &mut PackagesView {
+            tab: 2,
+            ..PackagesView::default()
+        };
+        let texts = texts_of(view, &state);
+        assert!(texts.iter().any(|t| t == REAL_EXPORT_NOTE));
+        assert!(!texts.iter().any(|t| t == EXPORT_NOTE));
         let failed = state
             .packages
             .iter()

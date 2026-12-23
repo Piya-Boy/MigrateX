@@ -31,6 +31,13 @@ impl PlatformAdapter for WindowsAdapter {
         system::computer_name()
     }
 
+    fn choose_folder(&self, title: &str) -> Result<Option<PathBuf>, PlatformError> {
+        system::choose_folder(title).map_err(|message| PlatformError::Failed {
+            capability: PlatformCapability::ChooseFolder,
+            message,
+        })
+    }
+
     /// All three are supported. Diagnostics that cannot detect a field leave it `None`
     /// (`DeviceCapabilities`), which is not the same as unsupported.
     fn supports(&self, capability: PlatformCapability) -> bool {
@@ -39,6 +46,7 @@ impl PlatformAdapter for WindowsAdapter {
             | PlatformCapability::InspectEnvironment
             | PlatformCapability::CollectDiagnostics
             | PlatformCapability::MeasureFreeSpace
+            | PlatformCapability::ChooseFolder
             | PlatformCapability::LocateDataFolder
             | PlatformCapability::LocateDocumentsFolder
             | PlatformCapability::LocalTime

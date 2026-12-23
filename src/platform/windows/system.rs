@@ -1,7 +1,8 @@
 //! System information through `windows-sys`: physical memory, fixed drives, display
 //! adapters, the documents folder, and local time. One of the files allowed to contain `unsafe` code (ADR 0003,
 //! amended). Every call here only queries (`SPEC.md` §6), except the one broadcast
-//! that tells running programs the environment changed after a restore (ADR 0005).
+//! that tells running programs the environment changed after a restore (ADR 0005),
+//! and the folder dialog, which asks the user.
 #![expect(
     unsafe_code,
     reason = "Win32 system information calls through windows-sys (ADR 0003)"
@@ -18,7 +19,9 @@ use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
 };
-use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
@@ -28,9 +31,12 @@ use windows_sys::Win32::System::Time::{
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use crate::platform::abstraction::LocalTime;
-use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{
+    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, FOLDERID_Documents, GPFIDL_DEFAULT,
+    SHBrowseForFolderW, SHGetKnownFolderPath, SHGetPathFromIDListEx,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    GetForegroundWindow, HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 
 /// Installed physical memory in bytes (`MEMORYSTATUSEX::ullTotalPhys`). `None` if the
@@ -44,6 +50,52 @@ pub fn total_memory_bytes() -> Option<u64> {
     // its size, as the API requires.
     let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
     (ok != 0).then_some(status.ullTotalPhys)
+}
+
+/// The longest path Windows allows, in UTF-16 units with the NUL.
+const LONG_PATH: usize = 32_768;
+
+/// The system's folder dialog, on the calling thread, which waits for the user. `None`
+/// when the user cancels, or picks something that is not a folder on a drive or share.
+/// `SHBrowseForFolderW` rather than `IFileDialog`: the latter is a COM interface, which
+/// `windows-sys` does not offer.
+pub fn choose_folder(title: &str) -> Result<Option<PathBuf>, String> {
+    // SAFETY: no reserved pointer. The new dialog style needs a single-threaded
+    // apartment, so this fails on a thread that joined the multithreaded one.
+    let started = unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    if started < 0 {
+        return Err(format!("the folder dialog cannot start ({started:#010x})"));
+    }
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let mut name = [0u16; 260];
+    let ask = BROWSEINFOW {
+        // The window the user just used, so the dialog does not open behind it.
+        // SAFETY: the call has no preconditions.
+        hwndOwner: unsafe { GetForegroundWindow() },
+        pszDisplayName: name.as_mut_ptr(),
+        lpszTitle: title.as_ptr(),
+        ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS,
+        ..BROWSEINFOW::default()
+    };
+    // SAFETY: `ask` points at buffers that outlive the call; `name` holds MAX_PATH
+    // units, as the API assumes.
+    let picked = unsafe { SHBrowseForFolderW(&ask) };
+    let folder = (!picked.is_null())
+        .then(|| {
+            let mut path = vec![0u16; LONG_PATH];
+            // SAFETY: `picked` came from the dialog; the buffer and its length match.
+            let ok = unsafe {
+                SHGetPathFromIDListEx(picked, path.as_mut_ptr(), LONG_PATH as u32, GPFIDL_DEFAULT)
+            };
+            // SAFETY: the dialog allocated the list and says to free it this way.
+            unsafe { CoTaskMemFree(picked.cast()) };
+            let length = path.iter().position(|&c| c == 0)?;
+            (ok != 0 && length > 0).then(|| OsString::from_wide(&path[..length]).into())
+        })
+        .flatten();
+    // SAFETY: pairs the successful CoInitializeEx above.
+    unsafe { CoUninitialize() };
+    Ok(folder)
 }
 
 /// The current user's documents folder (`SHGetKnownFolderPath`), which may be

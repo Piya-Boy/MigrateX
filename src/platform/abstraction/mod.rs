@@ -46,6 +46,8 @@ pub enum PlatformCapability {
     LocalTime,
     /// The user's profile folder, under which configuration files are read.
     LocateProfileFolder,
+    /// Asking the user to pick a folder, with the system's dialog.
+    ChooseFolder,
 }
 
 /// Why a platform operation did not produce a result.
@@ -130,6 +132,12 @@ pub trait PlatformAdapter: Send + Sync {
     /// text, to be cleaned before it is shown. `None` when the platform cannot say.
     fn computer_name(&self) -> Option<String> {
         None
+    }
+
+    /// Asks the user to pick a folder, with the system's own dialog, and waits for the
+    /// answer: never call it on the UI thread. `None` when the user cancels.
+    fn choose_folder(&self, _title: &str) -> Result<Option<PathBuf>, PlatformError> {
+        Err(PlatformError::Unsupported(PlatformCapability::ChooseFolder))
     }
 
     /// The folder this installation keeps its own state in. This names the folder
@@ -230,6 +238,8 @@ pub mod fixture {
         pub profile: Option<UserProfile>,
         /// The computer's name, `THIS-PC` when a test names none.
         pub name: Option<String>,
+        /// What the user picks in the folder dialog; `None` cancels.
+        pub folder: Option<PathBuf>,
     }
 
     impl FixtureAdapter {
@@ -242,6 +252,10 @@ pub mod fixture {
     }
 
     impl PlatformAdapter for FixtureAdapter {
+        fn choose_folder(&self, _: &str) -> Result<Option<PathBuf>, PlatformError> {
+            Ok(self.folder.clone())
+        }
+
         fn computer_name(&self) -> Option<String> {
             Some(self.name.clone().unwrap_or_else(|| "THIS-PC".to_owned()))
         }
@@ -258,6 +272,7 @@ pub mod fixture {
                 // Uses the trait's default: tests name their own folders.
                 PlatformCapability::LocateDataFolder => false,
                 PlatformCapability::LocateProfileFolder => self.profile.is_some(),
+                PlatformCapability::ChooseFolder => true,
             }
         }
 

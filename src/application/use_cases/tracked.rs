@@ -68,7 +68,8 @@ impl PlatformAdapter for Tracked {
             | PlatformCapability::LocateDocumentsFolder
             | PlatformCapability::LocalTime
             | PlatformCapability::LocateProfileFolder
-            | PlatformCapability::LocateDataFolder => false,
+            | PlatformCapability::LocateDataFolder
+            | PlatformCapability::ChooseFolder => false,
         }
     }
 
