@@ -3,11 +3,11 @@
 //! the app took and their retention survive a restart (`SPEC.md` §9).
 //!
 //! The registry records what a backup is — which job took it, where it lives, how
-//! long it is kept, and when it was taken — never its contents. Backing up the
-//! destination's files themselves needs the file executor; the slice that lands
-//! them adds the content metadata and bumps the file version. Nothing here deletes
-//! anything: an expired backup is only offered for removal, and the user confirms
-//! every removal (`SECURITY.md` §7.3).
+//! long it is kept, and when it was taken — never its contents. A job's originals
+//! are in a folder named after its id (`use_cases::back_up_restore`), so no more is
+//! needed to find them.
+//! Nothing here deletes anything: an expired backup is only offered for removal,
+//! and the user confirms every removal (`SECURITY.md` §7.3).
 //!
 //! The file is sealed and written atomically like the queue state
 //! (`jobs::persistence`): AES-256-GCM under a locally generated key file beside the
