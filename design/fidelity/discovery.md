@@ -6,7 +6,8 @@ Measured 2026-12-22 with `board_probe.py Discovery.dc.html 1176`, one `sims.disc
 |---|---|
 | Idle, scanning, finished, all handled | Matches |
 | Pair dialog, measured from its own corner | Matches |
-| Narrow page (672), Dark theme | Not measured |
+| Narrow page (672) | Not measured (the found hosts need a finished scan) |
+| Dark theme: the theme picks colors only (`README.md`) | Same layout |
 | Screenshots, Light and Dark | Pending |
 | "Allow this PC to be found" switch | Not in the mockup (Q-021, approved 2026-12-22): at the right of the status card's title row, so no measured box moves |
 | Incoming pairing request dialog | Not in the mockup: the pair dialog's form, shown by the shell on any page (Q-021) |

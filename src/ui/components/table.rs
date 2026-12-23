@@ -9,8 +9,8 @@
 //! element makes (`design/fidelity/components.md`, Table).
 
 use eframe::egui::{
-    Align, Color32, CursorIcon, Layout, Rect, Response, Sense, Stroke, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Align, Color32, CursorIcon, Layout, Rect, Response, ScrollArea, Sense, Stroke, Ui, UiBuilder,
+    Vec2, pos2, vec2,
 };
 
 use super::badge::{Tone, badge};
@@ -231,7 +231,23 @@ impl<'a> Table<'a> {
         self
     }
 
+    /// A table wider than its container scrolls inside it (`.tw{overflow-x:auto}`).
     pub fn show(
+        self,
+        ui: &mut Ui,
+        head: impl FnMut(&mut Ui, usize),
+        cell: impl FnMut(&mut Ui, usize, usize),
+    ) -> Response {
+        // Its own id, so two tables in one place scroll apart.
+        let salt = ui.next_auto_id();
+        ScrollArea::horizontal()
+            .id_salt(salt)
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.paint(ui, head, cell))
+            .inner
+    }
+
+    fn paint(
         self,
         ui: &mut Ui,
         mut head: impl FnMut(&mut Ui, usize),

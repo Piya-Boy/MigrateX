@@ -2,7 +2,7 @@
 //! by role, as a table or as cards, with connect, diagnostics and remove-trust actions
 //! and the Add device form.
 
-use eframe::egui::{Align, Id, Layout, Rect, ScrollArea, Ui, UiBuilder, Vec2, vec2};
+use eframe::egui::{Align, Id, Layout, Rect, Ui, UiBuilder, Vec2, vec2};
 
 use crate::application::services::device_registry::parse_manual_address;
 use crate::application::services::workspace::{
@@ -285,144 +285,138 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
     let mut sorted = None;
     surface::card(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        // `.tw{overflow-x:auto}`: a table wider than the card scrolls inside it.
-        ScrollArea::horizontal()
-            .id_salt("devices-table")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                Table::new(&COLUMNS, list.len()).show(
-                    ui,
-                    |ui, c| match c {
-                        0 => {
-                            if table::th_sort(ui, "Device", Some(sort_icon(view, 0))).clicked() {
-                                sorted = Some(sort_by(view, 0));
-                            }
-                        }
-                        4 => {
-                            if table::th_sort(ui, "Status", Some(sort_icon(view, 1))).clicked() {
-                                sorted = Some(sort_by(view, 1));
-                            }
-                        }
-                        1 => {
-                            table::th(ui, "Role");
-                        }
-                        2 => {
-                            table::th(ui, "Connection");
-                        }
-                        3 => {
-                            table::th(ui, "Address");
-                        }
-                        5 => {
-                            table::th(ui, "Agent");
-                        }
-                        6 => {
-                            table::th(ui, "Last seen");
-                        }
-                        _ => {}
-                    },
-                    |ui, r, c| {
-                        let d = list[r];
-                        match c {
-                            0 => {
-                                // `.row` centers the tile on the name and caption,
-                                // however many lines they wrap to: they go first.
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 0.0;
-                                    let start = ui.cursor().min;
-                                    ui.add_space(TILE + DEVICE_GAP);
-                                    let column = ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                        if table::row_button(ui, &d.name, 13.0, 600.0).clicked() {
-                                            intent = Some(Intent::OpenDevice(d.id.clone()));
-                                        }
-                                        text::text(ui, typography::T_CAP, p.text3, &d.os);
-                                    });
-                                    let height = column.response.rect.height();
-                                    let tile = Rect::from_min_size(
-                                        start + vec2(0.0, (height - TILE) / 2.0),
-                                        Vec2::splat(TILE),
-                                    );
-                                    let mut child = ui.new_child(UiBuilder::new().max_rect(tile));
-                                    surface::ico(
-                                        &mut child,
-                                        Tone::Neutral,
-                                        device_icon(d.kind),
-                                        TILE,
-                                        TILE_ICON,
-                                    );
-                                });
-                            }
-                            1 => {
-                                table::td(ui, p.text, d.role.label());
-                            }
-                            2 => {
-                                table::td_badge(ui, Tone::Neutral, None, &d.connection);
-                            }
-                            3 => {
-                                table::td_mono(ui, &d.address);
-                            }
-                            4 => {
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), CELL_LINE),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = DOT_GAP;
-                                        badge::dot(ui, status_tone(d.online));
-                                        text::text(
-                                            ui,
-                                            typography::T_BODY13,
-                                            p.text,
-                                            status_label(d.online),
-                                        );
-                                    },
+        Table::new(&COLUMNS, list.len()).show(
+            ui,
+            |ui, c| match c {
+                0 => {
+                    if table::th_sort(ui, "Device", Some(sort_icon(view, 0))).clicked() {
+                        sorted = Some(sort_by(view, 0));
+                    }
+                }
+                4 => {
+                    if table::th_sort(ui, "Status", Some(sort_icon(view, 1))).clicked() {
+                        sorted = Some(sort_by(view, 1));
+                    }
+                }
+                1 => {
+                    table::th(ui, "Role");
+                }
+                2 => {
+                    table::th(ui, "Connection");
+                }
+                3 => {
+                    table::th(ui, "Address");
+                }
+                5 => {
+                    table::th(ui, "Agent");
+                }
+                6 => {
+                    table::th(ui, "Last seen");
+                }
+                _ => {}
+            },
+            |ui, r, c| {
+                let d = list[r];
+                match c {
+                    0 => {
+                        // `.row` centers the tile on the name and caption,
+                        // however many lines they wrap to: they go first.
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let start = ui.cursor().min;
+                            ui.add_space(TILE + DEVICE_GAP);
+                            let column = ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                if table::row_button(ui, &d.name, 13.0, 600.0).clicked() {
+                                    intent = Some(Intent::OpenDevice(d.id.clone()));
+                                }
+                                text::text(ui, typography::T_CAP, p.text3, &d.os);
+                            });
+                            let height = column.response.rect.height();
+                            let tile = Rect::from_min_size(
+                                start + vec2(0.0, (height - TILE) / 2.0),
+                                Vec2::splat(TILE),
+                            );
+                            let mut child = ui.new_child(UiBuilder::new().max_rect(tile));
+                            surface::ico(
+                                &mut child,
+                                Tone::Neutral,
+                                device_icon(d.kind),
+                                TILE,
+                                TILE_ICON,
+                            );
+                        });
+                    }
+                    1 => {
+                        table::td(ui, p.text, d.role.label());
+                    }
+                    2 => {
+                        table::td_badge(ui, Tone::Neutral, None, &d.connection);
+                    }
+                    3 => {
+                        table::td_mono(ui, &d.address);
+                    }
+                    4 => {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), CELL_LINE),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = DOT_GAP;
+                                badge::dot(ui, status_tone(d.online));
+                                text::text(
+                                    ui,
+                                    typography::T_BODY13,
+                                    p.text,
+                                    status_label(d.online),
                                 );
-                            }
-                            5 => {
-                                table::td(ui, p.text2, &d.agent);
-                            }
-                            6 => {
-                                table::td(ui, p.text2, &d.seen);
-                            }
-                            _ => {
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), ACTIONS_LINE),
-                                    Layout::left_to_right(Align::Min),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        if small_ghost(ui, toggle_label(d.online)).clicked() {
-                                            intent = Some(Intent::ToggleDevice(d.id.clone()));
-                                        }
-                                        if button::named_icon_button(
-                                            ui,
-                                            Icon::Activity,
-                                            ICON,
-                                            &format!("Diagnostics for {}", d.name),
-                                            "Diagnostics",
-                                        )
-                                        .clicked()
-                                        {
-                                            intent = Some(Intent::OpenDiagnostics(d.id.clone()));
-                                        }
-                                        if button::named_icon_button(
-                                            ui,
-                                            Icon::Trash,
-                                            ICON,
-                                            &format!("Remove trust for {}", d.name),
-                                            "Remove trust",
-                                        )
-                                        .clicked()
-                                        {
-                                            intent = Some(Intent::Confirm(
-                                                Confirmation::RemoveTrust(d.id.clone()),
-                                            ));
-                                        }
-                                    },
-                                );
-                            }
-                        }
-                    },
-                );
-            });
+                            },
+                        );
+                    }
+                    5 => {
+                        table::td(ui, p.text2, &d.agent);
+                    }
+                    6 => {
+                        table::td(ui, p.text2, &d.seen);
+                    }
+                    _ => {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), ACTIONS_LINE),
+                            Layout::left_to_right(Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if small_ghost(ui, toggle_label(d.online)).clicked() {
+                                    intent = Some(Intent::ToggleDevice(d.id.clone()));
+                                }
+                                if button::named_icon_button(
+                                    ui,
+                                    Icon::Activity,
+                                    ICON,
+                                    &format!("Diagnostics for {}", d.name),
+                                    "Diagnostics",
+                                )
+                                .clicked()
+                                {
+                                    intent = Some(Intent::OpenDiagnostics(d.id.clone()));
+                                }
+                                if button::named_icon_button(
+                                    ui,
+                                    Icon::Trash,
+                                    ICON,
+                                    &format!("Remove trust for {}", d.name),
+                                    "Remove trust",
+                                )
+                                .clicked()
+                                {
+                                    intent = Some(Intent::Confirm(Confirmation::RemoveTrust(
+                                        d.id.clone(),
+                                    )));
+                                }
+                            },
+                        );
+                    }
+                }
+            },
+        );
         if list.is_empty() {
             surface::empty(
                 ui,

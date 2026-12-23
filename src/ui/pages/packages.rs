@@ -753,7 +753,17 @@ mod tests {
         ws: &WorkspaceState,
         events: Vec<eframe::egui::Event>,
     ) -> (FullOutput, Option<Intent>) {
-        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 3000.0));
+        run_at(ctx, view, ws, PAGE, events)
+    }
+
+    fn run_at(
+        ctx: &Context,
+        view: &mut PackagesView,
+        ws: &WorkspaceState,
+        width: f32,
+        events: Vec<eframe::egui::Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width + 312.0, 3000.0));
         let input = RawInput {
             screen_rect: Some(window),
             events,
@@ -763,10 +773,10 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let mut col = ui.new_child(
                 UiBuilder::new()
-                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 3000.0)))
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 3000.0)))
                     .layout(Layout::top_down(Align::Min)),
             );
-            col.set_width(PAGE);
+            col.set_width(width);
             intent = show(&mut col, view, ws);
         });
         out.textures_delta.clear();
@@ -1266,6 +1276,35 @@ mod tests {
                     .all(|(a, e)| (a - e).abs() <= 0.1)
             });
             assert!(found, "{what}: no rect {want:?}");
+        }
+    }
+
+    /// Edge at the narrow page (`board_probe.py Packages.dc.html 696`): the table
+    /// scrolls inside its card, which stays as wide as the page.
+    #[test]
+    fn narrow_library_matches_edge() {
+        let ws = ws();
+        let (ctx, view) = (ctx(), &mut PackagesView::default());
+        run_at(&ctx, view, ws.state(), 672.0, vec![]);
+        let (out, _) = run_at(&ctx, view, ws.state(), 672.0, vec![]);
+        let s: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        let boxes: Vec<Rect> = rects(&s).into_iter().map(|r| r.rect).collect();
+        for [x, y, w, h] in [
+            [0.0, 88.0, 86.66, 32.0],
+            [94.66, 88.0, 130.89, 32.0],
+            [0.0, 196.0, 260.0, 32.0],
+            [268.0, 199.0, 49.63, 26.0],
+            [496.13, 199.0, 68.39, 26.0],
+            [0.0, 248.0, 672.0, 492.0],
+        ] {
+            let want = Rect::from_min_size(pos2(x, y), vec2(w, h));
+            assert!(
+                boxes
+                    .iter()
+                    .any(|b| (b.min - want.min).abs().max_elem() <= 0.1
+                        && (b.max - want.max).abs().max_elem() <= 0.1),
+                "no rect {want:?}"
+            );
         }
     }
 
