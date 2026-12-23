@@ -301,11 +301,27 @@ Each blocks only the part named; the rest of its row continues.
 - Q-024 (2026-12-23): when this computer may ask paired devices whether they are there (item 16, showing them Online).
 - Q-025 (2026-12-23): where the user chooses to receive a package (item 11, starting the transfer listener from the app).
 - Q-026 (2026-12-23): where the receiving computer approves and runs a restore (item 13, restoring a package from the app).
+- Q-033 (2026-12-23): whether Start may be enabled while dependencies are not checked (item 16).
+- Q-032 (2026-12-23): approving a finding that could not be read again (item 16).
 - Q-030 (2026-12-23): where a plugin comes from and how it is checked (item 15, the install step).
 - Q-031 (2026-12-23): where the user resets a damaged backup list (item 13).
 - Q-028 (2026-12-23): where the user changes a paired device's role (item 16, switching the app to the local workspace).
 - Q-029 (2026-12-23): whether pairing shows a QR code (item 4, needs a crate).
 - Q-027 (2026-12-23): "<name>, encrypted" on Final Confirmation and the Package step's "Data size" (item 16, enabling Start).
+
+What each unfinished row waits for (checked 2026-12-23):
+
+| Row | Waits for |
+|---|---|
+| Pairing and certificate authentication | Q-029 (QR code), Q-024 (connection monitoring) |
+| Destination status | Q-026: whether the destination is checked there or through an agent |
+| Installation outcomes | Dependency detection, which is Deferred; nothing offers an installing method |
+| LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit | Q-025; sending starts from a job, so also Q-027 and Q-033; a timing between two computers needs a second PC |
+| Other methods | Q-026 |
+| Runtime host and protocol | Q-030. A plugin's container profile is removed when its process ends; one left by a crash is removed by the uninstall step, which needs an install step |
+| Local workspace: announcing, pairing, connection status | Q-024, Q-028 |
+| Jobs, packages and reports in the local workspace | Q-026, Q-027, Q-032, Q-033 |
+| Switch the app to the local workspace | The rows above |
 
 Before Q-019, the owner answered Q-004 to Q-018 on 2026-12-15 (all under `QUESTIONS.md` > Resolved). The answers changed these rows: PDF report export is Deferred, the plugin runtime host is Pending, license notices are Pending, the pairing session is unblocked, and item 16's real-data wiring is unblocked.
 
