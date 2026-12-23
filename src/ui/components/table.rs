@@ -238,24 +238,26 @@ impl<'a> Table<'a> {
         head: impl FnMut(&mut Ui, usize),
         cell: impl FnMut(&mut Ui, usize, usize),
     ) -> Response {
+        // Read outside: inside the scroll area it is rounded up to a whole pixel.
+        let total = ui.available_width();
         // Its own id, so two tables in one place scroll apart.
         let salt = ui.next_auto_id();
         ScrollArea::horizontal()
             .id_salt(salt)
             .auto_shrink([false, true])
-            .show(ui, |ui| self.paint(ui, head, cell))
+            .show(ui, |ui| self.paint(ui, total, head, cell))
             .inner
     }
 
     fn paint(
         self,
         ui: &mut Ui,
+        total: f32,
         mut head: impl FnMut(&mut Ui, usize),
         mut cell: impl FnMut(&mut Ui, usize, usize),
     ) -> Response {
         let n = self.cols.len();
         let frame = if self.bordered { BORDER } else { 0.0 };
-        let total = ui.available_width();
         let inner = total - 2.0 * frame;
         // Max-content of every cell; row 0 is the header.
         let mut sizes: Vec<Vec<Vec2>> = Vec::with_capacity(self.rows + 1);
@@ -555,6 +557,24 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Inside the scroll area egui rounds the width up to a whole pixel: a table that
+    /// took it would be a sliver wider than its container and scroll.
+    #[test]
+    fn a_table_is_as_wide_as_a_container_of_a_fraction() {
+        let narrow = WIDTH - 0.34375;
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx, ThemePreference::Light);
+        let mut width = 0.0;
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            ui.allocate_ui_with_layout(vec2(narrow, 0.0), Layout::top_down(Align::Min), |ui| {
+                let shown = Table::new(&[Col::AUTO], 0).show(ui, |_, _| {}, |_, _, _| {});
+                width = shown.rect.width();
+            });
+        });
+        output.textures_delta.clear();
+        assert_eq!(width, narrow);
     }
 
     #[test]
