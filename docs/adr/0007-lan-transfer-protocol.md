@@ -40,6 +40,9 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 
 - `ok` means the stream arrived, not that it was unpacked. The source does not report a migration complete because of it, and the destination reports an unpack failure itself.
 - Built 2026-12-23: the listener runs the caller's step on each received stream while it still holds `busy`, and `use_cases::unpack_received` unpacks it and then removes the stream. Whoever starts the listener joins the two and shows the failure.
+- Dropping the listener waits for the caller's step, which the cancel flag does not reach: whoever starts it must not drop it on the UI thread.
+- A refused stream is kept, so a retry need not move it again; one that is malformed or over the limits fails every time and stays, readable. Decide that with the abandoned files.
+- Encrypted entries are not checked on arrival: list such a package as Unverified, never Valid.
 - Delete `.stream` only after unpacking succeeds (done), and decide when abandoned `.part`, `.stream` and `.incoming` items are removed: all can hold unencrypted entries.
 - `room` covers the stream and the unpacked folder together.
 - Done in the listener: one at a time; stop and a new trusted list cut open sessions. The receiving socket is polled for this, because Windows leaves a blocked read waiting through a `shutdown` from another thread.

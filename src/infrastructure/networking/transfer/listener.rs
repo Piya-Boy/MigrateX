@@ -153,6 +153,8 @@ fn accept<T: Send + 'static>(
                         let made = after(&received);
                         (received, made)
                     });
+                    // Free before the caller hears of it: it may take another at once.
+                    drop(session);
                     let _ = finished.send(result);
                 }
             });

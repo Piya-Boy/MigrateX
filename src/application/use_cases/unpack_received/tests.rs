@@ -83,3 +83,50 @@ fn a_refused_stream_is_kept_and_nothing_is_added_to_the_store() {
     assert_eq!(fs::read(&received.path).expect("kept"), bytes);
     assert_eq!(fs::read_dir(&store).expect("store").count(), 0);
 }
+
+/// Sent to a paired device whose listener unpacks what arrives.
+#[test]
+fn a_sent_package_lands_in_the_receivers_store() {
+    use crate::infrastructure::networking::secure_channel::{client_config, server_config};
+    use crate::infrastructure::networking::transfer::listener::{After, TransferListener};
+    use crate::infrastructure::networking::transfer::send;
+    use crate::infrastructure::security::device_identity::DeviceIdentity;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().expect("temp");
+    let (received, contents) = arrived(temp.path());
+    let sender = DeviceIdentity::generate("Source").expect("identity");
+    let receiver = DeviceIdentity::generate("Destination").expect("identity");
+    let client = Arc::new(client_config(&sender, receiver.device_id()).expect("client"));
+    let server = Arc::new(server_config(&receiver, &[sender.device_id().clone()]).expect("server"));
+    let store = temp.path().join("store");
+    fs::create_dir(&store).expect("store");
+    let unpack_into = store.clone();
+    let after: After<Result<Unpacked, String>> =
+        Arc::new(move |received: &Received| unpack_received(received, &unpack_into));
+    let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let address = socket.local_addr().expect("address");
+    let listener =
+        TransferListener::start(socket, server, store.clone(), u64::MAX, after).expect("listener");
+
+    let stream = File::open(&received.path).expect("packed");
+    send(address, client, stream, "Laptop").expect("sent");
+    let started = Instant::now();
+    let unpacked = loop {
+        if let Some(finished) = listener.next_finished() {
+            break finished.expect("received").1.expect("unpacked");
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "nothing ended");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    assert_eq!(unpacked.stream_left, None);
+    let read = read_package(&unpacked.package, &limits(), None).expect("readable");
+    assert_eq!(read, contents);
+    let left: Vec<_> = fs::read_dir(&store)
+        .expect("store")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["Laptop.mxpkg"]);
+}
