@@ -69,6 +69,7 @@ fn one_transfer_at_a_time_and_the_next_one_after_it() {
         source(dir.path()),
         "Laptop",
         &Arc::default(),
+        None,
     );
     assert!(
         matches!(second, Err(TransferError::Refused(Refusal::Busy))),
@@ -84,6 +85,7 @@ fn one_transfer_at_a_time_and_the_next_one_after_it() {
         source(dir.path()),
         "Laptop",
         &Arc::default(),
+        None,
     )
     .expect("sent");
     let (received, ()) = next(&listener).expect("received");
@@ -128,7 +130,8 @@ fn a_new_list_of_paired_devices_cuts_what_is_open_and_applies_at_once() {
             pair.client.clone(),
             source(dir.path()),
             "Laptop",
-            &Arc::default()
+            &Arc::default(),
+            None
         )
         .is_err()
     );
@@ -140,6 +143,7 @@ fn a_new_list_of_paired_devices_cuts_what_is_open_and_applies_at_once() {
         source(dir.path()),
         "Laptop",
         &Arc::default(),
+        None,
     )
     .expect("paired again");
 }
@@ -166,6 +170,7 @@ fn no_other_transfer_is_taken_until_what_arrived_is_dealt_with() {
         source(dir.path()),
         "Laptop",
         &Arc::default(),
+        None,
     )
     .expect("sent");
     let second = send(
@@ -174,6 +179,7 @@ fn no_other_transfer_is_taken_until_what_arrived_is_dealt_with() {
         source(dir.path()),
         "Laptop",
         &Arc::default(),
+        None,
     );
     assert!(
         matches!(second, Err(TransferError::Refused(Refusal::Busy))),
@@ -189,6 +195,7 @@ fn no_other_transfer_is_taken_until_what_arrived_is_dealt_with() {
         source(dir.path()),
         "Laptop",
         &Arc::default(),
+        None,
     )
     .expect("taken again");
 }
@@ -263,7 +270,7 @@ fn a_paused_send_goes_on_from_what_arrived() {
         reads: 0,
     };
 
-    let sent = send(address, pair.client.clone(), paused, "Laptop", &pause);
+    let sent = send(address, pair.client.clone(), paused, "Laptop", &pause, None);
     assert!(matches!(sent, Err(TransferError::Paused)), "{sent:?}");
     assert!(next(&listener).is_err(), "the receiver saw it break off");
     let part = into.path().join(format!("{}.part", sha()));
@@ -318,6 +325,7 @@ fn paused_at_done(answers: bool) -> Result<(), TransferError> {
         source(dir.path()),
         "Laptop",
         &pause,
+        None,
     );
     receiver.join().expect("receiver");
     sent
@@ -331,6 +339,7 @@ fn send_all(pair: &Pair, address: SocketAddr, dir: &std::path::Path) -> Result<(
         source(dir),
         "Laptop",
         &Arc::default(),
+        None,
     )
 }
 
@@ -361,6 +370,7 @@ fn a_large_loopback_transfer() {
         source,
         "Large",
         &Arc::default(),
+        None,
     )
     .expect("sent");
     let took = started.elapsed().as_secs_f64();

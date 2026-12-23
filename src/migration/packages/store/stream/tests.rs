@@ -249,7 +249,7 @@ fn a_package_arrives_readable_over_the_pinned_channel() {
     });
 
     let stream = pack(&dir, &limits()).expect("packed");
-    send(address, client, stream, "Laptop", &Arc::default()).expect("sent");
+    send(address, client, stream, "Laptop", &Arc::default(), None).expect("sent");
     let received = taken.join().expect("thread");
     let file = File::open(&received.path).expect("stream");
     let folder =

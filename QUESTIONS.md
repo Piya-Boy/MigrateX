@@ -6,6 +6,24 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-031 — Where does the user reset a damaged backup list?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (no approved screen has this control)
+- Blocks: offering `BackupStore::reset` in the app. The reset itself is built.
+- Context: when the list of backups is damaged it cannot be read, and restores that need a new backup are refused. Reset starts an empty list; it deletes no backup file, and it needs a confirmation.
+- Question: (a) a "Reset backup list" button shown on Packages > Storage, under Backups, only while the list is damaged; or (b) somewhere else that you name?
+- Recommendation: (a). It sits with the backups it is about and is hidden otherwise.
+
+### Q-030 — Where does a plugin come from, and how is it checked before install?
+
+- Raised: 2026-12-23
+- Trigger: §4.3 (no document says)
+- Blocks: the plugin install step, and so launching any plugin.
+- Context: the Plugins page has an "Available" tab and `PRD.md` asks for "approved plugin sources", but no document defines a package format, a catalogue, or how a signature is made and verified. `SECURITY.md` §9.4 requires verifying source, identity and integrity.
+- Question: (a) Phase 1 installs only plugins shipped inside MigrateX's own installer; (b) the user picks a local plugin file, shown as unverified, with its permissions approved first; or (c) an online catalogue with signed packages, which you would need to host and hold a signing key for?
+- Recommendation: (a). It needs no download, catalogue or signing key, and everything installed has the same origin as the application.
+
 ### Q-029 — Should pairing show a QR code?
 
 - Raised: 2026-12-23
