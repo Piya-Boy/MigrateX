@@ -25,17 +25,18 @@
 //! ([`BackupStore::load`] returns `Ok(None)`).
 
 use std::fmt;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::domain::entities::backup::{Backup, BackupLocation, Retention};
-use crate::domain::entities::device::DeviceId;
+use crate::domain::entities::backup::Backup;
 use crate::domain::entities::migration_job::JobId;
 use crate::infrastructure::persistence::write_atomic;
 use crate::infrastructure::security::state_crypto::{StateCryptoError, StateKey};
+use crate::jobs::persistence::{
+    decode_location, decode_retention, encode_location, encode_retention,
+};
 
 const VERSION: u64 = 1;
 const FILE_NAME: &str = "backups.state";
@@ -198,22 +199,6 @@ fn encode_backup(stored: &StoredBackup) -> Value {
     })
 }
 
-fn encode_location(location: &BackupLocation) -> Value {
-    match location {
-        // A device id is any non-blank string, so it could be the word
-        // `destination`; keeping the two forms apart prevents that collision.
-        BackupLocation::Destination => Value::from("destination"),
-        BackupLocation::Storage(device) => serde_json::json!({ "device": device.as_str() }),
-    }
-}
-
-fn encode_retention(retention: Retention) -> Value {
-    match retention {
-        Retention::Days(days) => serde_json::json!({ "days": days.get() }),
-        Retention::UntilRemoved => Value::from("until-removed"),
-    }
-}
-
 fn time(at: SystemTime) -> Value {
     match at.duration_since(UNIX_EPOCH) {
         Ok(d) => serde_json::json!({"secs": d.as_secs(), "nanos": d.subsec_nanos()}),
@@ -270,37 +255,8 @@ fn decode_backup(entry: &Value) -> Result<StoredBackup, BackupStoreError> {
     }
     let job =
         JobId::new(text(object, "job")?).ok_or_else(|| named("the job id is empty".to_owned()))?;
-    let location = match object.get("location") {
-        Some(Value::String(label)) if label == "destination" => BackupLocation::Destination,
-        Some(Value::Object(fields)) => {
-            let device = match fields.get("device") {
-                Some(Value::String(device)) => device.clone(),
-                Some(_) => return Err(named("the location device is not a string".to_owned())),
-                None => return Err(named("the location has no device".to_owned())),
-            };
-            DeviceId::new(&device)
-                .map(BackupLocation::Storage)
-                .ok_or_else(|| named(format!("the location device {device:?} is unusable")))?
-        }
-        _ => return Err(named("the location is not in its stored form".to_owned())),
-    };
-    let retention = match object.get("retention") {
-        Some(Value::String(label)) if label == "until-removed" => Retention::UntilRemoved,
-        Some(value @ Value::Object(_)) => {
-            let days = value
-                .get("days")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| named("the retention has no day count".to_owned()))?;
-            let days = u32::try_from(days)
-                .ok()
-                .and_then(NonZeroU32::new)
-                .ok_or_else(|| named("the retention is zero or too many days".to_owned()))?;
-            Retention::Days(days)
-        }
-        _ => {
-            return Err(named("the retention is not in its stored form".to_owned()));
-        }
-    };
+    let location = decode_location(object.get("location")).map_err(&named)?;
+    let retention = decode_retention(object.get("retention")).map_err(&named)?;
     let created = time_of(object, "created")?;
     Ok(StoredBackup {
         backup: Backup {
@@ -351,6 +307,9 @@ fn time_of(object: &Map<String, Value>, field: &str) -> Result<SystemTime, Backu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::entities::backup::{BackupLocation, Retention};
+    use crate::domain::entities::device::DeviceId;
+    use std::num::NonZeroU32;
 
     #[test]
     fn a_save_without_a_load_counts_on_from_the_file() {

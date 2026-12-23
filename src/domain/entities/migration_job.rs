@@ -310,6 +310,7 @@ pub(crate) mod tests {
             dependencies: vec![],
             conflicts: vec![],
             include_secrets: false,
+            backup: Default::default(),
         }
     }
 

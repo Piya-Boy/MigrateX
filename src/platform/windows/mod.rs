@@ -577,6 +577,7 @@ mod tests {
             conflicts: Vec::new(),
             // Authorized, so sensitive variables are packaged and marked encrypted.
             include_secrets: true,
+            backup: Default::default(),
         };
         let contents = build_package(&plan(variables.clone()), &snapshot).expect("built");
         assert_eq!(contents.files.len(), variables.len());

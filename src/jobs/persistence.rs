@@ -9,7 +9,7 @@
 //! software running as this user that rewrites the state and its key together; no
 //! local scheme can, and the store says so instead of pretending otherwise.
 //!
-//! Read-back is strict, like `DeviceStore`: the version must be 1, every label must
+//! Read-back is strict, like `DeviceStore`: the version must be this build's, every label must
 //! name a known kind, and one unusable part refuses the whole file — nothing is
 //! defaulted or skipped, so a half-loaded queue never looks complete. The refused
 //! file stays in place; replacing it is an explicit step after the error is shown.
@@ -24,11 +24,13 @@
 //! never this store's.
 
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
+use crate::domain::entities::backup::{BackupLocation, BackupPolicy, Retention};
 use crate::domain::entities::checkpoint::Checkpoint;
 use crate::domain::entities::conflict::{Conflict, ConflictKind, ConflictResolution};
 use crate::domain::entities::dependency::{Dependency, DependencyDecision, DependencyStatus};
@@ -44,7 +46,7 @@ use crate::infrastructure::persistence::write_atomic;
 use crate::infrastructure::security::state_crypto::{StateCryptoError, StateKey};
 use crate::jobs::queue::{JobQueue, ParallelLimit};
 
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
 const FILE_NAME: &str = "jobs.state";
 const KEY_FILE_NAME: &str = "jobs.state.key";
 
@@ -373,7 +375,90 @@ fn encode_plan(plan: &MigrationPlan) -> Value {
         "dependencies": plan.dependencies.iter().map(encode_dependency).collect::<Vec<_>>(),
         "conflicts": plan.conflicts.iter().map(encode_conflict).collect::<Vec<_>>(),
         "include_secrets": plan.include_secrets,
+        "backup": encode_policy(&plan.backup),
     })
+}
+
+fn encode_policy(policy: &BackupPolicy) -> Value {
+    serde_json::json!({
+        "before_overwrite": policy.before_overwrite,
+        "restore_point": policy.restore_point,
+        "location": encode_location(&policy.location),
+        "retention": encode_retention(policy.retention),
+    })
+}
+
+fn decode_policy(value: Option<&Value>) -> Result<BackupPolicy, JobStateStoreError> {
+    let corrupt = |why: &str| JobStateStoreError::Corrupt(format!("the plan's backup: {why}"));
+    let policy = value
+        .and_then(Value::as_object)
+        .ok_or_else(|| corrupt("missing or not an object"))?;
+    let flag = |name: &str| {
+        policy
+            .get(name)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| corrupt("a switch is missing or not a flag"))
+    };
+    Ok(BackupPolicy {
+        before_overwrite: flag("before_overwrite")?,
+        restore_point: flag("restore_point")?,
+        location: decode_location(policy.get("location")).map_err(|why| corrupt(&why))?,
+        retention: decode_retention(policy.get("retention")).map_err(|why| corrupt(&why))?,
+    })
+}
+
+// The backup registry stores the same two through these: changing either form
+// means raising both files' versions.
+
+pub(crate) fn encode_location(location: &BackupLocation) -> Value {
+    match location {
+        // A device id is any non-blank string, so it could be the word
+        // `destination`; keeping the two forms apart prevents that collision.
+        BackupLocation::Destination => Value::from("destination"),
+        BackupLocation::Storage(device) => serde_json::json!({ "device": device.as_str() }),
+    }
+}
+
+pub(crate) fn encode_retention(retention: Retention) -> Value {
+    match retention {
+        Retention::Days(days) => serde_json::json!({ "days": days.get() }),
+        Retention::UntilRemoved => Value::from("until-removed"),
+    }
+}
+
+pub(crate) fn decode_location(value: Option<&Value>) -> Result<BackupLocation, String> {
+    match value {
+        Some(Value::String(label)) if label == "destination" => Ok(BackupLocation::Destination),
+        Some(Value::Object(fields)) => {
+            let device = match fields.get("device") {
+                Some(Value::String(device)) => device.clone(),
+                Some(_) => return Err("the location device is not a string".to_owned()),
+                None => return Err("the location has no device".to_owned()),
+            };
+            DeviceId::new(&device)
+                .map(BackupLocation::Storage)
+                .ok_or_else(|| format!("the location device {device:?} is unusable"))
+        }
+        _ => Err("the location is not in its stored form".to_owned()),
+    }
+}
+
+pub(crate) fn decode_retention(value: Option<&Value>) -> Result<Retention, String> {
+    match value {
+        Some(Value::String(label)) if label == "until-removed" => Ok(Retention::UntilRemoved),
+        Some(value @ Value::Object(_)) => {
+            let days = value
+                .get("days")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "the retention has no day count".to_owned())?;
+            u32::try_from(days)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .map(Retention::Days)
+                .ok_or_else(|| "the retention is zero or too many days".to_owned())
+        }
+        _ => Err("the retention is not in its stored form".to_owned()),
+    }
 }
 
 fn encode_job(job: &MigrationJob) -> Value {
@@ -758,6 +843,7 @@ fn decode_plan(value: &Value) -> Result<MigrationPlan, JobStateStoreError> {
             .iter()
             .map(decode_conflict)
             .collect::<Result<Vec<_>, _>>()?,
+        backup: decode_policy(plan.get("backup"))?,
         include_secrets: plan
             .get("include_secrets")
             .and_then(Value::as_bool)
@@ -1072,6 +1158,58 @@ mod tests {
             store.load().expect("loaded").expect("a file").checkpoints,
             []
         );
+    }
+
+    #[test]
+    fn what_the_user_approved_survives_a_save() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut store = JobStateStore::new(dir.path()).expect("store");
+        // Every value that differs from the default, both ways round.
+        let policies = [
+            BackupPolicy {
+                before_overwrite: false,
+                restore_point: true,
+                location: BackupLocation::Storage(DeviceId::new("destination").expect("id")),
+                retention: Retention::UntilRemoved,
+            },
+            BackupPolicy {
+                before_overwrite: true,
+                restore_point: false,
+                location: BackupLocation::Destination,
+                retention: Retention::Days(NonZeroU32::new(7).expect("seven")),
+            },
+        ];
+        for (backup, include_secrets) in policies.into_iter().zip([true, false]) {
+            let mut plan = job_fixtures::plan(&["a"]);
+            plan.backup = backup.clone();
+            plan.include_secrets = include_secrets;
+            let job = MigrationJob::from_stored(
+                JobId::new("MX-1").expect("id"),
+                plan,
+                JobState::Pending,
+                Vec::new(),
+                None,
+                None,
+            )
+            .expect("job");
+            let mut queue = JobQueue::new(ParallelLimit::new(2).expect("limit"));
+            queue.enqueue(job, UNIX_EPOCH).expect("queued");
+            store.save(&queue, &[]).expect("saved");
+            let loaded = store.load().expect("loaded").expect("a file");
+            assert_eq!(loaded.jobs[0].plan().backup, backup);
+            assert_eq!(loaded.jobs[0].plan().include_secrets, include_secrets);
+        }
+    }
+
+    #[test]
+    fn a_plan_without_its_backup_settings_does_not_load() {
+        let broken = broken_file(|f| {
+            f["jobs"][0]["plan"]["backup"]
+                .as_object_mut()
+                .expect("object")
+                .remove("before_overwrite");
+        });
+        assert!(matches!(broken, JobStateStoreError::Corrupt(_)), "{broken}");
     }
 
     #[test]

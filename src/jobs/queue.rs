@@ -540,6 +540,7 @@ pub(super) mod tests {
             dependencies: Vec::new(),
             conflicts: Vec::new(),
             include_secrets: false,
+            backup: Default::default(),
         }
     }
 

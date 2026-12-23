@@ -299,6 +299,7 @@ mod tests {
             conflicts: Vec::new(),
             // Authorized, so a sensitive item can be packaged and encrypted.
             include_secrets: true,
+            backup: Default::default(),
         }
     }
 

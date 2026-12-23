@@ -301,3 +301,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Git restore: read-only inspect, conflict and file verification (item 13 and 14 slice) | Completed | merge of feature/git-restore-inspect
 2026-12-23 | Git restore writes nothing where Git is redirected (item 13 slice) | Completed | merge of feature/git-restore-redirections
 2026-12-23 | Flaky test seen once: local_workspace a_request_on_screen_is_not_replaced_or_followed (first pairing session failed); not reproduced in 6 full runs and 6 single runs, cause unconfirmed (suspect: its free test port taken before the listener binds) | Recorded | -
+2026-12-23 | A job remembers the backup settings the user approved (local workspace jobs slice) | Completed | merge of feature/job-backup-policy
