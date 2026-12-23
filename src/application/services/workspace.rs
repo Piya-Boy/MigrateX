@@ -2019,6 +2019,9 @@ pub struct WorkspaceState {
     pub dependencies: Vec<Dependency>,
     /// What the items would overwrite on the destination.
     pub conflicts: Vec<Conflict>,
+    /// Whether the destination was looked at for them: while false, an empty
+    /// `conflicts` does not mean there are none.
+    pub conflicts_checked: bool,
     /// The destination the conflict resolutions were made for, by id: they do not hold
     /// for another one (`conflicts_for`).
     pub conflicts_destination: Option<String>,
@@ -2645,6 +2648,7 @@ mod tests {
             items: vec![],
             dependencies: vec![],
             conflicts: vec![],
+            conflicts_checked: true,
             conflicts_destination: None,
             wizard_job: None,
             focus_job: String::new(),

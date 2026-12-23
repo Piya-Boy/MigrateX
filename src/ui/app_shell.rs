@@ -1808,6 +1808,7 @@ mod tests {
     use crate::application::services::workspace::RunStatus;
     use crate::application::services::workspace::{DeviceRole, NewDevice};
     use crate::domain::entities::device_capabilities::{DeviceCapabilities, Disk, DiskKind};
+    use crate::domain::entities::inventory::{ApplicationInfo, Freshness};
     use crate::domain::entities::scan_snapshot::Findings;
     use crate::platform::abstraction::fixture::FixtureAdapter;
     use crate::ui::theme::colors::LIGHT;
@@ -3625,6 +3626,62 @@ mod tests {
                 }
                 (Page::Devices, "details") => assert!(!has("0 detected"), "{drawn:?}"),
                 _ => {}
+            }
+        }
+    }
+
+    /// The local workspace does not look at the destination for conflicts: no screen
+    /// may report that as "none found".
+    #[test]
+    fn unchecked_conflicts_do_not_read_as_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut adapter = read_computer();
+        adapter.applications = Some(Findings::complete(vec![ApplicationInfo {
+            key: "tool".to_owned(),
+            name: "Tool".to_owned(),
+            version: None,
+            publisher: None,
+            install_location: None,
+            size_bytes: None,
+            freshness: Freshness::Current,
+        }]));
+        let mut ws =
+            LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()), Arc::new(adapter));
+        ws.start_scan("local");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.state().scan.status != RunStatus::Done {
+            assert!(Instant::now() < deadline, "the scan never ended");
+            std::thread::yield_now();
+            ws.advance(1);
+        }
+        let ids: Vec<String> = ws.state().items.iter().map(|i| i.id.clone()).collect();
+        ws.set_selected(&ids, true);
+        assert!(ws.state().items.iter().any(|i| i.selected));
+        for sub in ["preview", "conflicts", "backup", "confirm"] {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.go(Route::new(Page::Migration, sub));
+            let mut shapes = vec![];
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
+            let has = |needle: &str| drawn.iter().any(|t| t.contains(needle));
+            assert!(has("Not checked"), "{sub}: {drawn:?}");
+            for claim in [
+                "No conflicts for your selection",
+                "clashes",
+                "already exist on",
+                "0 resolved",
+                "items may overwrite",
+            ] {
+                assert!(!has(claim), "{sub} claims {claim:?}: {drawn:?}");
             }
         }
     }

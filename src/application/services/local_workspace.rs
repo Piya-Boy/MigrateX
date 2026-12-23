@@ -1498,6 +1498,7 @@ fn empty_state() -> WorkspaceState {
         items: Vec::new(),
         dependencies: Vec::new(),
         conflicts: Vec::new(),
+        conflicts_checked: false,
         conflicts_destination: None,
         wizard_job: None,
         focus_job: String::new(),

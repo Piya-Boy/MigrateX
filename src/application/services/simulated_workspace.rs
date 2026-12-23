@@ -1784,6 +1784,7 @@ impl SimulatedWorkspace {
                     decision: None,
                 })
                 .collect(),
+            conflicts_checked: true,
             conflicts_destination: None,
             wizard_job: None,
             focus_job: FOCUS_JOB.to_owned(),
