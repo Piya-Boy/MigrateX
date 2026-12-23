@@ -178,7 +178,7 @@ impl MigrationPage {
 
 /// `<b style="font-size:13px">` on the 20px line: device names and row titles.
 const NAME_LINE: f32 = 20.0;
-const NAME_TEXT: TextSpec = TextSpec::new(13.0, NAME_LINE, 700.0);
+const NAME_TEXT: TextSpec = TextSpec::new(13.0, NAME_LINE, typography::BOLD);
 /// Check rows' tiles: 28px with a 15px icon, 12 before the text.
 const CHECK_ICO: f32 = 28.0;
 const CHECK_ICON: f32 = 15.0;
@@ -3253,6 +3253,9 @@ mod tests {
             assert_rect(&s, [17.0, y, 28.0, 28.0]);
             assert_eq!(text(&s, title).min, pos2(57.0, y), "{title}");
         }
+        // `<b>` renders the 600 face: Edge draws the first title 192.78 wide.
+        let first = text(&s, "Manifest and checkpoint index").width();
+        assert_near(&[first], &[192.78], 0.3);
         assert_eq!(text(&s, "Not checked yet").min, pos2(57.0, 285.0));
         assert_rect_within(&s, [17.0, 577.0, 212.84, 32.0], 0.05);
         for (i, (name, caption, width)) in [
