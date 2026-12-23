@@ -60,3 +60,5 @@ Also 2026-12-23: the mockups' texts the app never draws, with finished runs at 1
 ### Screenshots, 2026-12-23
 
 Devices, Device Details, Discovery, the Devices group's Diagnostics, Packages, Notifications, Plugins, Settings and Reports, Light and Dark, the app at 1440×900 against the boards shot at 1152 wide (`board_probe.py <board> <probe dir> 1152 --shot`; 1176 is for measuring and shoots a page 24px wider). Scan and diagnostics were run to the end in the app, and Reports was switched to MX-2039, as the boards are drawn. Seen side by side and as `diff.ps1` masks: text antialiasing and icon edges only, plus what is already recorded (the “Allow this PC to be found” switch, “1 item”) and the tab underline, fixed. Only the screen as it opens was photographed: no other tab, drawer or dialog, and not the rows of Notifications below 900px.
+
+A `PrintWindow` capture has a black last pixel row. A screen capture shows other windows blended through that row, so it is likely a capture artifact of the undecorated window, not the app's drawing; not verified in Light.
