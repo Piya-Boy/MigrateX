@@ -9,9 +9,10 @@
 //! backups off the report is all there is, and without it nothing that may have been
 //! written is called undone.
 //!
-//! A rollback ends the job: one still going is cancelled, and saved, before anything
-//! is undone. A resume would otherwise skip the items with recorded outcomes although
-//! their values are gone. A rollback that stopped partway is run again.
+//! Only a job that has ended is rolled back. A resume of one still going would skip
+//! the items with recorded outcomes although their values are gone. The caller cancels
+//! it through the queue (`JobQueue::cancel`), waits for its worker to stop and saves,
+//! then calls this. A rollback that stopped partway is run again.
 
 use std::io::Write;
 use std::time::SystemTime;
@@ -36,24 +37,21 @@ pub struct RolledBack {
     pub recorded: Result<(), AuditError>,
 }
 
-///
-/// `save` keeps the job's state, and nothing is undone if it cannot.
-pub fn roll_back<W: Write, E>(
-    job: &mut MigrationJob,
+/// The job has not ended, so nothing was undone.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StillGoing(pub JobState);
+
+pub fn roll_back<W: Write>(
+    job: &MigrationJob,
     restored: Option<&RestoreReport>,
     backup: &RestoreBackup<'_>,
     store: &mut dyn VariableStore,
     log: &mut AuditLog<W>,
     at: SystemTime,
-    save: impl FnOnce(&MigrationJob) -> Result<(), E>,
-) -> Result<RolledBack, E> {
+) -> Result<RolledBack, StillGoing> {
     if !job.state().is_terminal() {
-        // Every state that is not terminal may be cancelled.
-        job.advance(JobState::Cancelled, at)
-            .expect("a job that has not ended can be cancelled");
+        return Err(StillGoing(job.state()));
     }
-    // Saved every time: an earlier try may have cancelled it and failed to save.
-    save(job)?;
     let report = match restored {
         Some(restored) if !backup.is_on() => from_report(restored, store),
         _ => from_job(job, restored, backup, store),
@@ -240,10 +238,6 @@ mod tests {
         fixtures::running_as("MX-7", plan)
     }
 
-    fn saved(_: &MigrationJob) -> Result<(), ()> {
-        Ok(())
-    }
-
     /// Rolls back `job()`'s restore.
     fn run(
         store: &mut Store,
@@ -253,9 +247,11 @@ mod tests {
         let folder = tempfile::tempdir().expect("dir");
         let registry = Mutex::new(BackupStore::new(folder.path()).expect("registry"));
         let mut job = job();
+        job.advance(JobState::Cancelled, UNIX_EPOCH)
+            .expect("allowed");
         let backup =
             RestoreBackup::new(&registry, folder.path(), &job, UNIX_EPOCH).expect("backup");
-        roll_back(&mut job, Some(&restored()), &backup, store, log, at, saved).expect("saved")
+        roll_back(&job, Some(&restored()), &backup, store, log, at).expect("ended")
     }
 
     fn entries(log: AuditLog<Vec<u8>>) -> Vec<String> {

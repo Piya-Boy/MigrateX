@@ -265,8 +265,12 @@ mod tests {
         .report
     }
 
-    fn saved(_: &MigrationJob) -> Result<(), ()> {
-        Ok(())
+    /// Cancels a job still going, as a caller does before rolling back.
+    fn end(job: &mut MigrationJob) {
+        if !job.state().is_terminal() {
+            job.advance(JobState::Cancelled, UNIX_EPOCH)
+                .expect("allowed");
+        }
     }
 
     fn undo(
@@ -276,17 +280,10 @@ mod tests {
         store: &mut Store,
     ) -> RollbackReport {
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-        roll_back(
-            job,
-            Some(report),
-            backup,
-            store,
-            &mut log,
-            UNIX_EPOCH,
-            saved,
-        )
-        .expect("saved")
-        .report
+        end(job);
+        roll_back(job, Some(report), backup, store, &mut log, UNIX_EPOCH)
+            .expect("ended")
+            .report
     }
 
     /// A rollback after a crash or restart: no restore report is left.
@@ -296,8 +293,9 @@ mod tests {
         store: &mut Store,
     ) -> RollbackReport {
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-        roll_back(job, None, backup, store, &mut log, UNIX_EPOCH, saved)
-            .expect("saved")
+        end(job);
+        roll_back(job, None, backup, store, &mut log, UNIX_EPOCH)
+            .expect("ended")
             .report
     }
 
@@ -563,27 +561,16 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_undone_until_the_cancelled_job_is_saved() {
+    fn a_job_still_going_is_not_rolled_back() {
         let backups = Backups::new();
-        let (mut job, _) = interrupted();
+        let (job, _) = interrupted();
         let backup = backups.of(&job);
         let mut store = Store::default();
         write_then_stop(&backup, &mut store, "EDITOR", "code");
         let mut log = AuditLog::new(Vec::new(), ChainEnd::EMPTY);
-        // Twice: the second try finds the job cancelled already and still saves.
-        for _ in 0..2 {
-            let refused = roll_back(
-                &mut job,
-                None,
-                &backup,
-                &mut store,
-                &mut log,
-                UNIX_EPOCH,
-                |job: &MigrationJob| Err(job.state()),
-            );
-            assert_eq!(refused.expect_err("not saved"), JobState::Cancelled);
-            assert_eq!(store.0["EDITOR"], text("code"));
-        }
+        let refused = roll_back(&job, None, &backup, &mut store, &mut log, UNIX_EPOCH);
+        assert_eq!(refused.expect_err("going").0, JobState::Running);
+        assert_eq!(store.0["EDITOR"], text("code"));
         assert!(entries(log).is_empty(), "no rollback to record");
     }
 
