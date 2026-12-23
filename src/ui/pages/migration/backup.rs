@@ -6,6 +6,7 @@
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
+use super::conflicts::NOT_CHECKED;
 use super::package::{KV_LABEL, estimate, help, titled};
 use super::{MigrationPage, destination_device, storage_device};
 use crate::application::services::workspace::{
@@ -166,11 +167,17 @@ pub(super) fn estimate_of(form: &BackupForm, ws: &WorkspaceState) -> Estimate {
     let conflicts = active_conflicts(ws);
     let mb: u64 = conflicts.iter().map(|c| c.backup_mb).sum();
     Estimate {
-        conflicts: format!("{} items may overwrite", conflicts.len()),
-        size: if form.overwrite {
+        conflicts: if ws.conflicts_checked {
+            format!("{} items may overwrite", conflicts.len())
+        } else {
+            NOT_CHECKED.to_owned()
+        },
+        size: if !form.overwrite {
+            "None".to_owned()
+        } else if ws.conflicts_checked {
             format_size(mb)
         } else {
-            "None".to_owned()
+            NOT_CHECKED.to_owned()
         },
         location: if form.overwrite {
             form.location.label()
@@ -339,7 +346,12 @@ fn estimate_card(ui: &mut Ui, e: &Estimate) {
     titled(ui, "Backup estimate", |ui| {
         surface::kv(ui, KV_LABEL, |kv| {
             kv.text("Conflicts", &e.conflicts);
-            kv.row("Backup size", |ui| estimate(ui, &e.size));
+            // Not a figure, so no "est." after it.
+            if e.size == NOT_CHECKED {
+                kv.text("Backup size", &e.size);
+            } else {
+                kv.row("Backup size", |ui| estimate(ui, &e.size));
+            }
             kv.text("Location", e.location);
             kv.text("Restore point", e.restore);
             kv.text("Retention", e.keep);

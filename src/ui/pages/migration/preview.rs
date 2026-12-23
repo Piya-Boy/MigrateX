@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{Align, Color32, Layout, Sense, Ui, Vec2, pos2, vec2};
 
+use super::conflicts::NOT_CHECKED;
 use super::{MigrationPage, destination_device};
 use crate::application::services::workspace::{
     CatalogItem, Risk, WorkspaceState, conflict_count, item_size, preview_summary,
@@ -326,7 +327,9 @@ fn table_card(ui: &mut Ui, view: &mut PreviewView, ws: &WorkspaceState) {
                     },
                     _ => {
                         let n = conflict_count(ws, &item.id);
-                        let label = if n > 0 {
+                        let label = if !ws.conflicts_checked {
+                            NOT_CHECKED.to_owned()
+                        } else if n > 0 {
                             format!("{n} to resolve")
                         } else {
                             "None".to_owned()

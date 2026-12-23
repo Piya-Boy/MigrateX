@@ -1498,6 +1498,7 @@ fn empty_state() -> WorkspaceState {
         items: Vec::new(),
         dependencies: Vec::new(),
         conflicts: Vec::new(),
+        conflicts_checked: false,
         conflicts_destination: None,
         wizard_job: None,
         focus_job: String::new(),
@@ -3593,9 +3594,10 @@ mod tests {
         assert_eq!(validate(&mut ws, &destination)[1].0, Passed);
         // Nothing failed and the package was read back, so the file no longer blocks.
         assert!(ws.state().validation.written);
-        assert_ne!(
+        // Nothing else blocks, and the unchecked destination still does.
+        assert_eq!(
             start_blocker(ws.state(), Some(&destination)),
-            Some(StartBlocker::PackageNotWritten)
+            Some(StartBlocker::ConflictsNotChecked)
         );
 
         let this = ws.state().devices[0].id.clone();

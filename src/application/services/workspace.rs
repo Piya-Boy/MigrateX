@@ -1762,6 +1762,8 @@ pub enum StartBlocker {
     ValidationFailed,
     /// The validation checked no written package file, only what one would hold.
     PackageNotWritten,
+    /// The destination was not looked at for conflicts, so none pending proves nothing.
+    ConflictsNotChecked,
     ConflictsUnresolved,
     /// The migration the wizard started is still running or paused: starting it again
     /// would throw away its progress and checkpoints.
@@ -1784,6 +1786,7 @@ impl StartBlocker {
                 "Package validation failed. Fix the failed check and validate again."
             }
             StartBlocker::PackageNotWritten => "No package file has been written and checked.",
+            StartBlocker::ConflictsNotChecked => "The destination was not checked for conflicts.",
             StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
             StartBlocker::Unavailable => "Migrations cannot be started yet.",
             StartBlocker::NeedsRecovery => {
@@ -1827,6 +1830,8 @@ pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Optio
         Some(StartBlocker::ValidationFailed)
     } else if !v.written {
         Some(StartBlocker::PackageNotWritten)
+    } else if !state.conflicts_checked {
+        Some(StartBlocker::ConflictsNotChecked)
     } else if pending_conflicts(state, destination) > 0 {
         Some(StartBlocker::ConflictsUnresolved)
     } else {
@@ -2019,6 +2024,9 @@ pub struct WorkspaceState {
     pub dependencies: Vec<Dependency>,
     /// What the items would overwrite on the destination.
     pub conflicts: Vec<Conflict>,
+    /// Whether the destination was looked at for them: while false, an empty
+    /// `conflicts` does not mean there are none.
+    pub conflicts_checked: bool,
     /// The destination the conflict resolutions were made for, by id: they do not hold
     /// for another one (`conflicts_for`).
     pub conflicts_destination: Option<String>,
@@ -2645,6 +2653,7 @@ mod tests {
             items: vec![],
             dependencies: vec![],
             conflicts: vec![],
+            conflicts_checked: true,
             conflicts_destination: None,
             wizard_job: None,
             focus_job: String::new(),
