@@ -5,7 +5,8 @@
 //! kept for restore). A drawer shows one package's details.
 
 use eframe::egui::{
-    Align, CornerRadius, Frame, Id, Layout, Margin, Rect, Sense, Stroke, Ui, Vec2, vec2,
+    Align, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Rect, Role, Sense, Stroke, Ui,
+    Vec2, WidgetInfo, vec2,
 };
 
 use crate::application::services::workspace::{
@@ -81,11 +82,15 @@ const ROW_NAME: TextSpec = TextSpec::new(13.0, 20.0, 600.0);
 const DROP_TITLE: &str = "Import a .mxpkg file";
 const DROP_NOTE: &str = "File picking is simulated here. Packages found on connected \
      drives are listed below.";
-const DROP_UNAVAILABLE: &str = "Importing a package file is not available yet.";
+/// A real package is a folder, picked with the system's dialog.
+const REAL_DROP_TITLE: &str = "Import a .mxpkg folder";
+const REAL_DROP_NOTE: &str = "Click to choose a package folder. It is copied into the store.";
 /// The callout under the import tab (`callout info`).
 const IMPORT_NOTE: &str = "Imported packages start as Unverified. Their hash and \
      encryption header are checked when you validate them, and again on every new \
      destination.";
+const REAL_IMPORT_NOTE: &str = "Imported packages start as Unverified. Validate checks \
+     their unencrypted files.";
 /// Where Export offers to copy to (`ex-to`).
 const EXPORT_TO: [&str; 3] = ["SAMSUNG-T7 (E:)", "NAS-DS920 share", "Choose a folder…"];
 /// The caption beside Export package (`t-cap`).
@@ -433,7 +438,9 @@ fn toggle_sort(view: &mut PackagesView, key: usize) {
 /// The Import tab: the simulated drop zone, the files found on connected storage, and
 /// the Unverified note.
 fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
-    drop_zone(ui, ws.simulated);
+    if drop_zone(ui, ws.simulated) {
+        *intent = Some(Intent::ChooseImport);
+    }
     surface::card(ui, |ui| {
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Found on connected storage");
@@ -446,13 +453,18 @@ fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         });
     });
     surface::callout(ui, Tone::Info, Icon::Info, |ui| {
-        surface::callout_text(ui, &[Run::plain(IMPORT_NOTE)]);
+        let note = if ws.simulated {
+            IMPORT_NOTE
+        } else {
+            REAL_IMPORT_NOTE
+        };
+        surface::callout_text(ui, &[Run::plain(note)]);
     });
 }
 
 /// The drop zone (`.dz`): a dashed `surface2` box around a centered 40px tile, the
 /// title and the note, 8 apart.
-fn drop_zone(ui: &mut Ui, simulated: bool) {
+fn drop_zone(ui: &mut Ui, simulated: bool) -> bool {
     let p = theme::palette(ui);
     let response = Frame::new()
         .fill(p.surface2)
@@ -469,18 +481,24 @@ fn drop_zone(ui: &mut Ui, simulated: bool) {
                 let icon = Rect::from_center_size(rect.center(), Vec2::splat(DROP_ICON));
                 icons::paint(ui.painter(), icon, Icon::Download, p.text);
                 let bold = typography::T_BODY.with_weight(typography::BOLD);
-                text::text(ui, bold, p.text, DROP_TITLE);
-                let note = if simulated {
-                    DROP_NOTE
+                let (title, note) = if simulated {
+                    (DROP_TITLE, DROP_NOTE)
                 } else {
-                    DROP_UNAVAILABLE
+                    (REAL_DROP_TITLE, REAL_DROP_NOTE)
                 };
+                text::text(ui, bold, p.text, title);
                 text::text(ui, typography::T_SUB, p.text2, note);
             });
         });
     let rect = response.response.rect.shrink(0.5);
     let line = Stroke::new(1.0, p.border2);
     dashed_rect(ui.painter(), rect, f32::from(DROP_RADIUS), line);
+    if simulated {
+        return false;
+    }
+    let zone = response.response.interact(Sense::click());
+    zone.widget_info(|| WidgetInfo::labeled(Role::Button, true, REAL_DROP_TITLE));
+    zone.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// A list row in a card: 10px above and below, and a line under it.
@@ -1214,6 +1232,31 @@ mod tests {
         let texts = texts_of(view, &state);
         assert!(texts.iter().any(|t| t == REAL_FAILED_NOTE));
         assert!(!texts.iter().any(|t| t == FAILED_NOTE));
+    }
+
+    /// A real workspace's drop zone asks for a folder; the sample's does nothing.
+    #[test]
+    fn the_real_drop_zone_asks_for_a_folder() {
+        let ws = ws();
+        let mut state = ws.state().clone();
+        state.simulated = false;
+        state.importable.clear();
+        let view = &mut PackagesView {
+            tab: 1,
+            ..PackagesView::default()
+        };
+        let at = |view: &mut PackagesView, state: &WorkspaceState, title: &str| {
+            let found = texts(&shapes(view, state));
+            let zone = found.into_iter().find(|(t, _)| t == title);
+            zone.expect("drawn").1
+        };
+        let zone = at(view, &state, REAL_DROP_TITLE);
+        assert_eq!(
+            click(view, &state, zone.center()),
+            Some(Intent::ChooseImport)
+        );
+        let zone = at(view, ws.state(), DROP_TITLE);
+        assert_eq!(click(view, ws.state(), zone.center()), None);
     }
 
     /// Import on a found row asks the shell; an imported row's button is disabled.

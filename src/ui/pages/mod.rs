@@ -166,6 +166,8 @@ pub enum Intent {
     /// Copy this drive file into the library (`addPackage`): it lands Unverified until
     /// it is validated.
     ImportPackage(String),
+    /// Pick a package folder to import.
+    ChooseImport,
     /// Copy this package to a destination (`ex.run`), optionally re-verifying the copy
     /// with SHA-256. The package stays encrypted; the passphrase is never exported.
     ExportPackage {

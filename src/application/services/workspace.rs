@@ -2363,6 +2363,9 @@ pub trait Workspace {
     /// checked when it is validated, and again on every new destination.
     fn import_package(&mut self, id: &str) -> Option<Notice>;
 
+    /// Asks for a package folder and copies it into the store, as Unverified.
+    fn choose_import(&mut self) -> Option<Notice>;
+
     /// Copies package `id` to `to` (`ex.run`), optionally re-verifying the copy with
     /// SHA-256. The package stays encrypted; the passphrase is never exported.
     fn export_package(&mut self, id: &str, to: &str, verify: bool) -> Option<Notice>;

@@ -2394,6 +2394,11 @@ impl Workspace for SimulatedWorkspace {
         })
     }
 
+    /// The sample's packages are found on its drives; it opens no dialog.
+    fn choose_import(&mut self) -> Option<Notice> {
+        None
+    }
+
     fn import_package(&mut self, id: &str) -> Option<Notice> {
         let at = self.state.importable.iter().position(|i| i.id == id)?;
         if self.state.importable[at].imported {

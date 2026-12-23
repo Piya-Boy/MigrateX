@@ -144,6 +144,9 @@ pub struct LocalWorkspace {
     listing: Option<Receiver<Result<Vec<StoredPackage>, PackageReadError>>>,
     checking: Option<Check>,
     exporting: Option<Export>,
+    /// The name of the package imported, or why none was; `None` when the user
+    /// cancels.
+    importing: Option<Receiver<Option<Result<String, String>>>>,
     /// Raised by the next [`Workspace::advance`].
     pending: Vec<Notice>,
 }
@@ -187,6 +190,7 @@ impl LocalWorkspace {
             listing: None,
             checking: None,
             exporting: None,
+            importing: None,
             adapter,
             state: empty_state(),
             registry,
@@ -786,6 +790,39 @@ impl LocalWorkspace {
         summary
     }
 
+    fn collect_import(&mut self) {
+        let Some(importing) = &self.importing else {
+            return;
+        };
+        let result = match importing.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Some(Err("the copy stopped".to_owned())),
+        };
+        self.importing = None;
+        let (text, kind) = match result {
+            None => return,
+            Some(Ok(name)) => (
+                format!("{name} imported. It is Unverified until validated."),
+                EventKind::Info,
+            ),
+            Some(Err(why)) => (
+                format!("The package could not be imported: {why}."),
+                EventKind::Err,
+            ),
+        };
+        self.library_stale = true;
+        self.pending.push(Notice { text, kind });
+    }
+
+    /// One folder dialog at a time.
+    fn busy_with_a_folder(&self) -> Option<Notice> {
+        (self.exporting.is_some() || self.importing.is_some()).then(|| Notice {
+            text: "Another export or import is still open.".to_owned(),
+            kind: EventKind::Warn,
+        })
+    }
+
     fn collect_export(&mut self) {
         let Some(export) = &self.exporting else {
             return;
@@ -1119,6 +1156,21 @@ impl Drop for Written {
         // Closing has no one left to tell.
         let _ = self.remove();
     }
+}
+
+/// Copies the package the user picked into `store`, read back, and names it.
+fn import_into(store: &Path, from: &Path) -> Result<String, String> {
+    let name = from
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("package");
+    std::fs::create_dir_all(store).map_err(|e| format!("the store cannot be made: {e}"))?;
+    let real = |path: &Path| path.canonicalize().ok();
+    if from.parent().and_then(real) == real(store) {
+        return Err("it is in the store already".to_owned());
+    }
+    copy_package(from, store, name, true).map_err(|e| e.to_string())?;
+    Ok(readable(name).unwrap_or_else(|| "Unnamed".to_owned()))
 }
 
 /// Writes the package, then reads it back: the run passes what is on the disk, not what
@@ -1817,6 +1869,7 @@ impl Workspace for LocalWorkspace {
         self.collect_rename();
         self.collect_library();
         self.collect_export();
+        self.collect_import();
         std::mem::take(&mut self.pending)
     }
 
@@ -2037,15 +2090,43 @@ impl Workspace for LocalWorkspace {
         None
     }
 
+    fn choose_import(&mut self) -> Option<Notice> {
+        if let Some(busy) = self.busy_with_a_folder() {
+            return Some(busy);
+        }
+        let Some(store) = self.store_dir().map(Path::to_path_buf) else {
+            return Some(Notice {
+                text: "Choose a package store in Settings first.".to_owned(),
+                kind: EventKind::Warn,
+            });
+        };
+        let adapter = Arc::clone(&self.adapter);
+        // Upgraded once the user has picked: an open dialog holds no listing back.
+        let writers = Arc::downgrade(&self.writers);
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let title = "Choose a .mxpkg folder to import";
+            let result = match adapter.choose_folder(title) {
+                Ok(None) => None,
+                Ok(Some(from)) => {
+                    let _writing = writers.upgrade();
+                    Some(import_into(&store, &from))
+                }
+                Err(why) => Some(Err(why.to_string())),
+            };
+            // Nobody waits any more when the app is closing.
+            let _ = send.send(result);
+        });
+        self.importing = Some(receive);
+        None
+    }
+
     /// Asks for a folder and copies the package there. The only target of a real
     /// workspace is a folder the user picks, so `to` says nothing.
     fn export_package(&mut self, id: &str, _to: &str, verify: bool) -> Option<Notice> {
         let package = self.state.packages.iter().find(|p| p.id == id)?;
-        if self.exporting.is_some() {
-            return Some(Notice {
-                text: "Another export is still open.".to_owned(),
-                kind: EventKind::Warn,
-            });
+        if let Some(busy) = self.busy_with_a_folder() {
+            return Some(busy);
         }
         let name = package.name.clone();
         let from = self.store_dir()?.join(id);
@@ -2480,6 +2561,7 @@ mod tests {
                 && ws.listing.is_none()
                 && ws.checking.is_none()
                 && ws.exporting.is_none()
+                && ws.importing.is_none()
             {
                 return said;
             }
@@ -4187,6 +4269,51 @@ mod tests {
                 .join("packages/work.mxpkg/manifest.json")
                 .exists()
         );
+    }
+
+    #[test]
+    fn a_package_the_user_picks_is_copied_into_the_store() {
+        let folder = tempfile::tempdir().expect("temp");
+        let drive = folder.path().join("drive");
+        stored(&drive, "brought", true);
+        let store = folder.path().join("packages");
+        let import = |picked: Option<PathBuf>| {
+            let adapter = FixtureAdapter {
+                folder: picked,
+                ..fixture()
+            };
+            let mut ws = open_with(folder.path(), adapter);
+            settle_store(&mut ws);
+            assert_eq!(ws.choose_import(), None);
+            let said = settle_store(&mut ws);
+            let names = ws.state().packages.iter();
+            let listed: Vec<_> = names.map(|p| (p.name.clone(), p.validation)).collect();
+            (said, listed)
+        };
+
+        // Cancelling the dialog does and says nothing.
+        assert_eq!(import(None), (vec![], vec![]));
+        let (said, listed) = import(Some(drive.join("brought.mxpkg")));
+        assert_eq!(
+            said,
+            ["brought imported. It is Unverified until validated."]
+        );
+        assert_eq!(listed, [("brought".to_owned(), Validation::Unverified)]);
+        assert!(drive.join("brought.mxpkg/manifest.json").exists(), "a copy");
+
+        let (said, _) = import(Some(store.join("brought.mxpkg")));
+        assert!(said[0].ends_with("it is in the store already."), "{said:?}");
+        let (said, listed) = import(Some(drive.clone()));
+        assert!(
+            said[0].starts_with("The package could not be imported"),
+            "{said:?}"
+        );
+        assert_eq!(listed.len(), 1, "nothing added");
+
+        let mut ws = open(folder.path());
+        ws.set_store_path(String::new());
+        let refused = ws.choose_import().expect("notice");
+        assert_eq!(refused.text, "Choose a package store in Settings first.");
     }
 
     /// The abandoned writer's half a folder is not listed as a damaged package.
