@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 
 use crate::domain::entities::package_manifest::{EntryPath, ManifestEntry, Sha256Digest};
+use crate::infrastructure::security::package_crypto::NONCE_LEN;
 
 /// The folder inside the target where parts are written before they are checked. A
 /// package entry may not start with it.
@@ -25,6 +26,17 @@ pub const STAGING_DIR: &str = ".migratex-staging";
 /// How many times a part is written before a failed check stops the transfer.
 pub const MAX_ATTEMPTS: u32 = 3;
 const CHUNK: usize = 64 * 1024;
+/// An encrypted file holds its nonce and AES-GCM tag besides the entry's bytes.
+const SEAL_OVERHEAD: u64 = NONCE_LEN as u64 + 16;
+
+/// How long the entry's file is in a package.
+fn stored_size(entry: &ManifestEntry) -> u64 {
+    if entry.encrypted {
+        entry.size.saturating_add(SEAL_OVERHEAD)
+    } else {
+        entry.size
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
@@ -125,7 +137,9 @@ pub fn copy_to_storage(
         return Err(TransferError::Overlap);
     }
     fs::create_dir_all(&target)?;
-    let total = entries.iter().fold(0u64, |t, e| t.saturating_add(e.size));
+    let total = entries
+        .iter()
+        .fold(0u64, |t, e| t.saturating_add(stored_size(e)));
     let staging = target.join(STAGING_DIR);
     let mut done = 0u64;
     let mut outcome = TransferOutcome::default();
@@ -140,20 +154,28 @@ pub fn copy_to_storage(
         if let Some(parent) = from.parent() {
             plain_dirs(parent, &source, &entry.path, Create::No)?;
         }
+        // The manifest's digest is of the plaintext, so an encrypted file is compared
+        // with the source's own bytes.
+        let as_stored;
+        let entry = if entry.encrypted {
+            source_file(&from, entry)?;
+            as_stored = ManifestEntry {
+                size: stored_size(entry),
+                sha256: hash_file(&from)?,
+                encrypted: false,
+                ..entry.clone()
+            };
+            &as_stored
+        } else {
+            entry
+        };
         if is_verified(&to, entry)? {
             done = done.saturating_add(entry.size);
             progress(Progress { done, total });
             outcome.already_present.push(entry.path.clone());
             continue;
         }
-        match fs::symlink_metadata(&from) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Err(TransferError::UnexpectedFile(entry.path.clone())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(TransferError::MissingPart(entry.path.clone()));
-            }
-            Err(e) => return Err(e.into()),
-        }
+        source_file(&from, entry)?;
         plain_dirs(&staging, &target, &entry.path, Create::Yes)?;
         let temp = staging.join(format!("{index}.part"));
         let mut attempts = 0;
@@ -190,6 +212,18 @@ pub fn copy_to_storage(
     }
     let _ = fs::remove_dir(&staging);
     Ok(outcome)
+}
+
+/// The source part must be there, as a plain file.
+fn source_file(from: &Path, entry: &ManifestEntry) -> Result<(), TransferError> {
+    match fs::symlink_metadata(from) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(TransferError::UnexpectedFile(entry.path.clone())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err(TransferError::MissingPart(entry.path.clone()))
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// `path` made absolute with links resolved, for a folder that may not exist yet: its
@@ -233,17 +267,18 @@ pub fn space_needed(target: &Path, entries: &[ManifestEntry]) -> io::Result<u64>
     let mut needed = 0u64;
     let mut headroom = 0u64;
     for entry in entries {
+        let size = stored_size(entry);
         if !below_plain_dirs(target, &entry.path)? {
-            needed = needed.saturating_add(entry.size);
+            needed = needed.saturating_add(size);
             continue;
         }
         match fs::symlink_metadata(joined(target, &entry.path)) {
-            Ok(meta) if meta.is_file() && meta.len() == entry.size => {
-                headroom = headroom.max(entry.size);
+            Ok(meta) if meta.is_file() && meta.len() == size => {
+                headroom = headroom.max(size);
             }
-            Ok(_) => needed = needed.saturating_add(entry.size),
+            Ok(_) => needed = needed.saturating_add(size),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                needed = needed.saturating_add(entry.size);
+                needed = needed.saturating_add(size);
             }
             Err(e) => return Err(e),
         }
@@ -453,6 +488,46 @@ mod tests {
             &AtomicBool::new(false),
             &mut |_| {},
         )
+    }
+
+    /// The manifest lists an encrypted entry by its plaintext; the stored file is
+    /// longer and hashes differently.
+    #[test]
+    fn an_encrypted_part_is_copied_as_stored() {
+        let source = tempfile::tempdir().expect("temp dir");
+        let stored = [7u8; 5 + SEAL_OVERHEAD as usize];
+        fs::write(source.path().join("secret"), stored).expect("write");
+        let mut sealed = entry("secret", b"plain");
+        sealed.encrypted = true;
+        let entries = [sealed];
+        let target = tempfile::tempdir().expect("temp dir");
+
+        let mut last = None;
+        let outcome = copy_to_storage(
+            source.path(),
+            target.path(),
+            &entries,
+            &AtomicBool::new(false),
+            &mut |p| last = Some((p.done, p.total)),
+        )
+        .expect("copy");
+        assert_eq!(outcome.copied.len(), 1);
+        assert_eq!(last, Some((33, 33)));
+        assert_eq!(
+            fs::read(target.path().join("secret")).expect("read"),
+            stored
+        );
+        let again = copy(source.path(), target.path(), &entries).expect("rerun");
+        assert_eq!(again.already_present.len(), 1);
+        // Room to write it again, and no more: it is there already.
+        assert_eq!(space_needed(target.path(), &entries).expect("space"), 33);
+
+        fs::write(source.path().join("secret"), b"plain").expect("write");
+        let other = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            copy(source.path(), other.path(), &entries),
+            Err(TransferError::SourceSize(_))
+        ));
     }
 
     #[test]

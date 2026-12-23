@@ -835,6 +835,7 @@ impl LocalWorkspace {
         let Some(Export { name, .. }) = self.exporting.take() else {
             return;
         };
+        self.library_stale |= result.is_some();
         let (text, kind) = match result {
             None => return,
             Some(Ok(dir)) => {
@@ -2132,12 +2133,15 @@ impl Workspace for LocalWorkspace {
         let from = self.store_dir()?.join(id);
         let stem = id.rsplit_once('.').map_or(id, |(stem, _)| stem).to_owned();
         let adapter = Arc::clone(&self.adapter);
+        // The folder picked may be the store, where half a copy must not be listed.
+        let writers = Arc::downgrade(&self.writers);
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
             let title = "Choose a folder for the exported package";
             let result = match adapter.choose_folder(title) {
                 Ok(None) => None,
                 Ok(Some(into)) => {
+                    let _writing = writers.upgrade();
                     Some(copy_package(&from, &into, &stem, verify).map_err(|e| e.to_string()))
                 }
                 Err(why) => Some(Err(why.to_string())),
@@ -4269,6 +4273,14 @@ mod tests {
                 .join("packages/work.mxpkg/manifest.json")
                 .exists()
         );
+
+        // Exported into the store itself, the copy is listed.
+        let store = folder.path().join("packages");
+        let mut ws = open_with(folder.path(), picking(Some(store)));
+        settle_store(&mut ws);
+        ws.export_package("work.mxpkg", "", true);
+        settle_store(&mut ws);
+        assert_eq!(ws.state().packages.len(), 2);
     }
 
     #[test]

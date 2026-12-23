@@ -91,6 +91,8 @@ const IMPORT_NOTE: &str = "Imported packages start as Unverified. Their hash and
      destination.";
 const REAL_IMPORT_NOTE: &str = "Imported packages start as Unverified. Validate checks \
      their unencrypted files.";
+/// The empty card must not read as a search that found nothing.
+const NOT_SEARCHED: &str = "Connected drives are not searched yet. Choose the folder above.";
 /// Where Export offers to copy to (`ex-to`).
 const EXPORT_TO: [&str; 3] = ["SAMSUNG-T7 (E:)", "NAS-DS920 share", "Choose a folder…"];
 /// The caption beside Export package (`t-cap`).
@@ -447,6 +449,10 @@ fn import_tab(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         });
         surface::card_body(ui, false, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if !ws.simulated {
+                let p = theme::palette(ui);
+                text::text(ui, typography::T_SUB, p.text2, NOT_SEARCHED);
+            }
             for f in &ws.importable {
                 list_row(ui, |ui| found_row(ui, f, intent));
             }
@@ -1255,6 +1261,7 @@ mod tests {
             click(view, &state, zone.center()),
             Some(Intent::ChooseImport)
         );
+        assert!(texts_of(view, &state).iter().any(|t| t == NOT_SEARCHED));
         let zone = at(view, ws.state(), DROP_TITLE);
         assert_eq!(click(view, ws.state(), zone.center()), None);
     }
