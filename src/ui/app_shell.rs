@@ -137,6 +137,9 @@ const ALLOW_EXPORT_SECRETS_TITLE: &str = "Allow exporting secrets?";
 const ALLOW_EXPORT_SECRETS_BODY: &str = "Private keys, tokens and saved passwords could \
      be written into packages. They stay encrypted, but anyone with the passphrase can \
      read them.\n\nMigrateX will still ask before each secret is included.";
+const LOCAL_ALLOW_EXPORT_SECRETS_BODY: &str = "Values detected as secrets could be \
+    written into packages. They stay encrypted, but anyone with the passphrase can read \
+    them.\n\nMigrateX will still ask before a package includes them.";
 const ALLOW_UNVERIFIED_TITLE: &str = "Allow unverified packages?";
 const ALLOW_UNVERIFIED_BODY: &str = "Restoring a package whose integrity was never \
      checked can write corrupted or tampered data to a destination. Validation will no \
@@ -1624,7 +1627,14 @@ impl Shell {
                 Dialog::Confirm(Confirmation::AllowExportingSecrets) => {
                     overlay::modal_header(ui, Tone::Err, Icon::Alert, ALLOW_EXPORT_SECRETS_TITLE);
                     overlay::modal_body(ui, |ui| {
-                        overlay::modal_text(ui, ALLOW_EXPORT_SECRETS_BODY);
+                        overlay::modal_text(
+                            ui,
+                            if state.simulated {
+                                ALLOW_EXPORT_SECRETS_BODY
+                            } else {
+                                LOCAL_ALLOW_EXPORT_SECRETS_BODY
+                            },
+                        );
                     });
                     overlay::modal_footer(ui, |ui| {
                         if Button::new("Cancel").show(ui).clicked() {
@@ -4054,6 +4064,29 @@ mod tests {
                 && !t.contains("Scan cache cleared")),
             "{said:?}"
         );
+        ws.set_store_path("D:\\Store".to_owned());
+        for (route, dialog) in [
+            (
+                Route::page(Page::Settings),
+                Some(Confirmation::AllowExportingSecrets),
+            ),
+            (Route::page(Page::Packages), None),
+        ] {
+            shell.go(route);
+            shell.pages.settings.section = 5;
+            shell.pages.packages.tab = 3;
+            shell.dialog = dialog.map(Dialog::Confirm);
+            for _ in 0..3 {
+                drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+            }
+            for sample in ["private keys", "saved passwords", "E:\\MigrateX"] {
+                assert!(
+                    drawn.iter().all(|t| !t.0.contains(sample)),
+                    "{sample:?}: {drawn:?}"
+                );
+            }
+        }
+        assert!(drawn.iter().any(|t| t.0.contains("D:\\Store")), "{drawn:?}");
     }
 
     /// Every tab that shows a device or the store: nothing unread reads as a fact.

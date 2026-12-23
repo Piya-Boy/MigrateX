@@ -656,7 +656,11 @@ fn security(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
         let mut secrets = ws.settings.export_secrets;
         if let Some(on) = switch_row(
             ui,
-            "Allow exporting secrets and private keys",
+            if ws.simulated {
+                "Allow exporting secrets and private keys"
+            } else {
+                "Allow exporting detected secrets"
+            },
             if ws.simulated {
                 "Off by default. SSH keys, tokens and saved passwords are never exported \
                      silently."
@@ -1816,7 +1820,7 @@ mod tests {
         view.section = 5;
         let at = texts(&shapes(view, &real))
             .into_iter()
-            .find(|t| t.0 == "Allow exporting secrets and private keys")
+            .find(|t| t.0 == "Allow exporting detected secrets")
             .expect("row")
             .1
             .center();
