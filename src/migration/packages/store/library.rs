@@ -8,10 +8,11 @@ use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 
+use super::stream::digest_of;
 use super::{
     CRYPTO_METADATA_PATH, MANIFEST_CHECKSUM_NAME, MANIFEST_NAME, PackageReadError,
-    PackageWriteError, TAG_LEN, check_entry_path, entry_path, read_bounded, read_manifest,
-    remove_files, static_path, write_io_error,
+    PackageWriteError, TAG_LEN, check_entry_path, entry_path, new_folder, read_bounded,
+    read_manifest, remove_files, static_path, write_io_error,
 };
 use crate::domain::entities::package_manifest::{EntryPath, PackageLimits, Sha256Digest};
 use crate::infrastructure::security::package_crypto::NONCE_LEN;
@@ -133,6 +134,98 @@ pub fn delete_package(store: &Path, folder: &str) -> Result<bool, PackageWriteEr
     files.push(static_path(MANIFEST_CHECKSUM_NAME));
     remove_files(&dir, &files)?;
     Ok(!dir.exists())
+}
+
+/// Why a package could not be copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CopyError {
+    /// The package being copied is damaged or cannot be read.
+    Source(PackageReadError),
+    Target(PackageWriteError),
+    /// The copy holds other bytes than the package.
+    Differs(EntryPath),
+    /// The folder picked is inside the package.
+    Inside,
+}
+
+impl std::fmt::Display for CopyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Source(why) => why.fmt(f),
+            Self::Target(why) => why.fmt(f),
+            Self::Differs(path) => write!(f, "the copy of {} differs", path.as_str()),
+            Self::Inside => f.write_str("the folder picked is inside the package"),
+        }
+    }
+}
+
+/// Copies the package in `from` into a new folder `<name>.mxpkg` of `into`, as it is
+/// stored: encrypted files stay encrypted. The package is checked first. Only the files
+/// the manifest lists are copied, the manifest last, and `verify` reads each copy back.
+/// A failed copy removes what it wrote.
+pub fn copy_package(
+    from: &Path,
+    into: &Path,
+    name: &str,
+    verify: bool,
+) -> Result<PathBuf, CopyError> {
+    check_stored(from).map_err(CopyError::Source)?;
+    let manifest = read_manifest(from, &LIBRARY_LIMITS).map_err(CopyError::Source)?;
+    let mut files = Vec::new();
+    if manifest.entries.iter().any(|e| e.encrypted) {
+        files.push(static_path(CRYPTO_METADATA_PATH));
+    }
+    files.extend(manifest.entries.into_iter().map(|e| e.path));
+    // A folder without its manifest is no package, so a copy cut off is not one.
+    files.push(static_path(MANIFEST_CHECKSUM_NAME));
+    files.push(static_path(MANIFEST_NAME));
+
+    let failed = |e| CopyError::Target(write_io_error("open the folder picked", e));
+    if fs::canonicalize(into)
+        .map_err(failed)?
+        .starts_with(fs::canonicalize(from).map_err(failed)?)
+    {
+        return Err(CopyError::Inside);
+    }
+    let dir = new_folder(into, name).map_err(CopyError::Target)?;
+    let copied = files
+        .iter()
+        .try_for_each(|file| copy_file(from, &dir, file, verify));
+    if let Err(error) = copied {
+        // The folder is this call's own; the first failure is the one to report.
+        let _ = remove_files(&dir, &files);
+        return Err(error);
+    }
+    Ok(dir)
+}
+
+fn copy_file(from: &Path, to: &Path, file: &EntryPath, verify: bool) -> Result<(), CopyError> {
+    check_entry_path(from, file).map_err(CopyError::Source)?;
+    let target = entry_path(to, file);
+    let written = |e| CopyError::Target(write_io_error("write the copy", e));
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(written)?;
+    }
+    let mut source = fs::File::open(entry_path(from, file))
+        .map_err(|e| CopyError::Source(super::io_error("read an entry", e)))?;
+    let mut copy = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(written)?;
+    io::copy(&mut source, &mut copy).map_err(written)?;
+    // Stored bytes are compared: the manifest lists an encrypted file by its
+    // plaintext.
+    if verify {
+        copy.sync_all().map_err(written)?;
+        let original = digest_of(&entry_path(from, file));
+        let original =
+            original.map_err(|e| CopyError::Source(super::io_error("read an entry", e)))?;
+        if digest_of(&target).map_err(written)? != original {
+            return Err(CopyError::Differs(file.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// The files under `folder` of the package, never looking behind a link.
@@ -273,6 +366,50 @@ mod tests {
         }
         assert!(outside.join("environments/0.json").exists());
         assert!(store.join("plain/environments/0.json").exists());
+    }
+
+    /// Encrypted files are copied as they are stored, so the copy opens with the same
+    /// passphrase; a second copy takes a new folder.
+    #[test]
+    fn a_package_is_copied_as_it_is_stored() {
+        let temp = tempfile::tempdir().expect("temp");
+        let store = temp.path().join("store");
+        let sealed = write(&store, "sealed", true);
+        put(sealed.join("notes.txt"), b"mine");
+        let drive = temp.path().join("drive");
+        fs::create_dir(&drive).expect("drive");
+
+        let first = copy_package(&sealed, &drive, "sealed", true).expect("copy");
+        let second = copy_package(&sealed, &drive, "sealed", false).expect("copy");
+        assert_eq!(first, drive.join("sealed.mxpkg"));
+        assert_eq!(second, drive.join("sealed (2).mxpkg"));
+        let secret = passphrase("correct horse battery");
+        let limits = super::super::tests::limits();
+        assert_eq!(
+            super::super::read_package(&first, &limits, Some(&secret)),
+            super::super::read_package(&sealed, &limits, Some(&secret))
+        );
+        assert!(!first.join("notes.txt").exists(), "not part of the package");
+    }
+
+    #[test]
+    fn a_damaged_package_or_a_folder_inside_it_is_not_copied_to() {
+        let temp = tempfile::tempdir().expect("temp");
+        let store = temp.path().join("store");
+        let good = write(&store, "good", false);
+        assert_eq!(
+            copy_package(&good, &good.join("environments"), "good", true),
+            Err(CopyError::Inside)
+        );
+
+        put(good.join("environments/0.json"), b"PLAIN");
+        let drive = temp.path().join("drive");
+        fs::create_dir(&drive).expect("drive");
+        assert!(matches!(
+            copy_package(&good, &drive, "good", true),
+            Err(CopyError::Source(PackageReadError::HashMismatch(_)))
+        ));
+        assert!(fs::read_dir(&drive).expect("drive").next().is_none());
     }
 
     /// A junction is neither listed nor deleted through, as the package or inside it.

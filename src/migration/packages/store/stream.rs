@@ -155,7 +155,7 @@ pub fn pack(dir: &Path, limits: &PackageLimits) -> Result<PackageStream, Package
     })
 }
 
-fn digest_of(path: &Path) -> io::Result<Sha256Digest> {
+pub(super) fn digest_of(path: &Path) -> io::Result<Sha256Digest> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];

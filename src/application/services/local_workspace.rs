@@ -53,7 +53,7 @@ use crate::migration::packages::{
     PackageContents, PackageWriteError, WrittenPackage, read_package, write_into_store,
 };
 use crate::migration::packages::{
-    PackageReadError, StoredPackage, check_stored, delete_package, list_packages,
+    PackageReadError, StoredPackage, check_stored, copy_package, delete_package, list_packages,
 };
 use crate::migration::strategies::offered_items;
 use crate::platform::abstraction::{PlatformAdapter, PlatformError};
@@ -72,6 +72,14 @@ const CONNECTIONS: [(&str, ConnectionKind); 4] = [
 
 /// What a read of this computer returns.
 type Read = Result<Findings<DeviceCapabilities>, PlatformError>;
+
+/// A package being copied out of the store. The result is `None` when the user
+/// cancels, and holds the copy's folder or why there is none.
+struct Export {
+    id: String,
+    name: String,
+    result: Receiver<Option<Result<PathBuf, String>>>,
+}
 
 /// A package being checked on a thread of its own.
 struct Check {
@@ -135,6 +143,7 @@ pub struct LocalWorkspace {
     writers: Arc<()>,
     listing: Option<Receiver<Result<Vec<StoredPackage>, PackageReadError>>>,
     checking: Option<Check>,
+    exporting: Option<Export>,
     /// Raised by the next [`Workspace::advance`].
     pending: Vec<Notice>,
 }
@@ -177,6 +186,7 @@ impl LocalWorkspace {
             writers: Arc::new(()),
             listing: None,
             checking: None,
+            exporting: None,
             adapter,
             state: empty_state(),
             registry,
@@ -774,6 +784,32 @@ impl LocalWorkspace {
             summary.hash.clone_from(&old.hash);
         }
         summary
+    }
+
+    fn collect_export(&mut self) {
+        let Some(export) = &self.exporting else {
+            return;
+        };
+        let result = match export.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Some(Err("the copy stopped".to_owned())),
+        };
+        let Some(Export { name, .. }) = self.exporting.take() else {
+            return;
+        };
+        let (text, kind) = match result {
+            None => return,
+            Some(Ok(dir)) => {
+                let at = readable(&dir.display().to_string()).unwrap_or_default();
+                (format!("{name} exported to {at}."), EventKind::Info)
+            }
+            Some(Err(why)) => (
+                format!("{name} could not be exported: {why}."),
+                EventKind::Err,
+            ),
+        };
+        self.pending.push(Notice { text, kind });
     }
 
     fn collect_check(&mut self) {
@@ -1780,6 +1816,7 @@ impl Workspace for LocalWorkspace {
         self.collect_pairing();
         self.collect_rename();
         self.collect_library();
+        self.collect_export();
         std::mem::take(&mut self.pending)
     }
 
@@ -1965,6 +2002,12 @@ impl Workspace for LocalWorkspace {
         let store = self.store_dir()?.to_path_buf();
         let name = self.state.packages[at].name.clone();
         let location = self.state.packages[at].location.clone();
+        if self.exporting.as_ref().is_some_and(|e| e.id == id) {
+            return Some(Notice {
+                text: format!("{name} is being exported, so it is not deleted."),
+                kind: EventKind::Warn,
+            });
+        }
         let (text, kind) = match delete_package(&store, id) {
             Ok(true) => (
                 format!("{name} deleted from the package store."),
@@ -1994,7 +2037,38 @@ impl Workspace for LocalWorkspace {
         None
     }
 
-    fn export_package(&mut self, _id: &str, _to: &str, _verify: bool) -> Option<Notice> {
+    /// Asks for a folder and copies the package there. The only target of a real
+    /// workspace is a folder the user picks, so `to` says nothing.
+    fn export_package(&mut self, id: &str, _to: &str, verify: bool) -> Option<Notice> {
+        let package = self.state.packages.iter().find(|p| p.id == id)?;
+        if self.exporting.is_some() {
+            return Some(Notice {
+                text: "Another export is still open.".to_owned(),
+                kind: EventKind::Warn,
+            });
+        }
+        let name = package.name.clone();
+        let from = self.store_dir()?.join(id);
+        let stem = id.rsplit_once('.').map_or(id, |(stem, _)| stem).to_owned();
+        let adapter = Arc::clone(&self.adapter);
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let title = "Choose a folder for the exported package";
+            let result = match adapter.choose_folder(title) {
+                Ok(None) => None,
+                Ok(Some(into)) => {
+                    Some(copy_package(&from, &into, &stem, verify).map_err(|e| e.to_string()))
+                }
+                Err(why) => Some(Err(why.to_string())),
+            };
+            // Nobody waits any more when the app is closing.
+            let _ = send.send(result);
+        });
+        self.exporting = Some(Export {
+            id: id.to_owned(),
+            name,
+            result: receive,
+        });
         None
     }
 
@@ -2402,7 +2476,11 @@ mod tests {
         let mut said = Vec::new();
         for _ in 0..1000 {
             said.extend(ws.advance(0).into_iter().map(|n| n.text));
-            if !ws.library_stale && ws.listing.is_none() && ws.checking.is_none() {
+            if !ws.library_stale
+                && ws.listing.is_none()
+                && ws.checking.is_none()
+                && ws.exporting.is_none()
+            {
                 return said;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -4072,6 +4150,43 @@ mod tests {
         assert!(ws.state().packages.is_empty());
         settle_store(&mut ws);
         assert_eq!(ws.state().packages[0].name, "elsewhere");
+    }
+
+    #[test]
+    fn a_package_is_exported_to_the_folder_the_user_picks() {
+        let folder = tempfile::tempdir().expect("temp");
+        let drive = folder.path().join("drive");
+        std::fs::create_dir(&drive).expect("drive");
+        stored(&folder.path().join("packages"), "work", true);
+        let picking = |folder_picked| FixtureAdapter {
+            folder: folder_picked,
+            ..fixture()
+        };
+
+        // Cancelling the dialog does and says nothing.
+        let mut ws = open_with(folder.path(), picking(None));
+        settle_store(&mut ws);
+        assert_eq!(ws.export_package("work.mxpkg", "", true), None);
+        assert!(settle_store(&mut ws).is_empty());
+
+        let mut ws = open_with(folder.path(), picking(Some(drive.clone())));
+        settle_store(&mut ws);
+        ws.export_package("work.mxpkg", "", true);
+        let refused = ws.delete_package("work.mxpkg").expect("notice");
+        assert_eq!(
+            refused.text,
+            "work is being exported, so it is not deleted."
+        );
+        let said = settle_store(&mut ws);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("work exported to "), "{said:?}");
+        assert!(drive.join("work.mxpkg/manifest.json").exists());
+        assert!(
+            folder
+                .path()
+                .join("packages/work.mxpkg/manifest.json")
+                .exists()
+        );
     }
 
     /// The abandoned writer's half a folder is not listed as a damaged package.
