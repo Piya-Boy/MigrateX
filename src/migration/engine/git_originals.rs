@@ -31,6 +31,8 @@ const ABSENT: &str = "absent";
 pub struct Originals {
     records: PathBuf,
     keys: PathBuf,
+    /// Which names may become files here.
+    allowed: fn(&str) -> bool,
 }
 
 /// One record: the content, or none for a file that did not exist. Its `Debug` output
@@ -58,14 +60,29 @@ impl fmt::Debug for Record {
 pub struct Unreadable;
 
 impl Originals {
+    /// A store for Git's files, named by their paths.
     pub fn new(records: PathBuf, keys: PathBuf) -> Self {
-        Self { records, keys }
+        Self {
+            records,
+            keys,
+            allowed: git::restorable,
+        }
+    }
+
+    /// The same store for other originals, whose names `allowed` accepts. It must
+    /// accept nothing that reaches outside one file name.
+    pub fn named(records: PathBuf, keys: PathBuf, allowed: fn(&str) -> bool) -> Self {
+        Self {
+            records,
+            keys,
+            allowed,
+        }
     }
 
     /// Records `original`, unless a record already holds exactly this.
     pub fn keep(&self, original: Original<'_>) -> Result<(), ()> {
         // The path names files here too.
-        if !git::restorable(original.path) {
+        if !(self.allowed)(original.path) {
             return Err(());
         }
         for number in 1..=MAX_RECORDS {
@@ -86,7 +103,7 @@ impl Originals {
     /// The records of `path`, oldest first, each as it can be read back: one that
     /// cannot does not hide the others.
     pub fn records(&self, path: &str) -> Result<Vec<Result<Record, Unreadable>>, Unreadable> {
-        if !git::restorable(path) {
+        if !(self.allowed)(path) {
             return Err(Unreadable);
         }
         let mut found = Vec::new();

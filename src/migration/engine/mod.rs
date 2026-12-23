@@ -2,10 +2,7 @@
 
 /// Writes Git's settings on the destination.
 pub mod git_files;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the restore engine calls it next")
-)]
+/// Keeps what a restore replaces.
 pub mod git_originals;
 #[cfg_attr(
     not(test),

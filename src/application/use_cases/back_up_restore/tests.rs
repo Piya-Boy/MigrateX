@@ -10,10 +10,12 @@ use crate::domain::entities::backup::BackupPolicy;
 use crate::domain::entities::backup::Retention;
 use crate::domain::entities::conflict::ConflictResolution;
 use crate::domain::entities::device::DeviceId;
+use crate::domain::entities::inventory::ComponentValue;
 use crate::infrastructure::logging::audit::{AuditLog, ChainEnd};
 use crate::infrastructure::security::state_crypto::StateKey;
 use crate::migration::engine::restore::tests::git as fixtures;
 use crate::migration::engine::restore::{GitRestore, ItemResult};
+use crate::platform::abstraction::VariableStore;
 
 fn registry(folder: &Path) -> Mutex<BackupStore> {
     Mutex::new(BackupStore::new(folder).expect("store"))
@@ -60,8 +62,8 @@ fn first(folder: &Path, id: &str, path: &str) -> Option<Vec<u8>> {
 fn each_job_is_registered_once_with_its_first_time_and_retention() {
     let state = tempfile::tempdir().expect("state");
     let registry = registry(state.path());
-    let mut one = backup(&registry, state.path(), "MX-1").expect("backup");
-    let mut two = backup(&registry, state.path(), "MX-2").expect("backup");
+    let one = backup(&registry, state.path(), "MX-1").expect("backup");
+    let two = backup(&registry, state.path(), "MX-2").expect("backup");
     assert!(
         entries(&registry).is_empty(),
         "nothing kept, nothing listed"
@@ -76,7 +78,7 @@ fn each_job_is_registered_once_with_its_first_time_and_retention() {
         ..BackupPolicy::default()
     };
     let later = UNIX_EPOCH + Duration::from_secs(9);
-    let mut again =
+    let again =
         RestoreBackup::new(&registry, state.path(), &job("MX-1", policy), later).expect("backup");
     again.keep(original(".gitconfig", "z")).expect("kept");
 
@@ -104,7 +106,7 @@ fn nothing_is_kept_without_its_registry_entry() {
     let registry = registry(state.path());
     let file = registry.lock().expect("lock").path().to_owned();
     fs::write(&file, b"not the registry").expect("damaged");
-    let mut backup = backup(&registry, state.path(), "j1").expect("backup");
+    let backup = backup(&registry, state.path(), "j1").expect("backup");
     assert_eq!(backup.keep(original(".gitconfig", "a")), Err(()));
     assert!(!state.path().join("backups").exists());
     assert_eq!(fs::read(&file).expect("file"), b"not the registry");
@@ -122,9 +124,9 @@ fn nothing_is_kept_without_its_registry_entry() {
 fn two_ids_that_would_share_a_folder_do_not() {
     let state = tempfile::tempdir().expect("state");
     let registry = registry(state.path());
-    let mut lower = backup(&registry, state.path(), "j1").expect("backup");
+    let lower = backup(&registry, state.path(), "j1").expect("backup");
     lower.keep(original(".gitconfig", "a")).expect("kept");
-    let mut upper = backup(&registry, state.path(), "J1").expect("backup");
+    let upper = backup(&registry, state.path(), "J1").expect("backup");
     assert_eq!(upper.keep(original(".gitconfig", "b")), Err(()));
     assert_eq!(entries(&registry).len(), 1);
 }
@@ -153,7 +155,7 @@ fn backups_turned_off_keep_and_list_nothing() {
         before_overwrite: false,
         ..BackupPolicy::default()
     };
-    let mut backup =
+    let backup =
         RestoreBackup::new(&registry, state.path(), &job("j1", off), UNIX_EPOCH).expect("backup");
     backup
         .keep(original(".gitconfig", "a"))
@@ -173,14 +175,14 @@ fn a_restore_interrupted_between_two_files_resumes_with_both_originals() {
     fs::write(home.path().join(ignore), "my ignores").expect("file");
 
     // The first run kept both originals and wrote one file before it stopped.
-    let mut before = backup(&registry, state.path(), "g1").expect("backup");
+    let before = backup(&registry, state.path(), "g1").expect("backup");
     before.keep(original(".gitconfig", "mine")).expect("kept");
     before.keep(original(ignore, "my ignores")).expect("kept");
     fs::write(home.path().join(".gitconfig"), "new").expect("written");
 
     let mut job = fixtures::job(Some(ConflictResolution::Overwrite));
     let files = fixtures::files(&[(".gitconfig", "new"), (ignore, "new")]);
-    let mut resumed = backup(&registry, state.path(), "g1").expect("backup");
+    let resumed = backup(&registry, state.path(), "g1").expect("backup");
     let mut keep = |o: Original<'_>| resumed.keep(o);
     let git = GitRestore {
         profile: home.path(),
@@ -220,4 +222,133 @@ fn a_restore_interrupted_between_two_files_resumes_with_both_originals() {
         first(state.path(), "g1", ignore),
         Some(b"my ignores".to_vec())
     );
+}
+
+fn values(folder: &Path, id: &str) -> Vec<String> {
+    let folder = folder
+        .join("backups")
+        .join(format!("job-{id}"))
+        .join("variables");
+    fs::read_dir(folder.join("records"))
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name")
+        })
+        .collect()
+}
+
+#[test]
+fn a_variable_is_kept_sealed_with_its_type_before_it_is_written_over() {
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let backup = backup(&registry, state.path(), "j1").expect("backup");
+    let expandable = ComponentValue::Expandable(r"%USERPROFILE%\secret-tool".to_owned());
+    let raw = ComponentValue::Raw {
+        native_type: 7,
+        bytes: vec![0, 255, 7],
+    };
+    let text = ComponentValue::Text("secret".to_owned());
+    let mut inner = fixtures::store();
+    for (name, value) in [("Path", &expandable), ("multi", &raw), ("plain", &text)] {
+        inner.write_variable(name, value).expect("set");
+    }
+    let mut store = BackedUpStore {
+        inner: &mut inner,
+        backup: &backup,
+    };
+    let new = ComponentValue::Text("new".to_owned());
+    // Twice: the second time holds `new`, and the first value stays first.
+    for _ in 0..2 {
+        for name in ["PATH", "multi", "plain", "..\\unset"] {
+            store.write_variable(name, &new).expect("written");
+        }
+    }
+    assert_eq!(backup.first_value("path"), Ok(Some(Some(expandable))));
+    assert_eq!(backup.first_value("multi"), Ok(Some(Some(raw))));
+    assert_eq!(backup.first_value("plain"), Ok(Some(Some(text))));
+    assert_eq!(backup.first_value("..\\unset"), Ok(Some(None)));
+    assert_eq!(backup.first_value("never"), Ok(None));
+    assert_eq!(inner.read_variable("PATH"), Ok(Some(new)));
+
+    let records = values(state.path(), "j1");
+    assert_eq!(records.len(), 8);
+    for record in records {
+        assert!(record.ends_with(".sealed"), "{record}");
+    }
+    assert_eq!(entries(&registry).len(), 1);
+}
+
+#[test]
+fn a_variable_that_cannot_be_kept_is_not_written() {
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let file = registry.lock().expect("lock").path().to_owned();
+    fs::write(&file, b"not the registry").expect("damaged");
+    let backup = backup(&registry, state.path(), "j1").expect("backup");
+    let old = ComponentValue::Text("old".to_owned());
+    let mut inner = fixtures::store();
+    inner.write_variable("A", &old).expect("set");
+    let mut store = BackedUpStore {
+        inner: &mut inner,
+        backup: &backup,
+    };
+    let new = ComponentValue::Text("new".to_owned());
+    assert!(store.write_variable("A", &new).is_err());
+    assert_eq!(inner.read_variable("A"), Ok(Some(old)));
+}
+
+#[test]
+fn backups_turned_off_write_variables_and_keep_nothing() {
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let off = BackupPolicy {
+        before_overwrite: false,
+        ..BackupPolicy::default()
+    };
+    let backup =
+        RestoreBackup::new(&registry, state.path(), &job("j1", off), UNIX_EPOCH).expect("backup");
+    let mut inner = fixtures::store();
+    let new = ComponentValue::Text("new".to_owned());
+    let mut store = BackedUpStore {
+        inner: &mut inner,
+        backup: &backup,
+    };
+    store.write_variable("A", &new).expect("written");
+    assert_eq!(backup.first_value("A"), Ok(None));
+    assert!(!state.path().join("backups").exists());
+}
+
+#[test]
+fn a_restore_through_the_store_keeps_each_value_it_changes() {
+    use crate::migration::engine::restore::{restore, tests as engine};
+
+    let state = tempfile::tempdir().expect("state");
+    let registry = registry(state.path());
+    let mut job = engine::running(engine::plan());
+    let backup = RestoreBackup::new(&registry, state.path(), &job, UNIX_EPOCH).expect("backup");
+    // PATH is merged into what is there, the others are new.
+    let old = ComponentValue::Expandable(r"C:\old".to_owned());
+    let mut inner = fixtures::store();
+    inner.write_variable("PATH", &old).expect("set");
+    let mut store = BackedUpStore {
+        inner: &mut inner,
+        backup: &backup,
+    };
+    restore(
+        &mut job,
+        &engine::package(),
+        &engine::approval(),
+        &engine::payloads(),
+        None,
+        &mut store,
+    )
+    .expect("ran");
+    assert_eq!(backup.first_value("PATH"), Ok(Some(Some(old.clone()))));
+    assert_eq!(backup.first_value("EDITOR"), Ok(Some(None)));
+    assert_ne!(inner.read_variable("PATH"), Ok(Some(old)));
 }
