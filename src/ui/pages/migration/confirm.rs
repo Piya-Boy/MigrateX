@@ -135,18 +135,22 @@ pub(super) fn facts(page: &MigrationPage, ws: &WorkspaceState) -> Facts {
                 ""
             }
         ),
-        backups: if backup.overwrite {
-            format!(
-                "Before overwrite{}",
-                if backup.restore && ws.simulated {
-                    " + restore point"
-                } else {
-                    ""
-                }
-            )
-        } else {
-            "Off".to_owned()
-        },
+        backups: format!(
+            "{}{}",
+            if backup.overwrite {
+                "Before overwrite"
+            } else {
+                "Off"
+            },
+            // Nothing creates a restore point for real data.
+            if !ws.simulated {
+                ", no restore point"
+            } else if backup.restore && backup.overwrite {
+                " + restore point"
+            } else {
+                ""
+            }
+        ),
         conflicts: if ws.conflicts_checked {
             format!("{resolved} resolved ({overwrite} overwrite)")
         } else {

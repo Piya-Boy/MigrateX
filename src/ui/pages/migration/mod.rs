@@ -2415,6 +2415,17 @@ mod tests {
         let f = confirm::facts(&page, ws.state());
         assert_eq!(f.backups, "Before overwrite");
         assert_eq!(f.transfer, "LAN");
+        // On real data nothing makes a restore point, and it is said before approval.
+        let mut real = ws.state().clone();
+        real.simulated = false;
+        page.backup.restore = true;
+        let said = confirm::facts(&page, &real).backups;
+        assert_eq!(said, "Before overwrite, no restore point");
+        page.backup.overwrite = false;
+        let said = confirm::facts(&page, &real).backups;
+        assert_eq!(said, "Off, no restore point");
+        page.backup.overwrite = true;
+        page.backup.restore = false;
         page.backup.overwrite = false;
         page.transfer.method = None;
         page.package.name.clear();

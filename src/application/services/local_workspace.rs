@@ -3725,6 +3725,35 @@ mod tests {
         assert_eq!(written.plan.backup, chosen);
     }
 
+    /// Refused at Validate, before a job could reach its first overwrite without a
+    /// backup.
+    #[test]
+    fn backups_kept_anywhere_but_the_destination_fail_validation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.plain.store(true, Ordering::SeqCst);
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        let elsewhere = BackupPolicy {
+            before_overwrite: true,
+            location: BackupLocation::Storage(DeviceId::new("external-drive").expect("id")),
+            ..BackupPolicy::default()
+        };
+        let request = PackageRequest {
+            include_secrets: false,
+            name: "work",
+            passphrase: "",
+            backup: Some(&elsewhere),
+        };
+        ws.start_validation(Some(&destination), request);
+        let checks = &ws.state().validation.checks;
+        let refused = checks
+            .iter()
+            .any(|c| c.outcome == ValidationOutcome::Failed && c.detail.contains("destination PC"));
+        assert!(refused, "{checks:?}");
+        assert!(ws.written.is_none() && ws.writing.is_none());
+    }
+
     #[test]
     fn validation_passes_only_what_it_checked() {
         use ValidationOutcome::{Passed, Warning};
