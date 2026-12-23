@@ -50,6 +50,8 @@ use crate::ui::theme::spacing::{PAGE_GAP, SPACE_1_5, SPACE_3, SPACE_4, SPACE_6};
 use crate::ui::theme::typography::{self, TextSpec};
 
 /// `.foot{padding:12px 24px;gap:12px;border-top:1px}` around 32px buttons.
+/// What stands where a result would be for something nothing looked at.
+const NOT_CHECKED: &str = "Not checked";
 const FOOT_PAD_Y: f32 = SPACE_3;
 const FOOT_PAD_X: f32 = SPACE_6;
 const FOOT_GAP: f32 = SPACE_3;

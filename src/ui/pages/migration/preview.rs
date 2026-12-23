@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{Align, Color32, Layout, Sense, Ui, Vec2, pos2, vec2};
 
-use super::conflicts::NOT_CHECKED;
+use super::NOT_CHECKED;
 use super::{MigrationPage, destination_device};
 use crate::application::services::workspace::{
     CatalogItem, Risk, WorkspaceState, conflict_count, item_size, preview_summary,
@@ -27,6 +27,8 @@ const TITLE: &str = "Migration Preview";
 pub(super) const SOURCE_UNCHANGED: &str = "Source unchanged";
 pub(super) const NO_MATCH: &str = "No planned actions match the filter";
 pub(super) const NO_RESTART: &str = "No restart is planned.";
+const RESTART_NOT_CHECKED: &str =
+    "Not checked whether a restart is needed: dependencies were not worked out.";
 pub(super) const RESTART: &str =
     "WSL 2 is enabled. Windows restarts once when the migration finishes.";
 pub(super) const BACKED_UP: &str =
@@ -129,7 +131,15 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
         ("Items to restore", summary.items.to_string()),
         ("Data to write", summary.size.clone()),
         ("Installs / reinstalls", summary.installs.to_string()),
-        ("Destination changes", summary.changes.to_string()),
+        (
+            "Destination changes",
+            // A dependency would be one more, and none were worked out.
+            if ws.dependencies_checked {
+                summary.changes.to_string()
+            } else {
+                format!("at least {}", summary.changes)
+            },
+        ),
     ];
     surface::auto_fit(
         ui,
@@ -145,7 +155,8 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
     let view = &mut page.preview;
     toolbar(ui, view, &ws.items);
     table_card(ui, view, ws);
-    let effects = effects(summary.restart, page.backup.overwrite, summary.guided);
+    let restart = ws.dependencies_checked.then_some(summary.restart);
+    let effects = effects(restart, page.backup.overwrite, summary.guided);
     let unselected = format!(
         "{} scanned items you did not select stay out of the package.",
         summary.unselected
@@ -206,7 +217,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
 /// `effects`: the restart, the backups, the credentials, and the guided items' line.
 /// Backups that are off say so instead of promising a backup (deviation).
 pub(super) fn effects(
-    restart: bool,
+    restart: Option<bool>,
     backups: bool,
     guided: bool,
 ) -> Vec<(Icon, Tone, &'static str)> {
@@ -214,7 +225,11 @@ pub(super) fn effects(
         (
             Icon::Alert,
             Tone::Warn,
-            if restart { RESTART } else { NO_RESTART },
+            match restart {
+                Some(true) => RESTART,
+                Some(false) => NO_RESTART,
+                None => RESTART_NOT_CHECKED,
+            },
         ),
         if backups {
             (Icon::Archive, Tone::Info, BACKED_UP)

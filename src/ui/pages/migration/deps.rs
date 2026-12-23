@@ -4,7 +4,7 @@
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, Vec2, vec2};
 
-use super::MigrationPage;
+use super::{MigrationPage, NOT_CHECKED};
 use crate::application::services::workspace::{
     Decision, DepState, Dependency, WorkspaceState, needed_dependencies,
 };
@@ -28,6 +28,8 @@ pub(super) const SKIP: &str = "Skip";
 const NO_ACTION: &str = "No action needed";
 pub(super) const NONE_TITLE: &str = "No dependencies detected";
 const NONE_TEXT: &str = "The selected items do not need extra runtimes. You can continue.";
+const NOT_CHECKED_SUBTITLE: &str = "What your selected items need is not known yet.";
+const NOT_CHECKED_TEXT: &str = "MigrateX does not work out what the selected items need yet. A runtime or Windows feature may be missing on the destination.";
 const STATS: [&str; 4] = [
     "Detected",
     "Already present",
@@ -76,6 +78,20 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
         .map_or(NO_DESTINATION, |d| d.name.as_str());
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
+    if !ws.dependencies_checked {
+        page_header(ui, TITLE, &[Run::plain(NOT_CHECKED_SUBTITLE)], |_| {});
+        surface::card(ui, |ui| {
+            surface::empty(
+                ui,
+                Icon::Alert,
+                Tone::Warn,
+                NOT_CHECKED,
+                NOT_CHECKED_TEXT,
+                |_| {},
+            );
+        });
+        return intent;
+    }
     let subtitle = [
         Run::plain(SUBTITLE_BEFORE),
         Run::bold(dest),

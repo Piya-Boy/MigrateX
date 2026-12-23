@@ -6,7 +6,7 @@
 
 use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
-use super::conflicts::NOT_CHECKED;
+use super::NOT_CHECKED;
 use super::package::{KV_LABEL, estimate, help, titled};
 use super::{MigrationPage, destination_device, storage_device};
 use crate::application::services::workspace::{
