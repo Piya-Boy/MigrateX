@@ -615,7 +615,7 @@ fn drawer(ui: &mut Ui, view: &mut JobsView, ws: &WorkspaceState) -> Option<Inten
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             text::rich(
                 ui,
-                TextSpec::new(13.0, 20.0, 700.0),
+                TextSpec::new(13.0, 20.0, typography::BOLD),
                 p.text,
                 &[Run::bold("Items")],
             );
