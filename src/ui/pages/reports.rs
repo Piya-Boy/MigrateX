@@ -727,7 +727,17 @@ mod tests {
         ws: &WorkspaceState,
         events: Vec<Event>,
     ) -> (FullOutput, Option<Intent>) {
-        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE + 312.0, 4000.0));
+        run_at(ctx, view, ws, PAGE, events)
+    }
+
+    fn run_at(
+        ctx: &Context,
+        view: &mut ReportsView,
+        ws: &WorkspaceState,
+        width: f32,
+        events: Vec<Event>,
+    ) -> (FullOutput, Option<Intent>) {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(width + 312.0, 4000.0));
         let input = RawInput {
             screen_rect: Some(window),
             events,
@@ -737,10 +747,10 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             let mut col = ui.new_child(
                 UiBuilder::new()
-                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(PAGE, 4000.0)))
+                    .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 4000.0)))
                     .layout(Layout::top_down(Align::Min)),
             );
-            col.set_width(PAGE);
+            col.set_width(width);
             intent = show(&mut col, view, ws);
         });
         out.textures_delta.clear();
@@ -980,7 +990,10 @@ mod tests {
                 2,
                 &[
                     [0.0, 178.0, 1152.0, 304.0],
+                    [1074.25, 193.0, 60.75, 20.0],
                     [17.0, 239.0, 26.0, 26.0],
+                    [17.0, 298.0, 26.0, 26.0],
+                    [17.0, 357.0, 26.0, 26.0],
                     // The first row's `border-bottom`.
                     [17.0, 287.0, 1118.0, 1.0],
                     [17.0, 416.0, 26.0, 26.0],
@@ -1087,6 +1100,65 @@ mod tests {
                 .expect("the empty line");
             assert!((r.min.x - at.x).abs() <= 0.1, "{line}: {r:?}");
             assert!((r.center().y - at.y).abs() <= 1.0, "{line}: {r:?}");
+        }
+    }
+
+    /// Edge on the 672px page (`board_probe.py Reports.dc.html 696`, one `tab:` per
+    /// probe): the Items, Verification and Audit log tabs' boxes.
+    #[test]
+    fn narrow_reports_tabs_match_edge() {
+        let mut state = ws().state().clone();
+        state.focus_job = "MX-2039".into();
+        state.verification = crate::application::services::workspace::JobRun {
+            job: "MX-2039".into(),
+            status: RunStatus::Done,
+            completed: 4,
+        };
+        let cases: [(usize, &[[f32; 4]]); 3] = [
+            (
+                1,
+                &[
+                    [0.0, 196.0, 672.0, 402.0],
+                    [362.52, 263.5, 94.64, 20.0],
+                    [362.52, 344.5, 94.64, 20.0],
+                    [362.52, 445.5, 178.23, 20.0],
+                    [362.52, 546.5, 178.23, 20.0],
+                ],
+            ),
+            (
+                2,
+                &[
+                    [0.0, 196.0, 672.0, 304.0],
+                    [594.25, 211.0, 60.75, 20.0],
+                    [17.0, 257.0, 26.0, 26.0],
+                    [17.0, 316.0, 26.0, 26.0],
+                    [17.0, 375.0, 26.0, 26.0],
+                    [17.0, 434.0, 26.0, 26.0],
+                ],
+            ),
+            (5, &[[0.0, 248.0, 672.0, 366.0], [0.0, 196.0, 260.0, 32.0]]),
+        ];
+        for (tab, boxes) in cases {
+            let view = &mut ReportsView {
+                tab,
+                ..ReportsView::default()
+            };
+            let ctx = ctx();
+            run_at(&ctx, view, &state, 672.0, vec![]);
+            let (out, _) = run_at(&ctx, view, &state, 672.0, vec![]);
+            let shapes: Vec<Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+            let painted = crate::ui::pages::test_support::rects(&shapes);
+            for &[x, y, w, h] in boxes {
+                let want = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                assert!(
+                    painted.iter().any(|r| {
+                        (r.rect.min - want.min).abs().max_elem() <= 0.1
+                            && (r.rect.max - want.max).abs().max_elem() <= 0.1
+                    }),
+                    "tab {tab}: no rect {want:?} in {:?}",
+                    painted.iter().map(|r| r.rect).collect::<Vec<_>>()
+                );
+            }
         }
     }
 
