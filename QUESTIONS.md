@@ -6,6 +6,24 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-033 — May a migration start while dependencies were not checked?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (no document says; it changes what the user approves)
+- Blocks: enabling Start in the local workspace.
+- Context: `SPEC.md` §8 requires detecting dependencies and §11 step 8 reviewing them before a migration, so (a) departs from the specification until detection exists. Dependency detection is Deferred (item 8), because only application-specific strategies would declare requirements. The local workspace therefore shows "Not checked", and Start refuses with "dependencies not checked", so as planned Start can never be enabled in Phase 1.
+- Question: (a) allow Start, with Final Confirmation keeping "Dependencies: Not checked" and its acknowledgement box naming that; (b) keep Start refused until detection is built, which means taking item 8's detection out of Deferred; or (c) something else you name?
+- Recommendation: (a). The user is told plainly before approving, and the methods offered today (settings export/import and manual) install nothing.
+
+### Q-032 — Where does the user approve a finding that could not be read again?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (no approved screen has this control)
+- Blocks: packaging an item carried over from an earlier scan. It is refused today; scanning again, once the area can be read, also clears it.
+- Context: the model lets the user approve such a finding (`ScanSnapshot::approve`), and no screen offers it.
+- Question: (a) no approval in Phase 1: the item is refused and the note says to scan again; or (b) an "Use the earlier reading" button in the item's detail drawer on Choose Items?
+- Recommendation: (a). It never packages something that could not be read now.
+
 ### Q-031 — Where does the user reset a damaged backup list?
 
 - Raised: 2026-12-23

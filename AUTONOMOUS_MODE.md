@@ -348,3 +348,5 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | This computer is named by the Windows adapter (GetComputerNameExW); fixed a stale host test | Completed | merge of feat/computer-name
 2026-12-23 | Transfer sending takes a bandwidth cap; raised Q-030 (plugin source) and Q-031 (backup list reset) | Completed | merge of feat/transfer-bandwidth-limit
 2026-12-23 | A long computer name can be announced and paired | Completed | merge of fix/long-computer-name
+2026-12-23 | Named what each unfinished row waits for; raised Q-032 and Q-033 | Completed | merge of docs/blocker-list
+2026-12-23 | Item 1 marked Completed: every slice is Completed except the Deferred licence file, and the five checks pass | Completed | merge of docs/blocker-list

@@ -25,7 +25,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | In Progress |
+| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Completed |
 | 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | In Progress |
@@ -301,11 +301,29 @@ Each blocks only the part named; the rest of its row continues.
 - Q-024 (2026-12-23): when this computer may ask paired devices whether they are there (item 16, showing them Online).
 - Q-025 (2026-12-23): where the user chooses to receive a package (item 11, starting the transfer listener from the app).
 - Q-026 (2026-12-23): where the receiving computer approves and runs a restore (item 13, restoring a package from the app).
+- Q-033 (2026-12-23): whether Start may be enabled while dependencies are not checked (item 16).
+- Q-032 (2026-12-23): approving a finding that could not be read again (item 16).
 - Q-030 (2026-12-23): where a plugin comes from and how it is checked (item 15, the install step).
 - Q-031 (2026-12-23): where the user resets a damaged backup list (item 13).
 - Q-028 (2026-12-23): where the user changes a paired device's role (item 16, switching the app to the local workspace).
 - Q-029 (2026-12-23): whether pairing shows a QR code (item 4, needs a crate).
 - Q-027 (2026-12-23): "<name>, encrypted" on Final Confirmation and the Package step's "Data size" (item 16, enabling Start).
+
+What each unfinished row waits for (checked 2026-12-23):
+
+| Row | Waits for |
+|---|---|
+| Pairing and certificate authentication | Q-029 (QR code), Q-024 (connection monitoring) |
+| Destination status | Q-026: whether the destination is checked there or through an agent |
+| Installation outcomes | Dependency detection, which is Deferred; nothing offers an installing method |
+| LAN, Wi-Fi, Direct PC-to-PC, bandwidth limit | Q-025; sending starts from a job, so also Q-027 and Q-033; a timing between two computers needs a second PC |
+| Other methods | Q-026 |
+| Runtime host and protocol | Q-030. A plugin's container profile is removed when its process ends; one left by a crash is removed by the uninstall step, which needs an install step |
+| Local workspace: announcing, pairing, connection status | Q-024, Q-028 |
+| Jobs and reports in the local workspace | Q-026, Q-027, Q-032, Q-033 |
+| Packages page on real data (list, validate, delete) | Nothing: it can be built now |
+| Items 9, 12 and 14 | No open slice of their own; their real-data wiring is in the item 16 rows above and below |
+| Switch the app to the local workspace | The rows above |
 
 Before Q-019, the owner answered Q-004 to Q-018 on 2026-12-15 (all under `QUESTIONS.md` > Resolved). The answers changed these rows: PDF report export is Deferred, the plugin runtime host is Pending, license notices are Pending, the pairing session is unblocked, and item 16's real-data wiring is unblocked.
 
