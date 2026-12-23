@@ -703,13 +703,11 @@ fn restore_variable(
         None => payload.value.clone(),
         Some(current) if *current == payload.value => return ItemResult::AlreadyPresent,
         // PATH is merged, never replaced (Items step: "its entries are merged").
-        Some(current) if payload.name.eq_ignore_ascii_case("path") => {
-            match merge_path(current, &payload.value) {
-                None => return ItemResult::NotText,
-                Some(merged) if merged == *current => return ItemResult::AlreadyPresent,
-                Some(merged) => merged,
-            }
-        }
+        Some(current) if is_merged(&payload.name) => match merge_path(current, &payload.value) {
+            None => return ItemResult::NotText,
+            Some(merged) if merged == *current => return ItemResult::AlreadyPresent,
+            Some(merged) => merged,
+        },
         Some(_) => {
             let resolution = plan
                 .conflicts
@@ -863,6 +861,35 @@ pub fn git_conflict(profile: &Path, files: &[ConfigFile]) -> Result<Option<Confl
         )
         .expect("an id and two options")
     }))
+}
+
+/// The conflict the user resolves before `payload`'s variable is written: the
+/// destination holds another value (`SPEC.md` §12). PATH is merged, so it has none.
+/// Neither value is kept in the conflict: a variable may hold a secret.
+pub fn variable_conflict(
+    payload: &VariablePayload,
+    store: &dyn VariableStore,
+) -> Result<Option<Conflict>, StoreError> {
+    let current = store.read_variable(&payload.name)?;
+    let differs = current.is_some_and(|current| current != payload.value);
+    Ok((differs && !is_merged(&payload.name)).then(|| {
+        let options = vec![
+            ConflictResolution::Overwrite,
+            ConflictResolution::KeepDestination,
+        ];
+        Conflict::new(
+            payload.item.as_str().to_owned(),
+            payload.item.clone(),
+            ConflictKind::ExistingConfiguration,
+            options,
+        )
+        .expect("an id and two options")
+    }))
+}
+
+/// Whether the variable's entries are added to the destination's, never replacing them.
+fn is_merged(name: &str) -> bool {
+    name.eq_ignore_ascii_case("path")
 }
 
 const KEEP: Option<ConflictResolution> = Some(ConflictResolution::KeepDestination);
@@ -1228,6 +1255,42 @@ pub(crate) mod tests {
         );
         assert!(store.values.is_empty());
         assert_eq!(job.outcome(&id("var:editor")), None);
+    }
+
+    /// Exactly the variables a restore refuses for want of a resolution are conflicts.
+    #[test]
+    fn a_variable_conflicts_exactly_when_restore_would_refuse_it() {
+        let mut store = FakeStore::with(&[
+            ("PATH", Text(r"C:\Windows".to_owned())),
+            ("EDITOR", Text("vim".to_owned())),
+            ("LANG", Text("th_TH".to_owned())),
+        ]);
+        let conflicts: Vec<_> = payloads()
+            .iter()
+            .filter_map(|p| variable_conflict(p, &store).expect("read"))
+            .collect();
+        let mut job = running(plan());
+        let report = restore(
+            &mut job,
+            &package(),
+            &approval(),
+            &payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
+        for item in ["var:path", "var:editor", "var:lang"] {
+            let refused = result(&report, item).0 == ItemResult::DestinationDiffers;
+            let found = conflicts.iter().any(|c| *c.item() == id(item));
+            assert_eq!(found, refused, "{item}");
+        }
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].kind(), ConflictKind::ExistingConfiguration);
+        assert_eq!(conflicts[0].resolution(), None, "the user chooses");
+
+        // A destination PATH that differs is merged, whatever case it is written in.
+        let path = payload("Path", Text(r"C:\other".to_owned()));
+        assert_eq!(variable_conflict(&path, &store), Ok(None));
     }
 
     #[test]
