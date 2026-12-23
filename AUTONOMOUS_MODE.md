@@ -322,3 +322,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Progress page's activity log no longer squeezed to 64px low on the screen | Completed | merge of fix/short-log
 2026-12-23 | Dashboard's MigrateX Agent texts centered in their row as in the mockup | Completed | merge of fix/dashboard-agent-row
 2026-12-23 | Fidelity dump sets each screen's job state as its mockup board has it; Verify, Results and Jobs compared by script | Completed | merge of test/fidelity-job-state
+2026-12-23 | Narrow-window drawers and dialogs need no comparison (fixed widths); mockup texts not found by script are fragments or state | Completed | merge of docs/narrow-overlays
