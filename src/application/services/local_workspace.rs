@@ -2072,6 +2072,8 @@ impl Workspace for LocalWorkspace {
     fn reset_settings(&mut self) {
         self.reset_validation();
         self.state.reset_settings();
+        // Nor is the sample's folder a default to return to.
+        self.state.settings.store_path.clear();
     }
 
     fn restore_settings(&mut self, settings: Settings) {
@@ -2742,6 +2744,14 @@ mod tests {
     fn scan(ws: &mut LocalWorkspace) -> Vec<Notice> {
         ws.start_scan("local");
         settle(ws)
+    }
+
+    #[test]
+    fn restoring_defaults_brings_no_store_folder_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = Failing::new().open(dir.path());
+        ws.reset_settings();
+        assert_eq!(ws.state().settings.store_path, "");
     }
 
     #[test]

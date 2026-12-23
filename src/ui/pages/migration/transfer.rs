@@ -218,6 +218,8 @@ pub(super) fn choices(page: &MigrationPage, ws: &WorkspaceState) -> Vec<Choice> 
                         nas.map_or("NAS", |d| d.name.as_str())
                     ),
                 ),
+                // Nothing uploads anywhere yet, whatever a saved setting says.
+                Method::Cloud if !ws.simulated => (false, "Not available yet".to_owned()),
                 Method::Cloud => (
                     ws.settings.cloud,
                     if ws.settings.cloud {
@@ -256,9 +258,11 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) {
         &[
             Run::plain("Choose how the package reaches "),
             Run::bold(dest),
-            Run::plain(
-                ". MigrateX works fully offline; the cloud option is off unless you enable it.",
-            ),
+            Run::plain(if ws.simulated {
+                ". MigrateX works fully offline; the cloud option is off unless you enable it."
+            } else {
+                ". MigrateX works fully offline."
+            }),
         ],
     );
     methods(ui, form, &choices);
