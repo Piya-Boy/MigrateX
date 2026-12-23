@@ -298,3 +298,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | A sealed store that saved before loading would have repeated a nonce (backup, job state, identity) | Completed | merge of bugfix/state-nonce-reuse
 2026-12-23 | A rollback after a resumed restore reported itself complete while earlier changes remained | Completed | merge of bugfix/rollback-after-resume
 2026-12-23 | Git restore originals registered in the backup registry, first run and resume (item 13 slice) | Completed | merge of feature/git-restore-backup
+2026-12-23 | Git restore: read-only inspect, conflict and file verification (item 13 and 14 slice) | Completed | merge of feature/git-restore-inspect

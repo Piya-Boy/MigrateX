@@ -18,7 +18,7 @@ use std::fmt;
 use std::path::Path;
 
 use crate::domain::entities::configuration::{ConfigFile, Configuration};
-use crate::domain::entities::conflict::ConflictResolution;
+use crate::domain::entities::conflict::{Conflict, ConflictKind, ConflictResolution};
 use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::inventory::ComponentValue;
 use crate::domain::entities::migration_item::{
@@ -695,6 +695,38 @@ fn restore_variable(
     }
 }
 
+/// Git's files as the writer takes them.
+pub(crate) fn incoming(files: &[ConfigFile]) -> Vec<Incoming<'_>> {
+    files
+        .iter()
+        .map(|file| Incoming {
+            path: file.path.as_str(),
+            bytes: &file.bytes,
+        })
+        .collect()
+}
+
+/// The conflict the user resolves before Git's files are written: at least one of
+/// them would replace other content (`SPEC.md` §12). The files are one item, since
+/// they include one another, so keeping the destination keeps all of them.
+pub fn git_conflict(profile: &Path, files: &[ConfigFile]) -> Result<Option<Conflict>, Refused> {
+    let replaced = git_files::inspect(profile, &incoming(files))?.replaced;
+    Ok((!replaced.is_empty()).then(|| {
+        let item = Configuration::item_id();
+        let options = vec![
+            ConflictResolution::Overwrite,
+            ConflictResolution::KeepDestination,
+        ];
+        Conflict::new(
+            item.as_str().to_owned(),
+            item,
+            ConflictKind::ExistingConfiguration,
+            options,
+        )
+        .expect("an id and two options")
+    }))
+}
+
 /// Writes Git's files. A file that differs is replaced only under the user's
 /// Overwrite resolution, as a variable is.
 fn restore_git(plan: &MigrationPlan, item: &ItemId, git: &mut GitRestore<'_>) -> ItemResult {
@@ -703,14 +735,7 @@ fn restore_git(plan: &MigrationPlan, item: &ItemId, git: &mut GitRestore<'_>) ->
         .iter()
         .find(|c| c.item() == item)
         .and_then(|c| c.resolution());
-    let files: Vec<Incoming<'_>> = git
-        .files
-        .iter()
-        .map(|file| Incoming {
-            path: file.path.as_str(),
-            bytes: &file.bytes,
-        })
-        .collect();
+    let files = incoming(git.files);
     let replace = resolution == Some(ConflictResolution::Overwrite);
     let failed = |why: String| ItemResult::WriteFailed(StoreError(why));
     match git_files::write(git.profile, &files, replace, |o| (git.keep)(o)) {
@@ -2224,6 +2249,76 @@ pub(crate) mod tests {
             assert!(kept.is_empty());
             assert!(!home.path().join(".gitconfig").exists());
             assert_eq!(job.outcome(&Configuration::item_id()), None);
+        }
+
+        #[test]
+        fn a_conflict_is_raised_only_for_a_file_that_would_be_replaced() {
+            let home = tempfile::tempdir().expect("profile");
+            let list = files(&[(".gitconfig", "new"), (".config/git/ignore", "new")]);
+            // Nothing there, then the same content: nothing to decide.
+            assert_eq!(git_conflict(home.path(), &list), Ok(None));
+            fs::write(home.path().join(".gitconfig"), "new").expect("file");
+            assert_eq!(git_conflict(home.path(), &list), Ok(None));
+            fs::write(home.path().join(".gitconfig"), "old").expect("file");
+            let conflict = git_conflict(home.path(), &list)
+                .expect("read")
+                .expect("differs");
+            assert_eq!(*conflict.item(), Configuration::item_id());
+            assert_eq!(conflict.kind(), ConflictKind::ExistingConfiguration);
+            assert_eq!(conflict.resolution(), None);
+            assert_eq!(
+                conflict.options(),
+                [
+                    ConflictResolution::Overwrite,
+                    ConflictResolution::KeepDestination
+                ]
+            );
+            // Looking writes nothing.
+            assert!(!home.path().join(".config").exists());
+            let held = fs::read_to_string(home.path().join(".gitconfig")).expect("file");
+            assert_eq!(held, "old");
+        }
+
+        #[test]
+        fn verification_compares_the_destinations_files() {
+            use crate::domain::value_objects::check_results::ItemVerification;
+            use crate::migration::verification::verify;
+
+            let home = tempfile::tempdir().expect("profile");
+            // Two files Git reads, so that one can be wrong while the other holds.
+            let list = [
+                (".gitconfig", "new"),
+                (".config/git/ignore", "new"),
+                (".config/git/hooks/x", "sh"),
+            ];
+            let mut job = job(None);
+            run(&mut job, home.path(), &list).0.expect("ran");
+            let status = |job: &MigrationJob, list: &[(&str, &str)], profile: &Path| {
+                let held = files(list);
+                let git = Some((profile, held.as_slice()));
+                verify(job, &[], git, &FakeStore::default()).items[0].1
+            };
+            // One file Git would not read, then none.
+            assert_eq!(
+                status(&job, &list, home.path()),
+                ItemVerification::PassedWithWarnings
+            );
+            assert_eq!(
+                status(&job, &list[..2], home.path()),
+                ItemVerification::Passed
+            );
+            // A path that must not be read is no check, not a pass.
+            assert_eq!(
+                status(&job, &[("notes.txt", "x")], home.path()),
+                ItemVerification::Unverified
+            );
+            fs::write(home.path().join(".gitconfig"), "changed").expect("edit");
+            assert_eq!(status(&job, &list, home.path()), ItemVerification::Failed);
+            fs::remove_file(home.path().join(".gitconfig")).expect("removed");
+            assert_eq!(status(&job, &list, home.path()), ItemVerification::Failed);
+            // Without the files there is nothing to compare.
+            let none = verify(&job, &[], None, &FakeStore::default()).items[0].1;
+            assert_eq!(none, ItemVerification::Unverified);
         }
 
         #[test]
