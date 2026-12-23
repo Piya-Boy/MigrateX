@@ -113,6 +113,9 @@ const DELETE_PACKAGE_BODY: &str = "The package file is removed from the store. T
      be undone. Your source PC and any destination PC are not affected.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
+const LOCAL_INCLUDE_SECRETS_BODY: &str = "Values and files MigrateX detects as secrets will be \
+     written into the encrypted package. Anyone with the package and passphrase can use \
+     them.\n\nOnly continue if you need them on the destination.";
 const INCLUDE_SECRETS_BODY: &str = "Private keys and saved credentials will be written into \
      the encrypted package. Anyone with the package and passphrase can use them.\n\nOnly \
      continue if you need them on the destination.";
@@ -1291,7 +1294,14 @@ impl Shell {
                 Dialog::Confirm(Confirmation::IncludeSecrets) => {
                     overlay::modal_header(ui, Tone::Err, Icon::Alert, INCLUDE_SECRETS_TITLE);
                     overlay::modal_body(ui, |ui| {
-                        overlay::modal_text(ui, INCLUDE_SECRETS_BODY);
+                        overlay::modal_text(
+                            ui,
+                            if state.simulated {
+                                INCLUDE_SECRETS_BODY
+                            } else {
+                                LOCAL_INCLUDE_SECRETS_BODY
+                            },
+                        );
                     });
                     overlay::modal_footer(ui, |ui| {
                         if Button::new("Cancel").show(ui).clicked() {
@@ -3753,6 +3763,13 @@ mod tests {
             std::thread::yield_now();
             ws.advance(1);
         }
+        ws.start_diagnostics("local");
+        while ws.state().diagnostics.status != RunStatus::Done {
+            assert!(Instant::now() < deadline, "the diagnostics never ended");
+            std::thread::yield_now();
+            ws.advance(1);
+        }
+        assert_eq!(ws.state().settings.store_path, "", "no folder was chosen");
         let screens = crate::ui::navigation::SCREENS
             .iter()
             .map(|(_, _, route)| (*route, 0))
@@ -3801,9 +3818,32 @@ mod tests {
                 "Will be created",
                 "+ restore point",
                 "File picking is simulated",
+                // Nothing is judged, only these are scanned, and no SSH key or
+                // browser login is looked for.
+                "No blocking issues",
+                "settings and user data",
+                "this prototype",
+                "browser-saved",
+                "dev-workstation-2026-12",
             ] {
                 if drawn.iter().any(|t| t.contains(claim)) {
                     failures.push(format!("{:?} {} {tab}: {claim}", route.page, route.sub));
+                }
+            }
+            // What is said instead, so an empty screen does not pass.
+            for (page, sub, said) in [
+                (Page::Migration, "diagnostics", "nothing here is judged"),
+                (
+                    Page::Migration,
+                    "scanner",
+                    "environment variables and Git settings",
+                ),
+                (Page::Migration, "package", "detects as secrets"),
+                (Page::Migration, "package", "migratex-package"),
+            ] {
+                if (route.page, route.sub) == (page, sub) && !drawn.iter().any(|t| t.contains(said))
+                {
+                    failures.push(format!("{page:?} {sub} {tab}: missing {said}"));
                 }
             }
         }
@@ -3905,6 +3945,14 @@ mod tests {
             "{drawn:?}"
         );
         assert!(drawn.iter().all(|t| !t.0.contains("imulated")), "{drawn:?}");
+        // Turning secrets on says what a real package would take.
+        shell.dialog = None;
+        shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
+        for _ in 0..2 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        let asks = "detects as secrets will be written";
+        assert!(drawn.iter().any(|t| t.0.contains(asks)), "{drawn:?}");
         shell.dialog = None;
         shell.go(Route::new(Page::Migration, "items"));
         let mut shapes = vec![];

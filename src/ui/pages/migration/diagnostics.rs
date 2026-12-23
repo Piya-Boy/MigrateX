@@ -139,7 +139,9 @@ pub(in crate::ui) fn show(
                         RunStatus::Idle => "Not run",
                         RunStatus::Running => "Running…",
                         RunStatus::Blocked => "Paused: permission required",
-                        RunStatus::Done => "Finished. No blocking issues.",
+                        RunStatus::Done if ws.simulated => "Finished. No blocking issues.",
+                        // The real checks are readings; none can block.
+                        RunStatus::Done => "Finished. Readings only; nothing here is judged.",
                     };
                     text::text(ui, typography::T_CAP, p.text3, status);
                 },

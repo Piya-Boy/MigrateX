@@ -1467,7 +1467,11 @@ fn empty_state() -> WorkspaceState {
         samples: Vec::new(),
         max: 100.0,
     };
-    let settings = Settings::default();
+    // No folder is written to until the user names one; the sample's is made up.
+    let settings = Settings {
+        store_path: String::new(),
+        ..Settings::default()
+    };
     WorkspaceState {
         jobs: Vec::new(),
         devices: Vec::new(),

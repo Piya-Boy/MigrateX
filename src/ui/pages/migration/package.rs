@@ -43,6 +43,12 @@ pub(super) const SECRETS_TITLE: &str = "Include private keys and saved credentia
 const SECRETS_NOTE: &str = "Off by default. When on, SSH private keys and browser-saved \
                             logins are added to the encrypted package. They are never \
                             exported silently and never logged.";
+/// Real packages take only what was detected; nothing looks for keys or logins.
+const LOCAL_SECRETS_NOTE: &str = "Off by default. When on, the values and files MigrateX \
+                                  detects as secrets are added to the encrypted package. \
+                                  They are never exported silently and never logged.";
+/// The name a real package starts with.
+pub(super) const LOCAL_DEFAULT_NAME: &str = "migratex-package";
 const LOST: &str =
     "MigrateX cannot recover a lost passphrase, so the package cannot be restored without it.";
 /// `.card-b.col{gap:14px}` and `.g2{gap:14px}`; the column's cards 16 apart.
@@ -320,7 +326,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
             if let Some(asked) = encryption_card(ui, form) {
                 intent = Some(asked);
             }
-            if let Some(asked) = secrets_card(ui, form) {
+            if let Some(asked) = secrets_card(ui, form, ws.simulated) {
                 intent = Some(asked);
             }
         },
@@ -480,10 +486,15 @@ fn encryption_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
 }
 
 /// Secrets: off by default; turning it on asks first (`toggleSecrets`).
-fn secrets_card(ui: &mut Ui, form: &mut PackageForm) -> Option<Intent> {
+fn secrets_card(ui: &mut Ui, form: &mut PackageForm, simulated: bool) -> Option<Intent> {
     titled(ui, "Secrets", |ui| {
         let mut on = form.secrets;
-        if form::check_note(ui, &mut on, SECRETS_TITLE, SECRETS_NOTE).changed() {
+        let note = if simulated {
+            SECRETS_NOTE
+        } else {
+            LOCAL_SECRETS_NOTE
+        };
+        if form::check_note(ui, &mut on, SECRETS_TITLE, note).changed() {
             if on {
                 return Some(Intent::Confirm(Confirmation::IncludeSecrets));
             }
