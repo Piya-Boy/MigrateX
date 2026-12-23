@@ -1,8 +1,9 @@
-//! Keeps what Git's restore is about to replace (`SPEC.md` §9, `SECURITY.md` §6.1,
-//! §7.3): one numbered record for each file and state, never overwritten and never
-//! deleted here. A store belongs to one job: the first record of a path is what the
-//! destination had when that job first came to it, which is what an undo restores; a
-//! later one is what it held when a second run would have replaced it.
+//! Keeps what a restore is about to replace (`SPEC.md` §9, `SECURITY.md` §6.1,
+//! §7.3): one numbered record for each name and state, never overwritten and never
+//! deleted here. A store belongs to one job and holds either Git's files, named by
+//! their paths, or variables, named by a hash (`use_cases::back_up_restore`). The
+//! first record of a name is what the destination had when that job first came to it;
+//! a later one is what it held when a later run would have replaced it.
 //!
 //! A file that may hold a secret is sealed with AES-256-GCM under its own new key,
 //! kept in a separate folder, so no key ever seals twice. The key is still on the same
