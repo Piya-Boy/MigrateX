@@ -56,6 +56,29 @@ impl fmt::Debug for Record {
     }
 }
 
+/// Why an original was not kept, and so nothing was written over it. It names no
+/// path, variable or value, so it may be shown and logged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotKept {
+    /// Another run already holds a backup under this job's id.
+    Held,
+    /// The list of backups cannot be read or saved.
+    Registry,
+    /// The original cannot be added: it cannot be written, its earlier records cannot
+    /// be checked, or there is no room for another.
+    Write,
+}
+
+impl fmt::Display for NotKept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Held => "a backup is already held under this job's id",
+            Self::Registry => "the list of backups cannot be read or saved",
+            Self::Write => "it could not be added to this job's backup",
+        })
+    }
+}
+
 /// A record that is there and cannot be read back.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unreadable;
