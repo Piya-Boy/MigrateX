@@ -3933,9 +3933,10 @@ mod tests {
         }
     }
 
-    /// The state the mockup boards are drawn in: the wizard's picks made and
-    /// every run finished.
-    fn as_the_mockups(shell: &mut Shell, ws: &mut SimulatedWorkspace) {
+    /// The state the screen's mockup board is drawn in: the wizard's picks made and
+    /// the runs finished. The boards' jobs have not moved (MX-2041 at 43%), and
+    /// Verify, Results and Reports follow the finished MX-2039.
+    fn as_the_mockups(shell: &mut Shell, ws: &mut SimulatedWorkspace, route: Route) {
         use crate::application::services::workspace::Method::{
             Copy, Dump, Export, Reinstall, Skip,
         };
@@ -3962,14 +3963,34 @@ mod tests {
         ws.start_scan("d1");
         ws.start_validation(Some("d3"), Default::default());
         ws.validate_checkpoint("MX-2038");
-        ws.verify_job("MX-2041");
+        let followed = matches!(
+            (route.page, route.sub),
+            (Page::Migration, "verify" | "results") | (Page::Reports, _)
+        );
+        if followed {
+            ws.focus_job("MX-2039");
+            ws.verify_job("MX-2039");
+        }
         shell.pages.migration.transfer.method =
             Some(crate::ui::pages::migration::TransferMethod::Lan);
+        // Where the boards show the running job, no time passes.
+        let jobs_at_rest = matches!(
+            (route.page, route.sub),
+            (Page::Jobs | Page::Dashboard, _) | (Page::Migration, "progress")
+        );
+        if jobs_at_rest {
+            return;
+        }
         ws.advance(60);
         // Diagnostics waits for administrator rights part way.
         ws.grant_elevation();
         ws.advance(60);
+        if followed {
+            let verified = ws.state().verification.of("MX-2039").0;
+            assert_eq!(verified, RunStatus::Done, "{route:?}");
+        }
     }
+
     /// A control a screen reader meets says what it is: the mockup's text or
     /// `aria-label`. Every screen's opening tab, before and after the runs, and the
     /// item drawer. Not covered: other tabs, dialogs and the other drawers.
@@ -3989,7 +4010,9 @@ mod tests {
                 shell.go(route);
                 let mut ws = SimulatedWorkspace::new(1);
                 if finished {
-                    as_the_mockups(&mut shell, &mut ws);
+                    as_the_mockups(&mut shell, &mut ws, route);
+                    // The screens whose boards show a job under way, once it ends too.
+                    ws.advance(120);
                 }
                 if drawer {
                     shell.pages.migration.items.open = Some("vscode".into());
@@ -4081,7 +4104,7 @@ mod tests {
                 let _ = writeln!(out, "== {:?}/{} {name}", route.page, route.sub);
                 let shapes = if mockup_state {
                     let mut ws = SimulatedWorkspace::new(1);
-                    as_the_mockups(&mut shell, &mut ws);
+                    as_the_mockups(&mut shell, &mut ws, route);
                     let mut draw = || {
                         let input = RawInput {
                             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
