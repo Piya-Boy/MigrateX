@@ -8,7 +8,7 @@ Measured 2026-12-22 with `board_probe.py Reports.dc.html 1176`, one `tab:` per p
 | Header | Job select 362.56 wide against 362.0, so Export sits 0.54px right |
 | Narrow page (672): the Summary tab's filled and bordered boxes, by script (`README.md`) | Match. The Job select stays 0.56px wider and the tiles' dots are drawn as circles, not compared. |
 | Narrow page (672): Inventory, Packages and Export tabs, by script (`README.md`) | Match but for the Job select, 0.56px wider, and Export beside it, as at 1152 |
-| Narrow page (672): Items, Verification and Audit log tabs | Not measured |
+| Narrow page (672): Items, Verification and Audit log tabs, their cards, badges, row tiles and search (`narrow_reports_tabs_match_edge`, `board_probe.py` at 696, 2026-12-23) | Match. Text positions were not compared. |
 | Dark theme: the theme picks colors only (`README.md`) | Same layout |
 | Screenshots, Light and Dark | Pending |
 
