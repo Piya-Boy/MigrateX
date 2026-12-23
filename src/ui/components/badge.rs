@@ -225,7 +225,7 @@ fn chip_with(
     on: bool,
 ) -> Response {
     let p = theme::palette(ui);
-    Inline {
+    let response = Inline {
         height: 26.0,
         pad_x: 10.0,
         min_width: 0.0,
@@ -261,14 +261,16 @@ fn chip_with(
             }
         },
         1.0,
-    )
+    );
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, label));
+    response
 }
 
 /// `.pill`: the 28px top-bar status button, `surface2` on hover. `icon` is a
 /// leading icon or `.dot`. Label 13px `text`, as on every button.
 pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
     let p = theme::palette(ui);
-    Inline {
+    let response = Inline {
         height: 28.0,
         pad_x: 10.0,
         min_width: 0.0,
@@ -294,7 +296,9 @@ pub fn pill(ui: &mut Ui, label: &str, icon: Option<Lead>) -> Response {
             content: p.text,
         },
         1.0,
-    )
+    );
+    super::button_name(&response, label);
+    response
 }
 
 #[cfg(test)]

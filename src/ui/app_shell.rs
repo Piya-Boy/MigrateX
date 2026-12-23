@@ -3933,6 +3933,91 @@ mod tests {
         }
     }
 
+    /// The state the mockup boards are drawn in: the wizard's picks made and
+    /// every run finished.
+    fn as_the_mockups(shell: &mut Shell, ws: &mut SimulatedWorkspace) {
+        use crate::application::services::workspace::Method::{
+            Copy, Dump, Export, Reinstall, Skip,
+        };
+        let picks = [
+            ("vscode", Reinstall),
+            ("git", Reinstall),
+            ("docker", Reinstall),
+            ("pg", Dump),
+            ("docs", Copy),
+            ("node", Reinstall),
+            ("ssh", Skip),
+            ("rust", Reinstall),
+            ("chrome", Export),
+        ];
+        for (id, method) in picks {
+            ws.set_selected(&[id.to_owned()], true);
+            ws.set_method(id, Some(method));
+        }
+        let choice = &mut shell.pages.migration.choice;
+        choice.source = Some("d1".into());
+        choice.destination = Some("d3".into());
+        ws.start_discovery();
+        ws.start_diagnostics("d1");
+        ws.start_scan("d1");
+        ws.start_validation(Some("d3"), Default::default());
+        ws.validate_checkpoint("MX-2038");
+        ws.verify_job("MX-2041");
+        shell.pages.migration.transfer.method =
+            Some(crate::ui::pages::migration::TransferMethod::Lan);
+        ws.advance(60);
+        // Diagnostics waits for administrator rights part way.
+        ws.grant_elevation();
+        ws.advance(60);
+    }
+    /// A control a screen reader meets says what it is: the mockup's text or
+    /// `aria-label`. Every screen's opening tab, before and after the runs, and the
+    /// item drawer. Not covered: other tabs, dialogs and the other drawers.
+    #[test]
+    fn every_control_has_a_name() {
+        use eframe::egui::accesskit::{Action, Role};
+        let ctx = Context::default();
+        theme::install(&ctx, eframe::egui::ThemePreference::Light);
+        ctx.enable_accesskit();
+        let mut unnamed = vec![];
+        for (_, _, route) in crate::ui::navigation::SCREENS {
+            for (finished, drawer) in [(false, false), (true, false), (true, true)] {
+                if drawer && route.sub != "items" {
+                    continue;
+                }
+                let mut shell = Shell::default();
+                shell.go(route);
+                let mut ws = SimulatedWorkspace::new(1);
+                if finished {
+                    as_the_mockups(&mut shell, &mut ws);
+                }
+                if drawer {
+                    shell.pages.migration.items.open = Some("vscode".into());
+                }
+                let mut update = None;
+                for _ in 0..3 {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                    out.textures_delta.clear();
+                    update = out.platform_output.accesskit_update;
+                }
+                for (_, n) in update.expect("accesskit").nodes {
+                    if n.supports_action(Action::Click)
+                        && n.role() != Role::ScrollBar
+                        && n.label().is_none_or(str::is_empty)
+                    {
+                        let state = (finished, drawer, n.role(), n.bounds());
+                        unnamed.push(format!("{:?}/{} {state:?}", route.page, route.sub));
+                    }
+                }
+            }
+        }
+        assert!(unnamed.is_empty(), "{unnamed:#?}");
+    }
+
     #[test]
     #[ignore = "a fidelity tool: set MIGRATEX_COLOR_DUMP"]
     fn dump_colors() {
@@ -3977,43 +4062,6 @@ mod tests {
         let Ok(path) = std::env::var("MIGRATEX_COLOR_DUMP") else {
             return;
         };
-        /// The state the mockup boards are drawn in: the wizard's picks made and
-        /// every run finished.
-        fn as_the_mockups(shell: &mut Shell, ws: &mut SimulatedWorkspace) {
-            use crate::application::services::workspace::Method::{
-                Copy, Dump, Export, Reinstall, Skip,
-            };
-            let picks = [
-                ("vscode", Reinstall),
-                ("git", Reinstall),
-                ("docker", Reinstall),
-                ("pg", Dump),
-                ("docs", Copy),
-                ("node", Reinstall),
-                ("ssh", Skip),
-                ("rust", Reinstall),
-                ("chrome", Export),
-            ];
-            for (id, method) in picks {
-                ws.set_selected(&[id.to_owned()], true);
-                ws.set_method(id, Some(method));
-            }
-            let choice = &mut shell.pages.migration.choice;
-            choice.source = Some("d1".into());
-            choice.destination = Some("d3".into());
-            ws.start_discovery();
-            ws.start_diagnostics("d1");
-            ws.start_scan("d1");
-            ws.start_validation(Some("d3"), Default::default());
-            ws.validate_checkpoint("MX-2038");
-            ws.verify_job("MX-2041");
-            shell.pages.migration.transfer.method =
-                Some(crate::ui::pages::migration::TransferMethod::Lan);
-            ws.advance(60);
-            // Diagnostics waits for administrator rights part way.
-            ws.grant_elevation();
-            ws.advance(60);
-        }
         let mockup_state = std::env::var_os("MIGRATEX_COLOR_STATE").is_some();
         // A 1152px page (or `MIGRATEX_PAGE_WIDTH`), as probed, in a window wider by the
         // sidebar and margins, and tall enough to paint all of it.

@@ -8,6 +8,7 @@ use crate::application::services::workspace::{
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
+use crate::ui::components::button_name;
 use crate::ui::components::form::{self, Tab};
 use crate::ui::components::table::{self, Col, Table};
 use crate::ui::components::{BINDING, overlay, surface, text};
@@ -401,6 +402,7 @@ fn row_button(ui: &mut Ui, label: &str) -> eframe::egui::Response {
     let p = theme::palette(ui);
     let g = ROW_TITLE.galley(ui, label, p.text, Some(ui.available_width()));
     let (rect, response) = ui.allocate_exact_size(g.size(), Sense::click());
+    button_name(&response, label);
     ui.painter().galley(rect.min, g, p.text);
     if response.has_focus() {
         crate::ui::components::focus_ring(ui.painter(), rect, 0);
@@ -578,7 +580,9 @@ fn drawer(ui: &mut Ui, view: &mut JobsView, ws: &WorkspaceState) -> Option<Inten
                     text::text(ui, typography::T_CAP, p.text3, &job.title);
                 },
             );
-            if button::icon_button(ui, Icon::X, DRAWER_ICON).clicked() {
+            let x = button::icon_button(ui, Icon::X, DRAWER_ICON);
+            button_name(&x, "Close");
+            if x.clicked() {
                 close = true;
             }
         });
@@ -1264,6 +1268,33 @@ mod tests {
         let mut v = view(0);
         click(&mut v, ws.state(), centre(185.66, 74.0, 93.44, 36.0));
         assert_eq!(v.tab, 2);
+    }
+
+    /// The open drawer's close button is an icon: it says "Close".
+    #[test]
+    fn the_drawers_controls_have_names() {
+        use eframe::egui::accesskit::Action;
+        let ws = SimulatedWorkspace::new(1);
+        let mut v = JobsView {
+            open: Some("MX-2038".into()),
+            ..view(0)
+        };
+        let ctx = ctx();
+        ctx.enable_accesskit();
+        run(&ctx, &mut v, ws.state(), PAGE, vec![]);
+        let (out, _) = run(&ctx, &mut v, ws.state(), PAGE, vec![]);
+        let nodes = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit")
+            .nodes;
+        let names: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.supports_action(Action::Click))
+            .map(|(_, n)| n.label().unwrap_or_default())
+            .collect();
+        assert!(names.contains(&"Close"), "{names:?}");
+        assert!(!names.contains(&""), "{names:?}");
     }
 
     /// The drawer's buttons: Close shuts it; Open progress goes to the job's progress,

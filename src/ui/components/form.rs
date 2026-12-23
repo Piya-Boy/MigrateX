@@ -741,8 +741,13 @@ fn seg_in(ui: &mut Ui, selected: &mut usize, items: &[Item<'_>], stretch: bool) 
                     }
                     if let Some(title) = item.title {
                         overlay::tip(ui, &r, title, overlay::TipSide::Below);
-                        super::button_name(&r, title);
                     }
+                    // Named by its `title`, else its label, and said when picked.
+                    let name = item.title.unwrap_or(item.label);
+                    r.widget_info(|| {
+                        let button = eframe::egui::Role::Button;
+                        eframe::egui::WidgetInfo::selected(button, true, on, name)
+                    });
                     if r.clicked() {
                         picked = Some(i);
                     }
@@ -813,6 +818,10 @@ pub fn tabs(ui: &mut Ui, selected: &mut usize, tabs: &[Tab<'_>]) -> Response {
         let r = ui
             .interact(rect, ui.auto_id_with(("tab", i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        let on = i == *selected;
+        r.widget_info(|| {
+            eframe::egui::WidgetInfo::selected(eframe::egui::Role::Tab, true, on, tab.label)
+        });
         // The 2px bottom border is part of the tab's height: content centers above it.
         let cy = rect.top() + 17.0;
         let painter = ui.painter();

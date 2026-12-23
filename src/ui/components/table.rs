@@ -451,6 +451,7 @@ pub fn th_sort(ui: &mut Ui, label: &str, icon: Option<Icon>) -> Response {
     // the line box is 21px with the 20px button at its top.
     let (rect, response) = ui.allocate_exact_size(vec2(g.size().x + icon_w, LINE), Sense::click());
     ui.add_space(1.0);
+    super::button_name(&response, label);
     let color = if response.hovered() { p.text } else { p.text3 };
     ui.painter().galley(rect.min, g.clone(), color);
     if let Some(icon) = icon {
@@ -480,13 +481,23 @@ fn line_checkbox(ui: &mut Ui, checked: &mut bool, enabled: bool, line: f32) -> R
 }
 
 /// `th.cb` checkbox: a 23px line box, the box 1px down.
-pub fn th_check(ui: &mut Ui, checked: &mut bool) -> Response {
-    line_checkbox(ui, checked, true, 23.0)
+pub fn th_check(ui: &mut Ui, checked: &mut bool, name: &str) -> Response {
+    let response = line_checkbox(ui, checked, true, 23.0);
+    named_checkbox(&response, true, *checked, name);
+    response
 }
 
 /// `td.cb` checkbox: a 22px line box, the box 1px down.
-pub fn td_check(ui: &mut Ui, checked: &mut bool, enabled: bool) -> Response {
-    line_checkbox(ui, checked, enabled, 22.0)
+pub fn td_check(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str) -> Response {
+    let response = line_checkbox(ui, checked, enabled, 22.0);
+    named_checkbox(&response, enabled, *checked, name);
+    response
+}
+
+/// A bare checkbox says what it selects (the mockup's `aria-label`).
+fn named_checkbox(response: &Response, enabled: bool, on: bool, name: &str) {
+    use eframe::egui::{Role, WidgetInfo};
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, on, name));
 }
 
 /// A `.badge` in a cell, on its 21px line box. An inline-flex box takes its baseline from
@@ -589,14 +600,14 @@ mod tests {
                     ui,
                     |ui, c| {
                         if c == 0 {
-                            th_check(ui, &mut all);
+                            th_check(ui, &mut all, "All rows");
                         } else {
                             th(ui, "Name");
                         }
                     },
                     |ui, r, c| {
                         if c == 0 {
-                            td_check(ui, &mut on[r], true);
+                            td_check(ui, &mut on[r], true, "Row");
                         } else {
                             text(ui, T_TD, LIGHT.text, "Google Chrome");
                             text(ui, typography::T_CAP, LIGHT.text3, "Google LLC");
@@ -824,10 +835,10 @@ mod tests {
             sizes.push((0.0, ui.cursor().top() - top));
             let mut on = true;
             let top = ui.cursor().top();
-            th_check(ui, &mut on);
+            th_check(ui, &mut on, "All rows");
             sizes.push((0.0, ui.cursor().top() - top));
             let top = ui.cursor().top();
-            td_check(ui, &mut on, true);
+            td_check(ui, &mut on, true, "Row");
             sizes.push((0.0, ui.cursor().top() - top));
         });
         assert_eq!(

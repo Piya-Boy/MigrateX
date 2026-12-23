@@ -12,6 +12,7 @@ use crate::application::services::workspace::{
 };
 use crate::ui::components::badge::{self, Tone};
 use crate::ui::components::button::{self, Button};
+use crate::ui::components::button_name;
 use crate::ui::components::form::Input;
 use crate::ui::components::table::{Col, Table, Width};
 use crate::ui::components::{Lead, surface, table, text};
@@ -298,7 +299,9 @@ fn table_card(ui: &mut Ui, view: &mut PreviewView, ws: &WorkspaceState) {
                 match c {
                     0 => {
                         let icon = chevron(is_open);
-                        if button::icon_button_sized(ui, icon, CHEVRON, CHEVRON_BOX).clicked() {
+                        let steps = button::icon_button_sized(ui, icon, CHEVRON, CHEVRON_BOX);
+                        button_name(&steps, &format!("Show steps for {}", item.name));
+                        if steps.clicked() {
                             toggle = Some(item.id.clone());
                         }
                     }
