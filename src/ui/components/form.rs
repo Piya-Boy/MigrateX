@@ -792,8 +792,8 @@ impl<'a> Tab<'a> {
 
 /// `.tabs`: tabs 4px apart over a 1px `border` line across the width. Each `.tab` is 36px
 /// high with 12px padding, 13px 500 `text` (the `button` cascade overrides `text2`), and a
-/// 2px bottom border, `primary` on the selected tab, that overlaps the line. Content is
-/// centered above that border. `changed()` on a new pick.
+/// 2px bottom border, `primary` on the selected tab, of which the browser shows the upper
+/// pixel, above the line. Content is centered above that border. `changed()` on a new pick.
 pub fn tabs(ui: &mut Ui, selected: &mut usize, tabs: &[Tab<'_>]) -> Response {
     let p = theme::palette(ui);
     let label = typography::control(13.0, 500.0);
@@ -843,7 +843,10 @@ pub fn tabs(ui: &mut Ui, selected: &mut usize, tabs: &[Tab<'_>]) -> Response {
             painter.galley(pos, c, p.text2);
         }
         if i == *selected {
-            let line = Rect::from_x_y_ranges(rect.x_range(), (rect.bottom() - 2.0)..=rect.bottom());
+            let line = Rect::from_x_y_ranges(
+                rect.x_range(),
+                (rect.bottom() - 2.0)..=(rect.bottom() - BORDER),
+            );
             painter.rect_filled(line, 0.0, p.primary);
         }
         if r.has_focus() {
@@ -1314,8 +1317,10 @@ mod tests {
             "{underline:?}"
         );
         assert!((underline.width() - 94.78).abs() < 0.1, "{underline:?}");
-        assert_eq!(underline.height(), 2.0);
-        assert_eq!(underline.bottom(), 36.0);
+        // Edge draws one pixel of the 2px border: the strip's `overflow-x:auto` clips
+        // the row `margin-bottom:-1px` pushes out, so the line shows under it.
+        assert_eq!(underline.height(), 1.0);
+        assert_eq!(underline.bottom(), 35.0);
         click(&ctx, pos2(20.0, 18.0), &mut |ui| {
             tabs(ui, &mut selected, &tabs_list);
         });

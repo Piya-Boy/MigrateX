@@ -324,3 +324,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Fidelity dump sets each screen's job state as its mockup board has it; Verify, Results and Jobs compared by script | Completed | merge of test/fidelity-job-state
 2026-12-23 | Narrow-window drawers and dialogs need no comparison (fixed widths); mockup texts not found by script are fragments or state | Completed | merge of docs/narrow-overlays
 2026-12-23 | Check-row and Jobs drawer titles use the 600 face the mockup renders | Completed | merge of fix/row-title-weight
+2026-12-23 | The selected tab's underline is 1px, as Edge draws it | Completed | merge of fix/tab-underline
