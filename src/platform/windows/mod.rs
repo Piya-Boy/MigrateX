@@ -27,6 +27,10 @@ use registry::RegistryError;
 pub struct WindowsAdapter;
 
 impl PlatformAdapter for WindowsAdapter {
+    fn computer_name(&self) -> Option<String> {
+        system::computer_name()
+    }
+
     /// All three are supported. Diagnostics that cannot detect a field leave it `None`
     /// (`DeviceCapabilities`), which is not the same as unsupported.
     fn supports(&self, capability: PlatformCapability) -> bool {
@@ -421,9 +425,12 @@ mod tests {
         let found = candidates(&snapshot);
         let ids: std::collections::HashSet<_> = found.items.iter().map(|c| &c.id).collect();
         assert_eq!(ids.len(), found.items.len());
+        let settings = snapshot.configuration();
         assert_eq!(
             found.items.len(),
-            snapshot.applications().len() + snapshot.environment().len()
+            snapshot.applications().len()
+                + snapshot.environment().len()
+                + usize::from(settings.is_some_and(|(found, _)| found.has_settings()))
         );
         eprintln!(
             "{} candidates ({} applications, {} components, {} sensitive), gaps {:?}",
@@ -493,7 +500,6 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let mut ws = LocalWorkspace::new(
-            "THIS-PC",
             DeviceStore::new(dir.path()),
             std::sync::Arc::new(WindowsAdapter),
         );
@@ -526,7 +532,7 @@ mod tests {
             "scan counts: {counts:?}, taken: {} characters",
             ws.state().scan.taken.len()
         );
-        assert!(matches!(counts[..], [Some(_), Some(_), None]));
+        assert!(matches!(counts[..], [Some(_), Some(_), Some(_), None]));
         assert_eq!(ws.state().scan.taken.len(), "0000-00-00 00:00".len());
 
         // One item per finding, and no id twice: a choice goes by id.

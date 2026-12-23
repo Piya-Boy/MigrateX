@@ -345,3 +345,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Swept for dead or sample-only controls: the Storage card named E:\MigrateX and the secrets export texts named private keys on real data | Completed | merge of fix/local-store-title
 2026-12-23 | Structure and Compression are disabled on real data; raised Q-028 and Q-029 | Completed | merge of fix/package-options
 2026-12-23 | Final Confirmation says no restore point is made on real data; the refusal of other backup places is now tested | Completed | merge of fix/backup-before-start
+2026-12-23 | This computer is named by the Windows adapter (GetComputerNameExW); fixed a stale host test | Completed | merge of feat/computer-name

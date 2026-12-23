@@ -121,9 +121,10 @@ pub struct LocalWorkspace {
 }
 
 impl LocalWorkspace {
-    /// `local_name` is this computer's name. What it is made of is read in the
+    /// This computer is named as `adapter` names it. What it is made of is read in the
     /// background and shown by a later [`Workspace::advance`].
-    pub fn new(local_name: &str, store: DeviceStore, adapter: Arc<dyn PlatformAdapter>) -> Self {
+    pub fn new(store: DeviceStore, adapter: Arc<dyn PlatformAdapter>) -> Self {
+        let local_name = local_name(adapter.computer_name());
         let mut registry = DeviceRegistry::new(local_name, None);
         let loaded = match store.load() {
             Ok(None) => Ok(()),
@@ -679,7 +680,9 @@ impl LocalWorkspace {
             .ok_or("there is no data folder")?;
         let identity = IdentityStore::new(folder)
             .and_then(|mut store| store.load_or_create(name))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            // Stored with the name the PC had when the identity was made.
+            .named(name);
         Ok(self.identity.insert(Arc::new(identity)).clone())
     }
 
@@ -1037,6 +1040,15 @@ fn scan_failed(error: &DiscoveryServiceError) -> Notice {
         text: format!("The network could not be scanned: {error}."),
         kind: EventKind::Err,
     }
+}
+
+/// What this computer is called: the OS's name without control or direction
+/// characters, or words that name no other machine when there is none.
+fn local_name(found: Option<String>) -> String {
+    found
+        .as_deref()
+        .and_then(readable)
+        .unwrap_or_else(|| "This PC".to_owned())
 }
 
 /// A host as it announced itself: a name and an address, neither of them checked
@@ -2135,10 +2147,7 @@ mod tests {
 
     fn open_with(folder: &Path, adapter: FixtureAdapter) -> LocalWorkspace {
         let store = DeviceStore::new(folder);
-        in_folder(
-            folder,
-            LocalWorkspace::new("THIS-PC", store, Arc::new(adapter)),
-        )
+        in_folder(folder, LocalWorkspace::new(store, Arc::new(adapter)))
     }
 
     /// Keeps the packages of a test in its own folder, never in the default store.
@@ -2651,6 +2660,7 @@ mod tests {
     /// The fixture, except that an area fails to read while its flag is set.
     #[derive(Clone)]
     struct Failing {
+        renamed: Arc<AtomicBool>,
         inner: FixtureAdapter,
         applications: Arc<AtomicBool>,
         environment: Arc<AtomicBool>,
@@ -2665,6 +2675,7 @@ mod tests {
     impl Failing {
         fn new() -> Self {
             Self {
+                renamed: Default::default(),
                 inner: scannable(),
                 applications: Arc::default(),
                 environment: Arc::default(),
@@ -2676,7 +2687,7 @@ mod tests {
 
         fn open(&self, folder: &Path) -> LocalWorkspace {
             let adapter = Arc::new(self.clone());
-            let ws = LocalWorkspace::new("THIS-PC", DeviceStore::new(folder), adapter);
+            let ws = LocalWorkspace::new(DeviceStore::new(folder), adapter);
             let mut ws = in_folder(folder, ws);
             settle(&mut ws);
             ws
@@ -2694,6 +2705,13 @@ mod tests {
         fn area_fingerprint(&self, _: ScanArea) -> Result<Option<Fingerprint>, PlatformError> {
             let same = self.unchanged.load(Ordering::SeqCst);
             Ok(same.then(|| Fingerprint::new(b"same".to_vec())))
+        }
+
+        fn computer_name(&self) -> Option<String> {
+            if self.renamed.load(Ordering::SeqCst) {
+                return Some("NEW-NAME".to_owned());
+            }
+            self.inner.computer_name()
         }
 
         fn supports(&self, capability: PlatformCapability) -> bool {
@@ -3752,6 +3770,33 @@ mod tests {
             .any(|c| c.outcome == ValidationOutcome::Failed && c.detail.contains("destination PC"));
         assert!(refused, "{checks:?}");
         assert!(ws.written.is_none() && ws.writing.is_none());
+    }
+
+    #[test]
+    fn this_computer_is_named_as_the_adapter_names_it() {
+        assert_eq!(local_name(Some(" PC\u{202e}-1 ".to_owned())), "PC-1");
+        assert_eq!(local_name(Some("\u{7}".to_owned())), "This PC");
+        assert_eq!(local_name(None), "This PC");
+    }
+
+    /// Stored devices go by id, so a renamed PC is still the same one.
+    #[test]
+    fn a_renamed_computer_keeps_its_stored_devices_and_is_listed_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        let first = ws.identity("THIS-PC").expect("identity");
+        drop(ws);
+        adapter.renamed.store(true, Ordering::SeqCst);
+        let mut ws = adapter.open(dir.path());
+        // Pairing sends the identity's name; the key stays, or pairings would break.
+        let again = ws.identity("NEW-NAME").expect("identity");
+        assert_eq!(again.name(), "NEW-NAME");
+        assert_eq!(again.device_id(), first.device_id());
+        let names: Vec<&str> = ws.state().devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[0], "NEW-NAME");
+        assert!(ws.state().devices.iter().any(|d| d.id == destination));
     }
 
     #[test]
