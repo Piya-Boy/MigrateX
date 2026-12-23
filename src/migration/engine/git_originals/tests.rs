@@ -207,7 +207,12 @@ fn a_restore_keeps_what_it_replaces_and_a_second_run_keeps_the_originals() {
             bytes: b"*.log",
         },
     ];
-    let run = || git_files::write(&profile, &incoming, true, |o| store.keep(o)).expect("written");
+    let run = || {
+        git_files::write(&profile, &incoming, true, |o| {
+            store.keep(o).map_err(|()| NotKept::Write)
+        })
+        .expect("written")
+    };
     run();
     let mine = Some(b"[github]\n token = mine\n".to_vec());
     assert_eq!(held(&store, ".gitconfig"), std::slice::from_ref(&mine));

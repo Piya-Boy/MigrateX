@@ -22,7 +22,7 @@ use crate::domain::entities::configuration::ConfigFile;
 use crate::domain::entities::inventory::ComponentValue;
 use crate::domain::entities::migration_job::MigrationJob;
 use crate::migration::engine::git_files::Original;
-use crate::migration::engine::git_originals::{Originals, Unreadable};
+use crate::migration::engine::git_originals::{NotKept, Originals, Unreadable};
 use crate::platform::abstraction::{StoreError, VariableStore};
 
 /// The folder of the state folder that holds each job's originals.
@@ -132,11 +132,11 @@ impl<'a> RestoreBackup<'a> {
     }
 
     /// Keeps one original, for the engine's `GitRestore::keep`.
-    pub fn keep(&self, original: Original<'_>) -> Result<(), ()> {
+    pub fn keep(&self, original: Original<'_>) -> Result<(), NotKept> {
         match &self.originals {
             Some((files, _)) => {
                 self.register_once()?;
-                files.keep(original)
+                files.keep(original).map_err(|()| NotKept::Write)
             }
             None => Ok(()),
         }
@@ -150,15 +150,16 @@ impl<'a> RestoreBackup<'a> {
         name: &str,
         before: Option<&ComponentValue>,
         after: &ComponentValue,
-    ) -> Result<(), ()> {
+    ) -> Result<(), NotKept> {
         match &self.originals {
             Some((_, variables)) => {
                 self.register_once()?;
-                variables.keep_latest(Original {
+                let entry = Original {
                     path: &digest(name),
                     bytes: Some(&encode(before, after)),
                     sensitive: true,
-                })
+                };
+                variables.keep_latest(entry).map_err(|()| NotKept::Write)
             }
             None => Ok(()),
         }
@@ -180,7 +181,7 @@ impl<'a> RestoreBackup<'a> {
         decode(last?.bytes().ok_or(Unreadable)?).map(Some)
     }
 
-    fn register_once(&self) -> Result<(), ()> {
+    fn register_once(&self) -> Result<(), NotKept> {
         if !self.registered.get() {
             self.register()?;
             self.registered.set(true);
@@ -190,9 +191,12 @@ impl<'a> RestoreBackup<'a> {
 
     /// Adds this job's entry. A resume or rollback that finds it leaves it, with its
     /// time and retention; a first run that finds it fails.
-    fn register(&self) -> Result<(), ()> {
-        let mut registry = self.registry.lock().map_err(|_| ())?;
-        let mut backups = registry.load().map_err(|_| ())?.unwrap_or_default();
+    fn register(&self) -> Result<(), NotKept> {
+        let mut registry = self.registry.lock().map_err(|_| NotKept::Registry)?;
+        let mut backups = registry
+            .load()
+            .map_err(|_| NotKept::Registry)?
+            .unwrap_or_default();
         // Windows folder names ignore case, so two such jobs would share one.
         let held = backups
             .iter()
@@ -202,10 +206,10 @@ impl<'a> RestoreBackup<'a> {
             Some(held) if self.run == Run::Again && held.backup.job == self.entry.backup.job => {
                 Ok(())
             }
-            Some(_) => Err(()),
+            Some(_) => Err(NotKept::Held),
             None => {
                 backups.push(self.entry.clone());
-                registry.save(&backups).map_err(|_| ())
+                registry.save(&backups).map_err(|_| NotKept::Registry)
             }
         }
     }
@@ -228,8 +232,10 @@ impl VariableStore for BackedUpStore<'_, '_> {
         let current = self.inner.read_variable(name)?;
         self.backup
             .keep_variable(name, current.as_ref(), value)
-            .map_err(|()| {
-                StoreError("the present value could not be kept; nothing was written".to_owned())
+            .map_err(|why| {
+                StoreError(format!(
+                    "the present value could not be kept; nothing was written: {why}"
+                ))
             })?;
         self.inner.write_variable(name, value)
     }

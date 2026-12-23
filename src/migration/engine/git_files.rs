@@ -11,6 +11,7 @@
 //! interruption safe: it neither writes that file again nor keeps the new bytes as the
 //! original.
 
+use crate::migration::engine::git_originals::NotKept;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -47,7 +48,7 @@ pub enum Refused {
     /// What is at this place is a link, not a file, or cannot be read.
     Target(String),
     /// The caller could not keep the file's present state.
-    Backup(String),
+    Backup(String, NotKept),
     /// A file holds other bytes, and replacing was not allowed.
     Differs(String),
 }
@@ -133,7 +134,7 @@ pub fn write(
     profile: &Path,
     files: &[Incoming<'_>],
     replace: bool,
-    mut keep: impl FnMut(Original<'_>) -> Result<(), ()>,
+    mut keep: impl FnMut(Original<'_>) -> Result<(), NotKept>,
 ) -> Result<Written, Refused> {
     let (found, not_read) = look(profile, files)?;
     let mut written = Written {
@@ -155,7 +156,7 @@ pub fn write(
                     .as_ref()
                     .is_some_and(|bytes| git::may_hold_secret_at(file.path, bytes)),
             })
-            .map_err(|()| Refused::Backup(file.path.to_owned()))?;
+            .map_err(|why| Refused::Backup(file.path.to_owned(), why))?;
         }
     }
     for (file, current) in found {

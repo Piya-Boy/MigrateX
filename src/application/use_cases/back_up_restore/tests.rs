@@ -13,6 +13,8 @@ use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::inventory::ComponentValue;
 use crate::infrastructure::logging::audit::{AuditLog, ChainEnd};
 use crate::infrastructure::security::state_crypto::StateKey;
+use crate::migration::engine::git_originals::NotKept;
+use crate::migration::engine::restore::GitRestore;
 use crate::migration::engine::restore::ItemResult;
 use crate::migration::engine::restore::tests::git as fixtures;
 use crate::platform::abstraction::VariableStore;
@@ -120,7 +122,10 @@ fn nothing_is_kept_without_its_registry_entry() {
     fs::write(&file, b"not the registry").expect("damaged");
     let refused = backup(&registry, state.path(), "j1").err();
     assert_eq!(refused, Some(BackupRefused::Registry));
-    assert_eq!(made.keep(original(".gitconfig", "a")), Err(()));
+    assert_eq!(
+        made.keep(original(".gitconfig", "a")),
+        Err(NotKept::Registry)
+    );
     assert!(!state.path().join("backups").exists());
     assert_eq!(fs::read(&file).expect("file"), b"not the registry");
 
@@ -128,7 +133,10 @@ fn nothing_is_kept_without_its_registry_entry() {
     let (key, _) = StateKey::load_or_create(&state.path().join("backups.state.key")).expect("key");
     let (_, sealed) = key.seal(5, b"backups.state", b"{}").expect("sealed");
     fs::write(&file, &sealed).expect("file");
-    assert_eq!(made.keep(original(".gitconfig", "a")), Err(()));
+    assert_eq!(
+        made.keep(original(".gitconfig", "a")),
+        Err(NotKept::Registry)
+    );
     assert!(!state.path().join("backups").exists());
     assert_eq!(fs::read(&file).expect("file"), sealed);
 }
@@ -147,7 +155,7 @@ fn two_ids_that_would_share_a_folder_do_not() {
         Run::Again,
     )
     .expect("backup");
-    assert_eq!(upper.keep(original(".gitconfig", "b")), Err(()));
+    assert_eq!(upper.keep(original(".gitconfig", "b")), Err(NotKept::Held));
     assert_eq!(entries(&registry).len(), 1);
 }
 
@@ -451,5 +459,81 @@ fn a_first_run_that_loses_the_race_keeps_nothing() {
     let one = backup(&registry, state.path(), "MX-1").expect("backup");
     let two = backup(&registry, state.path(), "MX-1").expect("neither has kept yet");
     one.keep(original(".gitconfig", "a")).expect("kept");
-    assert_eq!(two.keep(original(".config/git/ignore", "b")), Err(()));
+    assert_eq!(
+        two.keep(original(".config/git/ignore", "b")),
+        Err(NotKept::Held)
+    );
+}
+
+#[test]
+fn the_item_says_why_its_original_was_not_kept() {
+    use crate::migration::engine::restore::{restore, tests as engine};
+
+    for why in [NotKept::Held, NotKept::Registry, NotKept::Write] {
+        let state = tempfile::tempdir().expect("state");
+        let home = tempfile::tempdir().expect("profile");
+        fs::write(home.path().join(".gitconfig"), "mine").expect("file");
+        let registry = registry(state.path());
+        let made = backup(&registry, state.path(), "j1").expect("backup");
+        let keeping = backup(&registry, state.path(), "j1").expect("backup");
+        match why {
+            // Another run under this id keeps first.
+            NotKept::Held => made.keep(original(".gitconfig", "a")).expect("kept"),
+            NotKept::Registry => {
+                let file = registry.lock().expect("lock").path().to_owned();
+                fs::write(file, b"not the registry").expect("damaged");
+            }
+            // A file where the backups folder goes.
+            NotKept::Write => fs::write(state.path().join("backups"), "").expect("file"),
+        }
+
+        let mut job = fixtures::job(Some(ConflictResolution::Overwrite));
+        let files = fixtures::files(&[(".gitconfig", "new")]);
+        let mut keep = |o: Original<'_>| keeping.keep(o);
+        let git = GitRestore {
+            profile: home.path(),
+            files: &files,
+            environment: &[],
+            keep: &mut keep,
+        };
+        let mut inner = fixtures::store();
+        let report = restore(
+            &mut job,
+            &fixtures::package(),
+            &fixtures::approval(),
+            &[],
+            Some(git),
+            &mut inner,
+        )
+        .expect("ran");
+        assert_eq!(
+            report.items[0].result,
+            ItemResult::WriteFailed(StoreError(format!(
+                ".gitconfig could not be kept first; nothing was written: {why}"
+            )))
+        );
+        assert_eq!(
+            fs::read_to_string(home.path().join(".gitconfig")).expect("file"),
+            "mine"
+        );
+
+        let mut job = engine::running(engine::plan());
+        let mut store = BackedUpStore {
+            inner: &mut inner,
+            backup: &keeping,
+        };
+        let report = restore(
+            &mut job,
+            &engine::package(),
+            &engine::approval(),
+            &engine::payloads(),
+            None,
+            &mut store,
+        )
+        .expect("ran");
+        let said = ItemResult::WriteFailed(StoreError(format!(
+            "the present value could not be kept; nothing was written: {why}"
+        )));
+        assert!(report.items.iter().any(|i| i.result == said), "{why:?}");
+    }
 }

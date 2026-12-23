@@ -1,6 +1,7 @@
 //! Every file here is made in a temporary folder: nothing of this computer is written.
 
 use super::*;
+use crate::migration::engine::git_originals::NotKept;
 
 type Kept = Vec<(String, Option<Vec<u8>>, bool)>;
 
@@ -131,10 +132,13 @@ fn nothing_is_written_when_an_original_cannot_be_kept() {
         },
     ];
     let result = write(home.path(), &files, true, |original| match original.path {
-        ".gitconfig" => Err(()),
+        ".gitconfig" => Err(NotKept::Write),
         _ => Ok(()),
     });
-    assert_eq!(result, Err(Refused::Backup(".gitconfig".to_owned())));
+    assert_eq!(
+        result,
+        Err(Refused::Backup(".gitconfig".to_owned(), NotKept::Write))
+    );
     assert_eq!(read(home.path(), ".gitconfig").as_deref(), Some("old"));
     assert_eq!(read(home.path(), ".config/git/ignore"), None);
 }

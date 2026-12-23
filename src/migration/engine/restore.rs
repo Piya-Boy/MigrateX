@@ -13,6 +13,7 @@
 //! warnings at best.
 
 use crate::domain::entities::migration_report::{ReportAnnouncement, ReportRestore, RestoreResult};
+use crate::migration::engine::git_originals::NotKept;
 use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
@@ -70,7 +71,7 @@ pub struct GitRestore<'a> {
     /// reads it.
     pub environment: &'a [(String, String)],
     /// Keeps a file's present state before it changes (`SPEC.md` §9).
-    pub keep: &'a mut dyn FnMut(Original<'_>) -> Result<(), ()>,
+    pub keep: &'a mut dyn FnMut(Original<'_>) -> Result<(), NotKept>,
 }
 
 /// Why a restore did not start. Nothing was written.
@@ -892,8 +893,8 @@ fn restore_git(plan: &MigrationPlan, item: &ItemId, git: &mut GitRestore<'_>) ->
             "{} is a link, not a file, or cannot be read",
             shown(&path)
         ))),
-        Err(Refused::Backup(path)) => failed(format!(
-            "{} could not be kept first; nothing was written",
+        Err(Refused::Backup(path, why)) => failed(format!(
+            "{} could not be kept first; nothing was written: {why}",
             shown(&path)
         )),
         Err(Refused::NoProfile) => failed("the profile folder is missing".to_owned()),
