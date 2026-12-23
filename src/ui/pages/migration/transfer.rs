@@ -218,6 +218,8 @@ pub(super) fn choices(page: &MigrationPage, ws: &WorkspaceState) -> Vec<Choice> 
                         nas.map_or("NAS", |d| d.name.as_str())
                     ),
                 ),
+                // Nothing uploads anywhere yet, whatever a saved setting says.
+                Method::Cloud if !ws.simulated => (false, "Not available yet".to_owned()),
                 Method::Cloud => (
                     ws.settings.cloud,
                     if ws.settings.cloud {

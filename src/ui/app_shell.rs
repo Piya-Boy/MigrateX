@@ -113,6 +113,7 @@ const DELETE_PACKAGE_BODY: &str = "The package file is removed from the store. T
      be undone. Your source PC and any destination PC are not affected.";
 const NOT_APPROVED: &str = "Tick all three statements and type the destination name first.";
 const INCLUDE_SECRETS_TITLE: &str = "Include private keys and credentials?";
+const LOCAL_INCLUDE_SECRETS_TITLE: &str = "Include detected secrets?";
 const LOCAL_INCLUDE_SECRETS_BODY: &str = "Values and files MigrateX detects as secrets will be \
      written into the encrypted package. Anyone with the package and passphrase can use \
      them.\n\nOnly continue if you need them on the destination.";
@@ -1293,7 +1294,12 @@ impl Shell {
                     });
                 }
                 Dialog::Confirm(Confirmation::IncludeSecrets) => {
-                    overlay::modal_header(ui, Tone::Err, Icon::Alert, INCLUDE_SECRETS_TITLE);
+                    let title = if state.simulated {
+                        INCLUDE_SECRETS_TITLE
+                    } else {
+                        LOCAL_INCLUDE_SECRETS_TITLE
+                    };
+                    overlay::modal_header(ui, Tone::Err, Icon::Alert, title);
                     overlay::modal_body(ui, |ui| {
                         overlay::modal_text(
                             ui,
@@ -3971,6 +3977,23 @@ mod tests {
                 "{drawn:?}"
             );
         }
+        // A saved cloud switch offers no cloud: nothing uploads.
+        shell.dialog = None;
+        ws.set_flag(SettingFlag::Cloud, true);
+        shell.go(Route::new(Page::Migration, "transfer"));
+        for _ in 0..3 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        assert!(
+            drawn.iter().all(|t| !t.0.contains("Provider configured")),
+            "{drawn:?}"
+        );
+        shell.go(Route::new(Page::Migration, "package"));
+        for _ in 0..3 {
+            drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+        }
+        let secrets = "Include detected secrets";
+        assert!(drawn.iter().any(|t| t.0 == secrets), "{drawn:?}");
         // Settings > Diagnostics says what the scan cache button really does.
         shell.go(Route::page(Page::Settings));
         for i in 0..3 {
@@ -3991,6 +4014,8 @@ mod tests {
         for _ in 0..2 {
             drawn = texts(&draw(&mut shell, &mut ws, vec![]));
         }
+        let title = "Include detected secrets?";
+        assert!(drawn.iter().any(|t| t.0 == title), "{drawn:?}");
         let asks = "detects as secrets will be written";
         assert!(drawn.iter().any(|t| t.0.contains(asks)), "{drawn:?}");
         shell.dialog = None;

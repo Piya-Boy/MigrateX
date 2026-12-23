@@ -273,6 +273,47 @@ fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// `.help`: 12/16 `text3`, `err` when it reports a problem.
+const NOT_USED: &str = "Not available yet.";
+/// The flags nothing reads outside this page (the cloud one only by the Transfer
+/// step, which offers no cloud for real data).
+const UNREAD_FLAGS: [SettingFlag; 16] = [
+    SettingFlag::Autosave,
+    SettingFlag::Toasts,
+    SettingFlag::Sound,
+    SettingFlag::Dedupe,
+    SettingFlag::Lan,
+    SettingFlag::Wifi,
+    SettingFlag::Direct,
+    SettingFlag::Nas,
+    SettingFlag::Cloud,
+    SettingFlag::ExportSecrets,
+    SettingFlag::RequirePass,
+    SettingFlag::TrustedOnly,
+    SettingFlag::AllowUnverified,
+    SettingFlag::BackupAuto,
+    SettingFlag::ShareDiagnostics,
+    SettingFlag::PluginUnverified,
+];
+
+/// `controls` as drawn for the sample. A real workspace's settings that nothing reads
+/// are drawn off, cannot be changed, and say so.
+fn unread(ui: &mut Ui, ws: &WorkspaceState, controls: impl FnOnce(&mut Ui, &WorkspaceState)) {
+    if ws.simulated {
+        return controls(ui, ws);
+    }
+    help(ui, NOT_USED, false);
+    let mut off = ws.clone();
+    for flag in UNREAD_FLAGS {
+        off.settings.set_flag(flag, false);
+    }
+    off.settings.agent_mode = String::new();
+    let gap = ui.spacing().item_spacing;
+    ui.add_enabled_ui(false, |ui| {
+        ui.spacing_mut().item_spacing = gap;
+        controls(ui, &off);
+    });
+}
+
 fn help(ui: &mut Ui, s: &str, error: bool) {
     let p = theme::palette(ui);
     let color = if error { p.err } else { p.text3 };
@@ -344,47 +385,49 @@ fn switch_row(ui: &mut Ui, title: &str, note: &str, aria: &str, on: &mut bool) -
 /// General (`t.general`).
 fn general(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "General", |ui| {
-        let s = &ws.settings;
-        pick(
-            ui,
-            "Language",
-            "st-lang",
-            Setting::Language,
-            &s.language,
-            Some(
-                "Interface labels. Thai text in file names and reports is always \
+        unread(ui, ws, |ui, shown| {
+            let s = &shown.settings;
+            pick(
+                ui,
+                "Language",
+                "st-lang",
+                Setting::Language,
+                &s.language,
+                Some(
+                    "Interface labels. Thai text in file names and reports is always \
                  supported.",
-            ),
-            intent,
-        );
-        pick(
-            ui,
-            "Open on startup",
-            "st-start",
-            Setting::Startup,
-            &s.startup,
-            None,
-            intent,
-        );
-        let mut autosave = s.autosave;
-        if let Some(on) = switch_row(
-            ui,
-            "Save migration wizard progress",
-            "Lets you leave a half-configured migration and return to it.",
-            "Save wizard progress",
-            &mut autosave,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::Autosave, on));
-        }
-        pick(
-            ui,
-            "Parallel jobs",
-            "st-par",
-            Setting::Parallel,
-            &s.parallel,
-            Some("Queue order is always kept. Applies to the Job Center."),
-            intent,
-        );
+                ),
+                intent,
+            );
+            pick(
+                ui,
+                "Open on startup",
+                "st-start",
+                Setting::Startup,
+                &s.startup,
+                None,
+                intent,
+            );
+            let mut autosave = s.autosave;
+            if let Some(on) = switch_row(
+                ui,
+                "Save migration wizard progress",
+                "Lets you leave a half-configured migration and return to it.",
+                "Save wizard progress",
+                &mut autosave,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::Autosave, on));
+            }
+            pick(
+                ui,
+                "Parallel jobs",
+                "st-par",
+                Setting::Parallel,
+                &s.parallel,
+                Some("Queue order is always kept. Applies to the Job Center."),
+                intent,
+            );
+        });
     });
 }
 
@@ -436,15 +479,17 @@ fn appearance(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 false,
             );
         });
-        pick(
-            ui,
-            "Live data refresh",
-            "st-ref",
-            Setting::Refresh,
-            &ws.settings.refresh,
-            None,
-            intent,
-        );
+        unread(ui, ws, |ui, shown| {
+            pick(
+                ui,
+                "Live data refresh",
+                "st-ref",
+                Setting::Refresh,
+                &shown.settings.refresh,
+                None,
+                intent,
+            );
+        });
     });
 }
 
@@ -452,27 +497,29 @@ fn appearance(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
 /// its own intent so the shell's toast filter follows it.
 fn notifications(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "Notifications", |ui| {
-        let s = &ws.settings;
-        let mut toasts = s.toasts;
-        if let Some(on) = switch_row(
-            ui,
-            "Show toast messages",
-            "Short pop-ups for job events.",
-            "Show toasts",
-            &mut toasts,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::Toasts, on));
-        }
-        let mut sound = s.sound;
-        if let Some(on) = switch_row(
-            ui,
-            "Play a sound",
-            "For failed and interrupted jobs only.",
-            "Play sound",
-            &mut sound,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::Sound, on));
-        }
+        unread(ui, ws, |ui, shown| {
+            let s = &shown.settings;
+            let mut toasts = s.toasts;
+            if let Some(on) = switch_row(
+                ui,
+                "Show toast messages",
+                "Short pop-ups for job events.",
+                "Show toasts",
+                &mut toasts,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::Toasts, on));
+            }
+            let mut sound = s.sound;
+            if let Some(on) = switch_row(
+                ui,
+                "Play a sound",
+                "For failed and interrupted jobs only.",
+                "Play sound",
+                &mut sound,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::Sound, on));
+            }
+        });
         let mut dnd = ws.do_not_disturb;
         if let Some(on) = switch_row(
             ui,
@@ -498,21 +545,23 @@ fn methods(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             "Choose which methods can be offered in a migration. Core migration works \
              with all cloud options off.",
         );
-        for (flag, title, note) in METHODS {
-            let mut on = flag_of(ws, flag);
-            if let Some(next) = switch_row(ui, title, note, title, &mut on) {
-                *intent = Some(Intent::SetSettingFlag(flag, next));
+        unread(ui, ws, |ui, shown| {
+            for (flag, title, note) in METHODS {
+                let mut on = flag_of(shown, flag);
+                if let Some(next) = switch_row(ui, title, note, title, &mut on) {
+                    *intent = Some(Intent::SetSettingFlag(flag, next));
+                }
             }
-        }
-        pick(
-            ui,
-            "Resource cap during transfers",
-            "st-cap",
-            Setting::ResourceCap,
-            &ws.settings.resource_cap,
-            Some("Upper bound of CPU and disk MigrateX may use while you keep working."),
-            intent,
-        );
+            pick(
+                ui,
+                "Resource cap during transfers",
+                "st-cap",
+                Setting::ResourceCap,
+                &shown.settings.resource_cap,
+                Some("Upper bound of CPU and disk MigrateX may use while you keep working."),
+                intent,
+            );
+        });
     });
 }
 
@@ -549,22 +598,24 @@ fn agent(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             "The agent runs on the destination PC to receive and restore data. It is \
              installed or started only with your approval.",
         );
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = OPT_GAP;
-            for (label, note) in AGENT_MODES {
-                let on = ws.settings.agent_mode == label;
-                if form::opt(ui, on, true, label, |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        text::rich(ui, ROW_TITLE, p.text, &[Run::bold(label)]);
-                        text::text(ui, typography::T_CAP, p.text3, note);
-                    });
-                })
-                .clicked()
-                {
-                    *intent = Some(Intent::SetSetting(Setting::AgentMode, label.to_owned()));
+        unread(ui, ws, |ui, shown| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = OPT_GAP;
+                for (label, note) in AGENT_MODES {
+                    let on = shown.settings.agent_mode == label;
+                    if form::opt(ui, on, true, label, |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            text::rich(ui, ROW_TITLE, p.text, &[Run::bold(label)]);
+                            text::text(ui, typography::T_CAP, p.text3, note);
+                        });
+                    })
+                    .clicked()
+                    {
+                        *intent = Some(Intent::SetSetting(Setting::AgentMode, label.to_owned()));
+                    }
                 }
-            }
+            });
         });
     });
 }
@@ -582,57 +633,59 @@ fn security(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 )],
             );
         });
-        let s = &ws.settings;
-        let mut require = s.require_passphrase;
-        if let Some(on) = switch_row(
-            ui,
-            "Require a passphrase for every package",
-            "When off, MigrateX asks each time before creating one.",
-            "Require passphrase",
-            &mut require,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::RequirePass, on));
-        }
-        // Turning it on goes through the dialog; turning it off is silent.
-        let mut secrets = s.export_secrets;
-        if let Some(on) = switch_row(
-            ui,
-            "Allow exporting secrets and private keys",
-            "Off by default. SSH keys, tokens and saved passwords are never exported \
+        unread(ui, ws, |ui, shown| {
+            let s = &shown.settings;
+            let mut require = s.require_passphrase;
+            if let Some(on) = switch_row(
+                ui,
+                "Require a passphrase for every package",
+                "When off, MigrateX asks each time before creating one.",
+                "Require passphrase",
+                &mut require,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::RequirePass, on));
+            }
+            // Turning it on goes through the dialog; turning it off is silent.
+            let mut secrets = s.export_secrets;
+            if let Some(on) = switch_row(
+                ui,
+                "Allow exporting secrets and private keys",
+                "Off by default. SSH keys, tokens and saved passwords are never exported \
              silently.",
-            "Allow exporting secrets",
-            &mut secrets,
-        ) {
-            *intent = Some(if on {
-                Intent::Confirm(Confirmation::AllowExportingSecrets)
-            } else {
-                Intent::SetSettingFlag(SettingFlag::ExportSecrets, false)
-            });
-        }
-        let mut trusted = s.trusted_only;
-        if let Some(on) = switch_row(
-            ui,
-            "Only connect to paired, trusted devices",
-            "Blocks transfers to unknown hosts.",
-            "Trusted devices only",
-            &mut trusted,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::TrustedOnly, on));
-        }
-        let mut unverified = s.allow_unverified;
-        if let Some(on) = switch_row(
-            ui,
-            "Allow restoring unverified packages",
-            "Off by default. Validation is otherwise required before restore.",
-            "Allow unverified packages",
-            &mut unverified,
-        ) {
-            *intent = Some(if on {
-                Intent::Confirm(Confirmation::AllowUnverifiedPackages)
-            } else {
-                Intent::SetSettingFlag(SettingFlag::AllowUnverified, false)
-            });
-        }
+                "Allow exporting secrets",
+                &mut secrets,
+            ) {
+                *intent = Some(if on {
+                    Intent::Confirm(Confirmation::AllowExportingSecrets)
+                } else {
+                    Intent::SetSettingFlag(SettingFlag::ExportSecrets, false)
+                });
+            }
+            let mut trusted = s.trusted_only;
+            if let Some(on) = switch_row(
+                ui,
+                "Only connect to paired, trusted devices",
+                "Blocks transfers to unknown hosts.",
+                "Trusted devices only",
+                &mut trusted,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::TrustedOnly, on));
+            }
+            let mut unverified = s.allow_unverified;
+            if let Some(on) = switch_row(
+                ui,
+                "Allow restoring unverified packages",
+                "Off by default. Validation is otherwise required before restore.",
+                "Allow unverified packages",
+                &mut unverified,
+            ) {
+                *intent = Some(if on {
+                    Intent::Confirm(Confirmation::AllowUnverifiedPackages)
+                } else {
+                    Intent::SetSettingFlag(SettingFlag::AllowUnverified, false)
+                });
+            }
+        });
     });
 }
 
@@ -660,96 +713,102 @@ fn storage(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
                 !ok,
             );
         });
-        pick(
-            ui,
-            "Storage quota",
-            "st-quota",
-            Setting::Quota,
-            &ws.settings.quota,
-            None,
-            intent,
-        );
-        let mut dedupe = ws.settings.dedupe;
-        if let Some(on) = switch_row(
-            ui,
-            "Deduplicate identical files in packages",
-            "Saves space. Each package is still self-contained for restore.",
-            "Deduplicate",
-            &mut dedupe,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::Dedupe, on));
-        }
+        unread(ui, ws, |ui, shown| {
+            pick(
+                ui,
+                "Storage quota",
+                "st-quota",
+                Setting::Quota,
+                &shown.settings.quota,
+                None,
+                intent,
+            );
+            let mut dedupe = shown.settings.dedupe;
+            if let Some(on) = switch_row(
+                ui,
+                "Deduplicate identical files in packages",
+                "Saves space. Each package is still self-contained for restore.",
+                "Deduplicate",
+                &mut dedupe,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::Dedupe, on));
+            }
+        });
     });
 }
 
 /// Backup (`t.backup`).
 fn backups(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "Backups", |ui| {
-        let mut auto = ws.settings.backup_auto;
-        if let Some(on) = switch_row(
-            ui,
-            "Back up destination files before they are overwritten",
-            "Default for new migrations. You can change it per migration.",
-            "Automatic backups",
-            &mut auto,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::BackupAuto, on));
-        }
-        pick(
-            ui,
-            "Keep backups for",
-            "st-keep",
-            Setting::BackupKeep,
-            &ws.settings.backup_keep,
-            Some("Backups are never removed while a job that uses them is recoverable."),
-            intent,
-        );
+        unread(ui, ws, |ui, shown| {
+            let mut auto = shown.settings.backup_auto;
+            if let Some(on) = switch_row(
+                ui,
+                "Back up destination files before they are overwritten",
+                "Default for new migrations. You can change it per migration.",
+                "Automatic backups",
+                &mut auto,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::BackupAuto, on));
+            }
+            pick(
+                ui,
+                "Keep backups for",
+                "st-keep",
+                Setting::BackupKeep,
+                &shown.settings.backup_keep,
+                Some("Backups are never removed while a job that uses them is recoverable."),
+                intent,
+            );
+        });
     });
 }
 
 /// Plugin defaults (`t.plugins`).
 fn plugins(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "Plugin defaults", |ui| {
-        pick(
-            ui,
-            "Plugin updates",
-            "st-pu",
-            Setting::PluginUpdates,
-            &ws.settings.plugin_updates,
-            Some(
-                "Updates are never installed without your approval, and the previous \
+        unread(ui, ws, |ui, shown| {
+            pick(
+                ui,
+                "Plugin updates",
+                "st-pu",
+                Setting::PluginUpdates,
+                &shown.settings.plugin_updates,
+                Some(
+                    "Updates are never installed without your approval, and the previous \
                  version is kept for rollback.",
-            ),
-            intent,
-        );
-        // Turning it on goes through the dialog; turning it off is silent.
-        let mut unverified = ws.settings.plugin_unverified;
-        if let Some(on) = switch_row(
-            ui,
-            "Allow installing unverified plugins",
-            "Off by default. Unverified plugins are always shown with a warning and no \
+                ),
+                intent,
+            );
+            // Turning it on goes through the dialog; turning it off is silent.
+            let mut unverified = shown.settings.plugin_unverified;
+            if let Some(on) = switch_row(
+                ui,
+                "Allow installing unverified plugins",
+                "Off by default. Unverified plugins are always shown with a warning and no \
              permission is granted silently.",
-            "Allow unverified plugins",
-            &mut unverified,
-        ) {
-            *intent = Some(if on {
-                Intent::Confirm(Confirmation::AllowUnverifiedPlugins)
-            } else {
-                Intent::SetSettingFlag(SettingFlag::PluginUnverified, false)
-            });
-        }
-        pick(
-            ui,
-            "Default CPU limit per plugin",
-            "st-pc",
-            Setting::PluginCpu,
-            &ws.settings.plugin_cpu,
-            Some(
-                "Applies to newly installed plugins. Each plugin can be changed in \
+                "Allow unverified plugins",
+                &mut unverified,
+            ) {
+                *intent = Some(if on {
+                    Intent::Confirm(Confirmation::AllowUnverifiedPlugins)
+                } else {
+                    Intent::SetSettingFlag(SettingFlag::PluginUnverified, false)
+                });
+            }
+            pick(
+                ui,
+                "Default CPU limit per plugin",
+                "st-pc",
+                Setting::PluginCpu,
+                &shown.settings.plugin_cpu,
+                Some(
+                    "Applies to newly installed plugins. Each plugin can be changed in \
                  Plugin Manager.",
-            ),
-            intent,
-        );
+                ),
+                intent,
+            );
+        });
         if Button::new("Open Plugin Manager").show(ui).clicked() {
             *intent = Some(Intent::Go(crate::ui::navigation::Route::page(
                 crate::ui::navigation::Page::Plugins,
@@ -761,29 +820,31 @@ fn plugins(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
 /// Diagnostics (`t.diagnostics`).
 fn diagnostics(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "Diagnostics and logs", |ui| {
-        pick(
-            ui,
-            "Log level",
-            "st-log",
-            Setting::LogLevel,
-            &ws.settings.log_level,
-            Some(
-                "Logs never contain credentials, tokens, private keys or file \
+        unread(ui, ws, |ui, shown| {
+            pick(
+                ui,
+                "Log level",
+                "st-log",
+                Setting::LogLevel,
+                &shown.settings.log_level,
+                Some(
+                    "Logs never contain credentials, tokens, private keys or file \
                  contents.",
-            ),
-            intent,
-        );
-        let mut share = ws.settings.share_diagnostics;
-        if let Some(on) = switch_row(
-            ui,
-            "Share anonymous diagnostics",
-            "Off by default. MigrateX is offline-first and sends nothing unless you \
+                ),
+                intent,
+            );
+            let mut share = shown.settings.share_diagnostics;
+            if let Some(on) = switch_row(
+                ui,
+                "Share anonymous diagnostics",
+                "Off by default. MigrateX is offline-first and sends nothing unless you \
              turn this on.",
-            "Share diagnostics",
-            &mut share,
-        ) {
-            *intent = Some(Intent::SetSettingFlag(SettingFlag::ShareDiagnostics, on));
-        }
+                "Share diagnostics",
+                &mut share,
+            ) {
+                *intent = Some(Intent::SetSettingFlag(SettingFlag::ShareDiagnostics, on));
+            }
+        });
         surface::row(ui, button::HEIGHT, SPACE_2, |ui| {
             if Button::new("Clear scan cache").show(ui).clicked() {
                 *intent = Some(Intent::ClearScanCache);
@@ -1664,5 +1725,58 @@ mod tests {
                 "{label}: {painted:?}"
             );
         }
+    }
+
+    /// A real workspace's page: nothing reads these settings, so they cannot be
+    /// changed and a protection stored as on is not drawn as on.
+    #[test]
+    fn settings_nothing_reads_are_shown_off_and_cannot_be_changed() {
+        let mut on = ws().state().clone();
+        on.simulated = false;
+        let mut off = on.clone();
+        for flag in UNREAD_FLAGS {
+            on.settings.set_flag(flag, true);
+            off.settings.set_flag(flag, false);
+        }
+        on.settings.agent_mode = "Installed service".to_owned();
+        off.settings.agent_mode = String::new();
+        for section in [0, 1, 3, 4, 5, 6, 7, 8, 9] {
+            let view = &mut SettingsView {
+                section,
+                ..Default::default()
+            };
+            let drawn = shapes(view, &on);
+            assert_eq!(drawn, shapes(view, &off), "section {section}");
+            let said = texts(&drawn);
+            assert!(
+                said.iter().any(|t| t.0 == NOT_USED),
+                "section {section}: {said:?}"
+            );
+        }
+        // A click on a switch's words changes nothing.
+        let view = &mut SettingsView {
+            section: 5,
+            ..Default::default()
+        };
+        let at = texts(&shapes(view, &on))
+            .into_iter()
+            .find(|t| t.0 == "Only connect to paired, trusted devices")
+            .expect("row")
+            .1
+            .center();
+        assert_eq!(click(view, &on, at), None);
+        // The sample's are the mockup's, and work.
+        let view = &mut SettingsView {
+            section: 5,
+            ..Default::default()
+        };
+        assert!(!texts_of(view, ws().state()).iter().any(|t| t == NOT_USED));
+        let at = texts(&shapes(view, ws().state()))
+            .into_iter()
+            .find(|t| t.0 == "Only connect to paired, trusted devices")
+            .expect("row")
+            .1
+            .center();
+        assert!(click(view, ws().state(), at).is_some());
     }
 }

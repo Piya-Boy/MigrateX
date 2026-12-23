@@ -40,6 +40,7 @@ pub(super) const SHOW: &str = "Show";
 pub(super) const HIDE: &str = "Hide";
 pub(super) const GENERATE: &str = "Generate";
 pub(super) const SECRETS_TITLE: &str = "Include private keys and saved credentials";
+const LOCAL_SECRETS_TITLE: &str = "Include detected secrets";
 const SECRETS_NOTE: &str = "Off by default. When on, SSH private keys and browser-saved \
                             logins are added to the encrypted package. They are never \
                             exported silently and never logged.";
@@ -494,7 +495,12 @@ fn secrets_card(ui: &mut Ui, form: &mut PackageForm, simulated: bool) -> Option<
         } else {
             LOCAL_SECRETS_NOTE
         };
-        if form::check_note(ui, &mut on, SECRETS_TITLE, note).changed() {
+        let title = if simulated {
+            SECRETS_TITLE
+        } else {
+            LOCAL_SECRETS_TITLE
+        };
+        if form::check_note(ui, &mut on, title, note).changed() {
             if on {
                 return Some(Intent::Confirm(Confirmation::IncludeSecrets));
             }
