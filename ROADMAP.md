@@ -25,7 +25,7 @@ Build order from `ARCHITECTURE.md` §21. Scope from `PRD.md` §12.
 
 | # | Item | Status |
 |---|---|---|
-| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | In Progress |
+| 1 | UI shell with fixture data (ADR 0001, mockups in `design/mockups/`, port per `design/UI_PORT_PROMPT.md`) | Completed |
 | 2 | Project foundation and domain models | Completed |
 | 3 | Platform abstraction and Windows adapter | Completed |
 | 4 | Device management | In Progress |
@@ -320,7 +320,9 @@ What each unfinished row waits for (checked 2026-12-23):
 | Other methods | Q-026 |
 | Runtime host and protocol | Q-030. A plugin's container profile is removed when its process ends; one left by a crash is removed by the uninstall step, which needs an install step |
 | Local workspace: announcing, pairing, connection status | Q-024, Q-028 |
-| Jobs, packages and reports in the local workspace | Q-026, Q-027, Q-032, Q-033 |
+| Jobs and reports in the local workspace | Q-026, Q-027, Q-032, Q-033 |
+| Packages page on real data (list, validate, delete) | Nothing: it can be built now |
+| Items 9, 12 and 14 | No open slice of their own; their real-data wiring is in the item 16 rows above and below |
 | Switch the app to the local workspace | The rows above |
 
 Before Q-019, the owner answered Q-004 to Q-018 on 2026-12-15 (all under `QUESTIONS.md` > Resolved). The answers changed these rows: PDF report export is Deferred, the plugin runtime host is Pending, license notices are Pending, the pairing session is unblocked, and item 16's real-data wiring is unblocked.

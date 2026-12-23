@@ -11,7 +11,7 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 - Raised: 2026-12-23
 - Trigger: §4.5 (no document says; it changes what the user approves)
 - Blocks: enabling Start in the local workspace.
-- Context: dependency detection is Deferred (item 8), because only application-specific strategies would declare requirements. The local workspace therefore shows "Not checked", and Start refuses with "dependencies not checked", so as planned Start can never be enabled in Phase 1.
+- Context: `SPEC.md` §8 requires detecting dependencies and §11 step 8 reviewing them before a migration, so (a) departs from the specification until detection exists. Dependency detection is Deferred (item 8), because only application-specific strategies would declare requirements. The local workspace therefore shows "Not checked", and Start refuses with "dependencies not checked", so as planned Start can never be enabled in Phase 1.
 - Question: (a) allow Start, with Final Confirmation keeping "Dependencies: Not checked" and its acknowledgement box naming that; (b) keep Start refused until detection is built, which means taking item 8's detection out of Deferred; or (c) something else you name?
 - Recommendation: (a). The user is told plainly before approving, and the methods offered today (settings export/import and manual) install nothing.
 
