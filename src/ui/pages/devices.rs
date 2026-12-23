@@ -135,6 +135,8 @@ fn status_tone(online: bool) -> Tone {
     if online { Tone::Ok } else { Tone::Err }
 }
 
+const NO_CONNECTION: &str = "Connecting to a device is not available yet.";
+
 /// The table's Connect / Disconnect label (`toggleLabel`).
 fn toggle_label(online: bool) -> &'static str {
     if online { "Disconnect" } else { "Connect" }
@@ -220,10 +222,10 @@ pub fn show(ui: &mut Ui, view: &mut DevicesView, ws: &WorkspaceState) -> Option<
     toolbar(ui, view, ws);
     let list = rows(view, ws);
     if view.cards {
-        if let Some(next) = cards(ui, view, &list) {
+        if let Some(next) = cards(ui, view, &list, ws.simulated) {
             intent = Some(next);
         }
-    } else if let Some(next) = table_card(ui, view, &list) {
+    } else if let Some(next) = table_card(ui, view, &list, ws.simulated) {
         intent = Some(next);
     }
     if let Some(next) = add_modal(ui, view) {
@@ -279,7 +281,12 @@ fn small_ghost(ui: &mut Ui, label: &str) -> eframe::egui::Response {
 }
 
 /// The table of devices, with the empty state under it when none match.
-fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> Option<Intent> {
+fn table_card(
+    ui: &mut Ui,
+    view: &mut DevicesView,
+    list: &[&DeviceSummary],
+    simulated: bool,
+) -> Option<Intent> {
     let p = theme::palette(ui);
     let mut intent = None;
     let mut sorted = None;
@@ -384,7 +391,13 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                             Layout::left_to_right(Align::Min),
                             |ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
-                                if small_ghost(ui, toggle_label(d.online)).clicked() {
+                                let toggle = ui
+                                    .add_enabled_ui(simulated, |ui| {
+                                        small_ghost(ui, toggle_label(d.online))
+                                    })
+                                    .inner
+                                    .on_disabled_hover_text(NO_CONNECTION);
+                                if toggle.clicked() {
                                     intent = Some(Intent::ToggleDevice(d.id.clone()));
                                 }
                                 if button::named_icon_button(
@@ -441,7 +454,12 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
 }
 
 /// The devices as cards in a `.g3` grid.
-fn cards(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> Option<Intent> {
+fn cards(
+    ui: &mut Ui,
+    view: &mut DevicesView,
+    list: &[&DeviceSummary],
+    simulated: bool,
+) -> Option<Intent> {
     let p = theme::palette(ui);
     let mut intent = None;
     if list.is_empty() {
@@ -512,11 +530,13 @@ fn cards(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> Option
                         if Button::new("Details").small().show(ui).clicked() {
                             intent = Some(Intent::OpenDevice(d.id.clone()));
                         }
-                        if Button::new(toggle_label(d.online))
-                            .small()
-                            .show(ui)
-                            .clicked()
-                        {
+                        let toggle = ui
+                            .add_enabled_ui(simulated, |ui| {
+                                Button::new(toggle_label(d.online)).small().show(ui)
+                            })
+                            .inner
+                            .on_disabled_hover_text(NO_CONNECTION);
+                        if toggle.clicked() {
                             intent = Some(Intent::ToggleDevice(d.id.clone()));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1058,6 +1078,27 @@ mod tests {
     }
 
     /// Connect / Disconnect reads the device's state.
+    /// Nothing connects to a real device yet: the button says so and asks nothing.
+    #[test]
+    fn a_real_workspace_offers_no_connection() {
+        let mut real = ws().state().clone();
+        real.simulated = false;
+        for cards in [false, true] {
+            let view = &mut DevicesView {
+                cards,
+                ..Default::default()
+            };
+            let at = texts(&shapes(view, &real, PAGE))
+                .into_iter()
+                .find(|t| t.0 == "Connect")
+                .expect("button")
+                .1
+                .center();
+            assert_eq!(click(view, &real, at), None, "cards: {cards}");
+            assert!(click(view, ws().state(), at).is_some(), "cards: {cards}");
+        }
+    }
+
     #[test]
     fn toggle_label_reads_the_connection() {
         assert_eq!(toggle_label(true), "Disconnect");
