@@ -6,15 +6,24 @@ use crate::infrastructure::security::device_identity::DeviceIdentity;
 use std::net::{SocketAddr, TcpStream};
 use std::time::Instant;
 
-fn listening(pair: &Pair, folder: &std::path::Path) -> (TransferListener, SocketAddr) {
+fn listening(pair: &Pair, folder: &std::path::Path) -> (TransferListener<()>, SocketAddr) {
+    serving(pair, folder, Arc::new(|_: &Received| ()))
+}
+
+fn serving<T: Send + 'static>(
+    pair: &Pair,
+    folder: &std::path::Path,
+    after: After<T>,
+) -> (TransferListener<T>, SocketAddr) {
     let socket = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
     let address = socket.local_addr().expect("address");
-    let listener = TransferListener::start(socket, pair.server.clone(), folder.into(), u64::MAX)
-        .expect("listener");
+    let listener =
+        TransferListener::start(socket, pair.server.clone(), folder.into(), u64::MAX, after)
+            .expect("listener");
     (listener, address)
 }
 
-fn next(listener: &TransferListener) -> Finished {
+fn next<T: Send + 'static>(listener: &TransferListener<T>) -> Finished<T> {
     let started = Instant::now();
     loop {
         if let Some(finished) = listener.next_finished() {
@@ -56,7 +65,7 @@ fn one_transfer_at_a_time_and_the_next_one_after_it() {
     drop(open);
     assert!(next(&listener).is_err(), "the first one broke off");
     send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("sent");
-    let received = next(&listener).expect("received");
+    let (received, ()) = next(&listener).expect("received");
     assert_eq!(std::fs::read(received.path).expect("file"), contents());
 }
 
@@ -96,4 +105,33 @@ fn a_new_list_of_paired_devices_cuts_what_is_open_and_applies_at_once() {
 
     listener.set_config(pair.server.clone());
     send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("paired again");
+}
+
+#[test]
+fn no_other_transfer_is_taken_until_what_arrived_is_dealt_with() {
+    let dir = tempfile::tempdir().expect("dir");
+    let into = tempfile::tempdir().expect("into");
+    let pair = pair();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let after: After<u64> = Arc::new(move |received: &Received| {
+        // The first one only: a closed channel no longer waits.
+        let _ = lock(&wait).recv_timeout(Duration::from_secs(10));
+        std::fs::metadata(&received.path)
+            .expect("still there")
+            .len()
+    });
+    let (listener, address) = serving(&pair, into.path(), after);
+
+    send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("sent");
+    let second = send(address, pair.client.clone(), source(dir.path()), "Laptop");
+    assert!(
+        matches!(second, Err(TransferError::Refused(Refusal::Busy))),
+        "{second:?}"
+    );
+    release.send(()).expect("released");
+    let (_, length) = next(&listener).expect("received");
+    assert_eq!(length, contents().len() as u64);
+    drop(release);
+    send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("taken again");
 }
