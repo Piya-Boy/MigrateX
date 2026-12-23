@@ -139,6 +139,8 @@ pub enum TransferError {
     Refused(Refusal),
     /// What arrived is not what was offered; it was not kept.
     Corrupt,
+    /// The sender paused it. What arrived stays, and sending again goes on from there.
+    Paused,
 }
 
 impl std::fmt::Display for TransferError {
@@ -151,6 +153,7 @@ impl std::fmt::Display for TransferError {
             Self::Refused(Refusal::TooLarge) => f.write_str("the other PC has no room for it"),
             Self::Refused(Refusal::Busy) => f.write_str("the other PC is taking another transfer"),
             Self::Corrupt => f.write_str("the data did not arrive as it was sent"),
+            Self::Paused => f.write_str("the transfer is paused"),
         }
     }
 }
@@ -227,9 +230,9 @@ fn digest(from: &mut impl Read) -> io::Result<(u64, String)> {
 
 /// A reader that ends once `cancel` is set: the hash of a large file takes long, and
 /// whoever stops the session waits for it.
-struct Cancellable<'a>(File, &'a AtomicBool);
+struct Cancellable<'a, R>(R, &'a AtomicBool);
 
-impl Read for Cancellable<'_> {
+impl<R: Read> Read for Cancellable<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.1.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -246,18 +249,37 @@ fn file_digest(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
 /// Sends `source`, from its beginning, as `name` to the pinned device of `config`
 /// (`secure_channel::client_config`). Succeeds only when the receiver says it holds the
 /// whole, matching stream. A repeated call resumes where an interrupted one stopped.
+/// Setting `pause` ends the call with [`TransferError::Paused`].
 pub fn send(
+    peer: SocketAddr,
+    config: Arc<ClientConfig>,
+    source: impl Read + Seek,
+    name: &str,
+    pause: &Arc<AtomicBool>,
+) -> Result<(), TransferError> {
+    offer_and_send(peer, config, source, name, pause).map_err(|e| {
+        // Whatever the pause made fail.
+        match pause.load(Ordering::Relaxed) {
+            true => TransferError::Paused,
+            false => e,
+        }
+    })
+}
+
+fn offer_and_send(
     peer: SocketAddr,
     config: Arc<ClientConfig>,
     mut source: impl Read + Seek,
     name: &str,
+    pause: &Arc<AtomicBool>,
 ) -> Result<(), TransferError> {
     source.seek(SeekFrom::Start(0))?;
-    let (size, sha256) = digest(&mut source)?;
+    let (size, sha256) = digest(&mut Cancellable(&mut source, pause))?;
     let stream = TcpStream::connect_timeout(&peer, OFFER_TIMEOUT)?;
+    let mut stream = Deadline::new(stream, OFFER_TIMEOUT)?;
+    stream.cancel_on(pause.clone())?;
     // Reading and writing are bounded per operation from here: data takes its time.
-    stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
-    stream.set_write_timeout(Some(IDLE_TIMEOUT))?;
+    stream.relax(IDLE_TIMEOUT);
     let server = ServerName::try_from(PEER_NAME).map_err(io::Error::other)?;
     let connection = ClientConnection::new(config, server).map_err(io::Error::other)?;
     let mut tls = StreamOwned::new(connection, stream);
@@ -289,7 +311,7 @@ pub fn send(
         write_frame(&mut tls, DATA, &buffer[..read])?;
     }
     write_control(&mut tls, DONE, json!({}))?;
-    tls.sock.set_read_timeout(Some(check_time(size)))?;
+    tls.sock.relax(check_time(size));
     match read_frame(&mut tls)? {
         (RESULT, body) => match object(&body, &["ok"])?.get("ok") {
             Some(Value::Bool(true)) => Ok(()),
@@ -554,7 +576,14 @@ mod tests {
         let into = tempfile::tempdir().expect("into");
         let pair = pair();
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
-        send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("sent");
+        send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default(),
+        )
+        .expect("sent");
         let received = taken.join().expect("thread").expect("received");
         assert_eq!(received.name, "Laptop");
         assert_eq!(fs::read(&received.path).expect("file"), contents());
@@ -569,7 +598,14 @@ mod tests {
         let pair = pair();
         for room in [u64::MAX, 0] {
             let (address, taken) = receiving(&pair, into.path(), room);
-            send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("sent");
+            send(
+                address,
+                pair.client.clone(),
+                source(dir.path()),
+                "Laptop",
+                &Arc::default(),
+            )
+            .expect("sent");
             taken.join().expect("thread").expect("received");
             assert_eq!(files(into.path()), [format!("{}.stream", sha())]);
         }
@@ -593,7 +629,14 @@ mod tests {
 
         // Only the rest is wanted, and only the rest needs room.
         let (address, taken) = receiving(&pair, into.path(), size - CHUNK as u64);
-        send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("resumed");
+        send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default(),
+        )
+        .expect("resumed");
         let received = taken.join().expect("thread").expect("received");
         assert_eq!(fs::read(received.path).expect("file"), contents());
     }
@@ -607,7 +650,13 @@ mod tests {
         fs::write(&part, vec![0xFF; CHUNK]).expect("wrong bytes");
 
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
-        let sent = send(address, pair.client.clone(), source(dir.path()), "Laptop");
+        let sent = send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default(),
+        );
         assert!(matches!(sent, Err(TransferError::Corrupt)), "{sent:?}");
         assert!(matches!(
             taken.join().expect("thread"),
@@ -616,13 +665,27 @@ mod tests {
         assert!(files(into.path()).is_empty());
 
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
-        send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("clean");
+        send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default(),
+        )
+        .expect("clean");
         taken.join().expect("thread").expect("received");
 
         // A part longer than the stream cannot be its beginning.
         fs::write(&part, vec![0; contents().len() + 1]).expect("too long");
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
-        send(address, pair.client.clone(), source(dir.path()), "Laptop").expect("replaced");
+        send(
+            address,
+            pair.client.clone(),
+            source(dir.path()),
+            "Laptop",
+            &Arc::default(),
+        )
+        .expect("replaced");
         taken.join().expect("thread").expect("received");
     }
 
@@ -643,7 +706,13 @@ mod tests {
             (long.as_str(), u64::MAX, Refusal::Name),
         ] {
             let (address, taken) = receiving(&pair, into.path(), room);
-            let sent = send(address, pair.client.clone(), source(dir.path()), name);
+            let sent = send(
+                address,
+                pair.client.clone(),
+                source(dir.path()),
+                name,
+                &Arc::default(),
+            );
             assert!(
                 matches!(sent, Err(TransferError::Refused(r)) if r == why),
                 "{name:?}: {sent:?}"
@@ -789,7 +858,16 @@ mod tests {
             receiver,
         };
         let (address, taken) = receiving(&pair, into.path(), u64::MAX);
-        assert!(send(address, pair.client.clone(), source(dir.path()), "x").is_err());
+        assert!(
+            send(
+                address,
+                pair.client.clone(),
+                source(dir.path()),
+                "x",
+                &Arc::default()
+            )
+            .is_err()
+        );
         assert!(taken.join().expect("thread").is_err());
         assert!(files(into.path()).is_empty());
     }

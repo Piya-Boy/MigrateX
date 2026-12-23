@@ -25,6 +25,9 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 /// made of it.
 pub type Finished<T> = Result<(Received, T), TransferError>;
 
+/// How many bytes the next transfer may write. Asked for each connection.
+pub type Room = Arc<dyn Fn() -> u64 + Send + Sync>;
+
 /// Run on each received stream before the next transfer is taken.
 pub type After<T> = Arc<dyn Fn(&Received) -> T + Send + Sync>;
 
@@ -58,13 +61,13 @@ pub struct TransferListener<T> {
 
 impl<T: Send + 'static> TransferListener<T> {
     /// Serves `listener` with `config` (`secure_channel::server_config`: paired devices
-    /// only). One transfer writes at most `room` bytes into `folder`; unpacking it
-    /// needs as much again.
+    /// only). One transfer writes at most `room()` bytes into `folder`; unpacking it
+    /// needs as much again, so `room` gives no more than half of what is free.
     pub fn start(
         listener: TcpListener,
         config: Arc<ServerConfig>,
         folder: PathBuf,
-        room: u64,
+        room: Room,
         after: After<T>,
     ) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
@@ -78,7 +81,7 @@ impl<T: Send + 'static> TransferListener<T> {
         let serving = shared.clone();
         let accepting = thread::Builder::new()
             .name("transfer-listener".to_owned())
-            .spawn(move || accept(&listener, &serving, &folder, room, &after, &send))?;
+            .spawn(move || accept(&listener, &serving, &folder, &room, &after, &send))?;
         Ok(Self {
             shared,
             accepting: Some(accepting),
@@ -103,7 +106,7 @@ fn accept<T: Send + 'static>(
     listener: &TcpListener,
     shared: &Arc<Shared>,
     folder: &std::path::Path,
-    room: u64,
+    room: &Room,
     after: &After<T>,
     finished: &Sender<Finished<T>>,
 ) {
@@ -132,6 +135,7 @@ fn accept<T: Send + 'static>(
         };
         let (shared, folder, finished) = (shared.clone(), folder.to_owned(), finished.clone());
         let after = after.clone();
+        let room = room.clone();
         let id = number;
         // A thread that cannot start drops the closure, and with it the slot.
         let spawned = thread::Builder::new()
@@ -144,7 +148,7 @@ fn accept<T: Send + 'static>(
                     began: false,
                     ..Session::default()
                 };
-                let result = receive(stream, config, &folder, room, &mut session);
+                let result = receive(stream, config, &folder, room(), &mut session);
                 lock(&shared.sessions).remove(&id);
                 // A refused or unpaired connection is the peer's to report.
                 if session.began {

@@ -47,14 +47,14 @@ Control bodies are JSON of at most 4 KiB with no unknown fields. An unknown type
 - `room` covers the stream and the unpacked folder together.
 - Done in the listener: one at a time; stop and a new trusted list cut open sessions. The receiving socket is polled for this, because Windows leaves a blocked read waiting through a `shutdown` from another thread.
 - Call `set_config` after every removal. It cuts every open session, so a pairing made during a transfer must add the device without cutting, which the listener cannot do yet.
-- Read `room` for each offer: the figure given at start is out of date after the first transfer.
+- Read `room` for each offer (done: the listener asks for each connection; whoever starts it gives no more than half of the free space).
 - Hold `busy` until unpacking ends and `.stream` is deleted (done): an offer of the same package would rename the file being read.
 - Time one large transfer in a release build: the polled socket sleeps at least 1 ms whenever it has nothing to read, which may limit a gigabit link.
-- Pause on the sending side by giving `send` the same cancel flag (`Deadline::cancel_on`).
+- Pause on the sending side (done): `send` takes a cancel flag and returns `Paused`; sending again resumes.
 - The receiving side words its own refusals: the messages of `TransferError` speak of the other PC.
 
 ## Consequences
 
 - No new crate.
 - Only the sensitive entries of a package are encrypted (`SECURITY.md` §6.1). TLS protects the rest on the wire; on disk the received stream holds it as readably as the package folder on the source already does.
-- Not built yet: the listener's control (Q-025), bandwidth limit, pause on the sending side.
+- Not built yet: the listener's control (Q-025), bandwidth limit.
