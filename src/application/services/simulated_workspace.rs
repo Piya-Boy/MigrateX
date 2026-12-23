@@ -1784,6 +1784,7 @@ impl SimulatedWorkspace {
                     decision: None,
                 })
                 .collect(),
+            simulated: true,
             dependencies_checked: true,
             conflicts_checked: true,
             conflicts_destination: None,

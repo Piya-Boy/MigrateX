@@ -39,6 +39,7 @@ const HEADER_ITEM_GAP: f32 = SPACE_2;
 /// `section.card` border, inside its rect.
 const CARD_BORDER: f32 = 1.0;
 const SUBTITLE: &str = "Overview of migrations, devices, packages and this PC. Data shown is simulated and refreshes every second.";
+const LOCAL_SUBTITLE: &str = "Overview of migrations, devices, packages and this PC.";
 
 /// The Dashboard's view state.
 #[derive(Default)]
@@ -56,7 +57,7 @@ pub fn show(ui: &mut Ui, page: &mut DashboardPage, ws: &WorkspaceState) -> Optio
     let mut intent = None;
     let mut change = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
-    header(ui, page, &mut intent);
+    header(ui, page, &mut intent, ws.simulated);
     if page.edit {
         customize::callout(ui, &page.layout, &mut change);
     }
@@ -88,8 +89,9 @@ fn drop_dragged(ui: &Ui, page: &mut DashboardPage, change: &mut Option<Change>) 
 }
 
 /// `.ph`: the title and subtitle, then the actions (`.ph-a`).
-fn header(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>) {
-    super::page_header(ui, "Dashboard", &[typography::Run::plain(SUBTITLE)], |ui| {
+fn header(ui: &mut Ui, page: &mut DashboardPage, intent: &mut Option<Intent>, simulated: bool) {
+    let subtitle = if simulated { SUBTITLE } else { LOCAL_SUBTITLE };
+    super::page_header(ui, "Dashboard", &[typography::Run::plain(subtitle)], |ui| {
         actions(ui, page, intent)
     });
 }

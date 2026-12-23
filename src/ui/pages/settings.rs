@@ -253,7 +253,7 @@ fn cards(
             7 => backups(ui, ws, intent),
             8 => plugins(ui, ws, intent),
             9 => diagnostics(ui, ws, intent),
-            10 => about(ui, &mut view.licenses),
+            10 => about(ui, &mut view.licenses, ws.simulated),
             _ => {}
         }
     });
@@ -990,7 +990,7 @@ fn licenses_dialog(ctx: &Context, open: &mut bool) {
 }
 
 /// About (`t.about`).
-fn about(ui: &mut Ui, licenses: &mut bool) {
+fn about(ui: &mut Ui, licenses: &mut bool, simulated: bool) {
     titled(ui, "About", |ui| {
         let p = theme::palette(ui);
         ui.spacing_mut().item_spacing.y = ABOUT_GAP;
@@ -1017,7 +1017,9 @@ fn about(ui: &mut Ui, licenses: &mut bool) {
             );
             kv.text("Stack", "Rust and egui (this is a visual reference)");
             kv.text("Mode", "Offline-first. No cloud account needed.");
-            kv.text("Data", "All data in this prototype is simulated.");
+            if simulated {
+                kv.text("Data", "All data in this prototype is simulated.");
+            }
         });
         surface::row(ui, button::HEIGHT, SPACE_2, |ui| {
             if Button::new("Copy version info")

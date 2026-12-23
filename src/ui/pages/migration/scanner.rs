@@ -86,11 +86,13 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
                 }
             }
             RunStatus::Done => {
-                let change = Button::new("Simulate source change")
-                    .icon(Icon::Zap, BUTTON_ICON)
-                    .enabled(!scan.stale);
-                if change.show(ui).clicked() {
-                    intent = Some(Intent::SimulateSourceChange);
+                if ws.simulated {
+                    let change = Button::new("Simulate source change")
+                        .icon(Icon::Zap, BUTTON_ICON)
+                        .enabled(!scan.stale);
+                    if change.show(ui).clicked() {
+                        intent = Some(Intent::SimulateSourceChange);
+                    }
                 }
                 let again = Button::new("Scan again").icon(Icon::Refresh, BUTTON_ICON);
                 if again.show(ui).clicked() {

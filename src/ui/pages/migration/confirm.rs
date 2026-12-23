@@ -281,12 +281,19 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
                     ui,
                     &[
                         Run::bold("This changes the destination PC."),
-                        Run::plain(&format!(
-                            " In the real app, applications are installed and files are \
-                             written on {}. In this prototype every step is simulated and \
-                             nothing on this computer is touched.",
-                            f.destination
-                        )),
+                        Run::plain(&if ws.simulated {
+                            format!(
+                                " In the real app, applications are installed and files are \
+                                 written on {}. In this prototype every step is simulated and \
+                                 nothing on this computer is touched.",
+                                f.destination
+                            )
+                        } else {
+                            format!(
+                                " Applications are installed and files are written on {}.",
+                                f.destination
+                            )
+                        }),
                     ],
                 );
             });

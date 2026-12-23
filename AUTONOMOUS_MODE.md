@@ -330,3 +330,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Unchecked conflicts read "Not checked" instead of none | Completed | merge of fix/conflicts-not-checked
 2026-12-23 | Unchecked dependencies no longer read as none needed, and block Start | Completed | merge of fix/dependencies-not-checked
 2026-12-23 | Tokens in plainly named variables are detected as secrets | Completed | merge of fix/token-detection-variables
+2026-12-23 | The local workspace shows none of the sample's made-up text | Completed | merge of fix/local-fixture-text

@@ -123,6 +123,8 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
         .or_else(|| ws.devices.first())
         .expect("the workspace always knows this computer");
     let det = device_details(ws, &d.id);
+    // The mockup's facts that nothing reads yet: the sample's alone.
+    let made_up = |value: &'static str| if ws.simulated { value } else { "\u{2014}" };
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     let sub = format!("{} \u{b7} {}", d.role.label(), d.os);
     page_header_icon(
@@ -171,21 +173,21 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
                 kv.text("Processor", hardware(det).0);
                 kv.text("Memory", hardware(det).1);
                 kv.text("Graphics", hardware(det).2);
-                kv.text("Firmware", "UEFI, Secure Boot on");
-                kv.text("TPM", "2.0 present");
+                kv.text("Firmware", made_up("UEFI, Secure Boot on"));
+                kv.text("TPM", made_up("2.0 present"));
             });
         }
         2 => {
             facts_card(ui, "Operating system", |kv| {
                 kv.text("Edition", &d.os);
                 kv.mono("Build", &d.build);
-                kv.text("Install date", "14 Mar 2022");
+                kv.text("Install date", made_up("14 Mar 2022"));
                 kv.text(
                     "Pending restart",
                     det.map_or("\u{2014}", |det| det.pending_restart.as_str()),
                 );
-                kv.text("Language", "English (US), Thai (Thailand)");
-                kv.text("Time zone", "(UTC+07:00) Bangkok");
+                kv.text("Language", made_up("English (US), Thai (Thailand)"));
+                kv.text("Time zone", made_up("(UTC+07:00) Bangkok"));
             });
         }
         3 => {
@@ -198,15 +200,15 @@ pub fn show(ui: &mut Ui, view: &mut DetailsView, ws: &WorkspaceState) -> Option<
             facts_card(ui, "Network", |kv| {
                 kv.text("Connection", &d.connection);
                 kv.mono("Address", &d.address);
-                kv.text("Link speed", "1 Gbps (full duplex)");
-                kv.text("Latency", "2 ms (simulated)");
+                kv.text("Link speed", made_up("1 Gbps (full duplex)"));
+                kv.text("Latency", made_up("2 ms (simulated)"));
                 kv.mono(
                     "Hardware address",
-                    "\u{2022}\u{2022}:\u{2022}\u{2022}:\u{2022}\u{2022}:3F:A2:11",
+                    made_up("\u{2022}\u{2022}:\u{2022}\u{2022}:\u{2022}\u{2022}:3F:A2:11"),
                 );
                 kv.text(
                     "Firewall rule",
-                    "MigrateX Agent: inbound allowed on private networks only",
+                    made_up("MigrateX Agent: inbound allowed on private networks only"),
                 );
             });
         }
