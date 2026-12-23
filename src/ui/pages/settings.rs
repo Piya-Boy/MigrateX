@@ -273,10 +273,13 @@ fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// `.help`: 12/16 `text3`, `err` when it reports a problem.
+const TOASTS_SHOWN: &str = "Toast messages are shown. Use Do not disturb to hide them.";
+const BACKUPS_ON: &str = "Backups before overwriting are on for every new migration. Change \
+                          it on Backup Configuration.";
 const NOT_USED: &str = "Not available yet.";
 /// The flags nothing reads outside this page (the cloud one only by the Transfer
 /// step, which offers no cloud for real data).
-const UNREAD_FLAGS: [SettingFlag; 16] = [
+const UNREAD_FLAGS: [SettingFlag; 15] = [
     SettingFlag::Autosave,
     SettingFlag::Toasts,
     SettingFlag::Sound,
@@ -286,7 +289,6 @@ const UNREAD_FLAGS: [SettingFlag; 16] = [
     SettingFlag::Direct,
     SettingFlag::Nas,
     SettingFlag::Cloud,
-    SettingFlag::ExportSecrets,
     SettingFlag::RequirePass,
     SettingFlag::TrustedOnly,
     SettingFlag::AllowUnverified,
@@ -418,16 +420,16 @@ fn general(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             ) {
                 *intent = Some(Intent::SetSettingFlag(SettingFlag::Autosave, on));
             }
-            pick(
-                ui,
-                "Parallel jobs",
-                "st-par",
-                Setting::Parallel,
-                &s.parallel,
-                Some("Queue order is always kept. Applies to the Job Center."),
-                intent,
-            );
         });
+        pick(
+            ui,
+            "Parallel jobs",
+            "st-par",
+            Setting::Parallel,
+            &ws.settings.parallel,
+            Some("Queue order is always kept. Applies to the Job Center."),
+            intent,
+        );
     });
 }
 
@@ -497,9 +499,8 @@ fn appearance(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
 /// its own intent so the shell's toast filter follows it.
 fn notifications(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "Notifications", |ui| {
-        unread(ui, ws, |ui, shown| {
-            let s = &shown.settings;
-            let mut toasts = s.toasts;
+        if ws.simulated {
+            let mut toasts = ws.settings.toasts;
             if let Some(on) = switch_row(
                 ui,
                 "Show toast messages",
@@ -509,6 +510,11 @@ fn notifications(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) 
             ) {
                 *intent = Some(Intent::SetSettingFlag(SettingFlag::Toasts, on));
             }
+        } else {
+            help(ui, TOASTS_SHOWN, false);
+        }
+        unread(ui, ws, |ui, shown| {
+            let s = &shown.settings;
             let mut sound = s.sound;
             if let Some(on) = switch_row(
                 ui,
@@ -645,22 +651,29 @@ fn security(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             ) {
                 *intent = Some(Intent::SetSettingFlag(SettingFlag::RequirePass, on));
             }
-            // Turning it on goes through the dialog; turning it off is silent.
-            let mut secrets = s.export_secrets;
-            if let Some(on) = switch_row(
-                ui,
-                "Allow exporting secrets and private keys",
+        });
+        // Turning it on goes through the dialog; turning it off is silent.
+        let mut secrets = ws.settings.export_secrets;
+        if let Some(on) = switch_row(
+            ui,
+            "Allow exporting secrets and private keys",
+            if ws.simulated {
                 "Off by default. SSH keys, tokens and saved passwords are never exported \
-             silently.",
-                "Allow exporting secrets",
-                &mut secrets,
-            ) {
-                *intent = Some(if on {
-                    Intent::Confirm(Confirmation::AllowExportingSecrets)
-                } else {
-                    Intent::SetSettingFlag(SettingFlag::ExportSecrets, false)
-                });
-            }
+                     silently."
+            } else {
+                "Off by default. Detected secrets are never exported silently."
+            },
+            "Allow exporting secrets",
+            &mut secrets,
+        ) {
+            *intent = Some(if on {
+                Intent::Confirm(Confirmation::AllowExportingSecrets)
+            } else {
+                Intent::SetSettingFlag(SettingFlag::ExportSecrets, false)
+            });
+        }
+        unread(ui, ws, |ui, shown| {
+            let s = &shown.settings;
             let mut trusted = s.trusted_only;
             if let Some(on) = switch_row(
                 ui,
@@ -740,8 +753,8 @@ fn storage(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
 /// Backup (`t.backup`).
 fn backups(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
     titled(ui, "Backups", |ui| {
-        unread(ui, ws, |ui, shown| {
-            let mut auto = shown.settings.backup_auto;
+        if ws.simulated {
+            let mut auto = ws.settings.backup_auto;
             if let Some(on) = switch_row(
                 ui,
                 "Back up destination files before they are overwritten",
@@ -751,6 +764,10 @@ fn backups(ui: &mut Ui, ws: &WorkspaceState, intent: &mut Option<Intent>) {
             ) {
                 *intent = Some(Intent::SetSettingFlag(SettingFlag::BackupAuto, on));
             }
+        } else {
+            help(ui, BACKUPS_ON, false);
+        }
+        unread(ui, ws, |ui, shown| {
             pick(
                 ui,
                 "Keep backups for",
@@ -1778,5 +1795,31 @@ mod tests {
             .1
             .center();
         assert!(click(view, ws().state(), at).is_some());
+    }
+
+    /// What is really in force is said, not drawn as a switch that is off; what the
+    /// real workspace does read can still be changed.
+    #[test]
+    fn a_real_workspace_states_what_is_on_and_keeps_what_it_reads() {
+        let mut real = ws().state().clone();
+        real.simulated = false;
+        let view = &mut SettingsView {
+            section: 3,
+            ..Default::default()
+        };
+        let said = texts_of(view, &real);
+        assert!(said.iter().any(|t| t == TOASTS_SHOWN), "{said:?}");
+        view.section = 7;
+        let said = texts_of(view, &real);
+        assert!(said.iter().any(|t| t == BACKUPS_ON), "{said:?}");
+        // The secrets permission gates what a package takes.
+        view.section = 5;
+        let at = texts(&shapes(view, &real))
+            .into_iter()
+            .find(|t| t.0 == "Allow exporting secrets and private keys")
+            .expect("row")
+            .1
+            .center();
+        assert!(click(view, &real, at).is_some());
     }
 }

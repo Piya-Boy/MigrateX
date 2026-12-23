@@ -258,9 +258,11 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) {
         &[
             Run::plain("Choose how the package reaches "),
             Run::bold(dest),
-            Run::plain(
-                ". MigrateX works fully offline; the cloud option is off unless you enable it.",
-            ),
+            Run::plain(if ws.simulated {
+                ". MigrateX works fully offline; the cloud option is off unless you enable it."
+            } else {
+                ". MigrateX works fully offline."
+            }),
         ],
     );
     methods(ui, form, &choices);
