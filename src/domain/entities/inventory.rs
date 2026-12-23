@@ -145,9 +145,7 @@ impl EnvironmentComponent {
     }
 }
 
-/// Parts of a variable name that suggest a secret (`SECURITY.md` §7.2: passwords,
-/// tokens, API and private keys, certificates, credentials). Matched anywhere in the
-/// upper-cased name, so it masks more than it misses: `KEYBOARD` also matches.
+/// How GitHub's and GitLab's tokens start. Matched anywhere in a value.
 const TOKEN_STARTS: [&str; 7] = [
     "ghp_",
     "gho_",
@@ -158,6 +156,29 @@ const TOKEN_STARTS: [&str; 7] = [
     "glpat-",
 ];
 
+/// Secret keys and tokens of Stripe (<https://docs.stripe.com/keys>), Slack
+/// (<https://docs.slack.dev/authentication/tokens>) and Anthropic
+/// (<https://platform.claude.com/docs/en/get-api-key>, and
+/// <https://docs.slack.dev/authentication/using-token-rotation>), read 2026-12-23. Matched only
+/// where no letter or digit comes before: `disk_test_` is not Stripe's `sk_test_`.
+const WORD_TOKEN_STARTS: [&str; 11] = [
+    "sk_live_",
+    "sk_test_",
+    "sk_org_live_",
+    "sk_org_test_",
+    "rk_live_",
+    "rk_test_",
+    "xoxb-",
+    "xoxp-",
+    "xapp-",
+    // A Slack refresh token.
+    "xoxe-",
+    "sk-ant-",
+];
+
+/// Parts of a variable name that suggest a secret (`SECURITY.md` §7.2: passwords,
+/// tokens, API and private keys, certificates, credentials). Matched anywhere in the
+/// upper-cased name, so it masks more than it misses: `KEYBOARD` also matches.
 const SECRET_NAME_PARTS: &[&str] = &[
     "PASS",
     "PWD",
@@ -196,13 +217,51 @@ pub fn may_hold_secret(name: &str, value: &str) -> bool {
     let connection_password = ["PASSWORD=", "PWD="]
         .iter()
         .any(|part| upper.contains(part));
-    let token = TOKEN_STARTS.iter().any(|start| value.contains(start));
+    let starts_a_word = |at: usize| !value[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+    let token = TOKEN_STARTS.iter().any(|start| value.contains(start))
+        || WORD_TOKEN_STARTS
+            .iter()
+            .any(|start| value.match_indices(start).any(|(at, _)| starts_a_word(at)));
     url_with_credentials || connection_password || token || value.contains("-----BEGIN")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bodies are built here and are obviously not real tokens.
+    #[test]
+    fn other_vendors_tokens_are_masked_only_where_one_starts() {
+        for start in [
+            "sk_live_",
+            "sk_test_",
+            "sk_org_live_",
+            "sk_org_test_",
+            "rk_live_",
+            "rk_test_",
+            "xoxb-",
+            "xoxp-",
+            "xapp-",
+            "xoxe-",
+            "sk-ant-",
+        ] {
+            for before in ["", " ", "key=", "\"", "xoxe."] {
+                let value = format!("{before}{start}FAKE");
+                assert!(may_hold_secret("X", &value), "{value}");
+            }
+        }
+        for harmless in [
+            r"C:\disk_test_images",
+            "risk_live_feed",
+            "network_test_host",
+            "task-ant-colony",
+            // No match in it starts a word.
+            "disk_live_and_disk_test_only",
+        ] {
+            assert!(!may_hold_secret("X", harmless), "{harmless}");
+        }
+        assert!(may_hold_secret("X", "disk_test_, then sk_test_FAKE"));
+    }
 
     #[test]
     fn secret_heuristic_masks_names_and_values() {
