@@ -24,7 +24,7 @@ use super::workspace::{
     WorkspaceState, format_size,
 };
 use crate::application::use_cases::plan_migration::{Selection, plan_migration};
-use crate::application::use_cases::scan_device::scan_snapshot;
+use crate::application::use_cases::scan_device::{reread_snapshot, scan_snapshot};
 use crate::domain::entities::backup::{BackupLocation, BackupPolicy};
 use crate::domain::entities::configuration::{Configuration, Left, Skipped};
 use crate::domain::entities::device::DestinationBlocker;
@@ -1158,11 +1158,13 @@ fn scan_on_thread(
     adapter: &Arc<dyn PlatformAdapter>,
     device: DeviceId,
     previous: Option<ScanSnapshot>,
+    all: bool,
 ) -> Receiver<ScanSnapshot> {
     let (send, receive) = mpsc::channel();
     let adapter = Arc::clone(adapter);
     std::thread::spawn(move || {
-        let _ = send.send(scan_snapshot(adapter.as_ref(), device, previous.as_ref()));
+        let scan = if all { reread_snapshot } else { scan_snapshot };
+        let _ = send.send(scan(adapter.as_ref(), device, previous.as_ref()));
     });
     receive
 }
@@ -1919,8 +1921,8 @@ impl Workspace for LocalWorkspace {
             ..no_scan()
         };
         let all = self.reread;
-        let previous = self.snapshot.clone().filter(|_| !all);
-        self.scanning = Some((scan_on_thread(&self.adapter, local, previous), all));
+        let previous = self.snapshot.clone();
+        self.scanning = Some((scan_on_thread(&self.adapter, local, previous, all), all));
     }
 
     fn reset_scan(&mut self) {
@@ -2752,6 +2754,28 @@ mod tests {
         let mut ws = Failing::new().open(dir.path());
         ws.reset_settings();
         assert_eq!(ws.state().settings.store_path, "");
+    }
+
+    /// Reading everything again loses no more than an ordinary rescan does.
+    #[test]
+    fn an_area_that_fails_a_full_reread_keeps_its_items_and_their_selection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        let mut ws = adapter.open(dir.path());
+        scan(&mut ws);
+        let ids: Vec<String> = ws.state().items.iter().map(|i| i.id.clone()).collect();
+        ws.set_selected(&ids, true);
+        let selected = |ws: &LocalWorkspace| -> Vec<String> {
+            let items = ws.state().items.iter().filter(|i| i.selected);
+            items.map(|i| i.id.clone()).collect()
+        };
+        let had = selected(&ws);
+
+        ws.clear_scan_cache();
+        adapter.applications.store(true, Ordering::SeqCst);
+        scan(&mut ws);
+        assert_eq!(ws.state().scan.status, RunStatus::Done);
+        assert_eq!(selected(&ws), had);
     }
 
     #[test]
