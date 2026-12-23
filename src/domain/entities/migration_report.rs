@@ -65,6 +65,9 @@ pub enum RestoreResult {
     /// recorded before the interruption, and restore wrote nothing for it now
     /// (`SECURITY.md` §14).
     AlreadyRestored,
+    /// Git reads its settings elsewhere because of these variables, so nothing was
+    /// written.
+    Redirected(Vec<String>),
     /// Files by path: what is there now, what failed and what Git would not read.
     Files {
         written: Vec<String>,

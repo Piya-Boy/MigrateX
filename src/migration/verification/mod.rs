@@ -17,19 +17,23 @@ use crate::domain::value_objects::check_results::{
 };
 use crate::domain::value_objects::completion_state::CompletionState;
 use crate::migration::engine::git_files;
-use crate::migration::engine::restore::{VariablePayload, incoming};
+use crate::migration::engine::restore::{VariablePayload, git_redirected, incoming};
 use crate::platform::abstraction::VariableStore;
+
+/// The destination's profile folder, Git's files as the package holds them, and the
+/// destination's process environment.
+pub type GitCheck<'a> = (&'a Path, &'a [ConfigFile], &'a [(String, String)]);
 
 /// Verifies every item of `job` after restore. A variable restored as Completed or
 /// Completed with Warnings is read from `store` and must hold its payload's value; for
 /// PATH, every payload entry must be present, and an expandable entry with a `%`
 /// reference must still be expandable. A variable that cannot be read is Unverified.
-/// `git` is the destination's profile folder and Git's files as the package holds
-/// them: every one Git would read there must hold those bytes.
+/// `git` says where Git's files went: every one Git would read there must hold the
+/// package's bytes, and Git must still read its settings from there.
 pub fn verify(
     job: &MigrationJob,
     variables: &[VariablePayload],
-    git: Option<(&Path, &[ConfigFile])>,
+    git: Option<GitCheck<'_>>,
     store: &dyn VariableStore,
 ) -> VerificationResult {
     let items = job
@@ -53,7 +57,7 @@ pub fn verify(
                 (MethodChoice::Migrate(MigrationMethod::FileBased), Some(_))
                     if *item.id() == Configuration::item_id() =>
                 {
-                    let checked = git.and_then(|(profile, files)| check_files(profile, files));
+                    let checked = git.and_then(|git| check_files(git, store));
                     ItemVerification::of(choice, checked)
                 }
                 _ => ItemVerification::of(choice, None),
@@ -66,7 +70,16 @@ pub fn verify(
 
 /// Compares the destination itself, not the restore's report, which says nothing of
 /// an item finished before a resume. `None` when the destination cannot be read.
-fn check_files(profile: &Path, files: &[ConfigFile]) -> Option<CheckStatus> {
+fn check_files(
+    (profile, files, environment): GitCheck<'_>,
+    store: &dyn VariableStore,
+) -> Option<CheckStatus> {
+    if !git_redirected(profile, environment, store, &[])
+        .ok()?
+        .is_empty()
+    {
+        return Some(CheckStatus::Failed);
+    }
     let found = git_files::inspect(profile, &incoming(files)).ok()?;
     let missing = !found.created.is_empty() || !found.replaced.is_empty();
     Some(if missing || found.unchanged.is_empty() {

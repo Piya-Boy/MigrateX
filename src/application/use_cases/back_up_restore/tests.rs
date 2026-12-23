@@ -187,6 +187,7 @@ fn a_restore_interrupted_between_two_files_resumes_with_both_originals() {
     let git = GitRestore {
         profile: home.path(),
         files: &files,
+        environment: &[],
         keep: &mut keep,
     };
     let checkpoint = job.checkpoint(UNIX_EPOCH).expect("running");
