@@ -4,7 +4,7 @@
 //! PLACEHOLDER cards whose Continue stays disabled, so no step is reached before the
 //! ones it depends on exist (roadmap item 1).
 
-mod backup;
+pub(crate) mod backup;
 mod confirm;
 mod conflicts;
 mod deps;
@@ -4771,6 +4771,7 @@ mod tests {
     /// asks the shell, and on applies at once.
     #[test]
     fn backup_controls_feed_the_estimate() {
+        use crate::domain::entities::backup::{BackupLocation, Retention};
         let mut ws = methods_ws();
         ws.set_method("pg", Some(Method::Dump));
         ws.apply_recommended_methods();
@@ -4796,11 +4797,18 @@ mod tests {
         text(&s, backup::BACKUPS_OFF);
         text(&s, "None");
         text(&s, "No backup");
-        assert_eq!(click(&mut page, overwrite), []);
+        // A change here forgets the validation run, which carries the old choices.
+        assert_eq!(click(&mut page, overwrite), [Intent::ResetValidation]);
         assert!(page.backup.overwrite, "on applies at once");
-        assert!(click(&mut page, pos2(781.0, 358.0)).is_empty());
+        assert_eq!(
+            click(&mut page, pos2(781.0, 358.0)),
+            [Intent::ResetValidation]
+        );
         assert!(!page.backup.restore);
-        click(&mut page, pos2(400.0, 576.0));
+        assert_eq!(
+            click(&mut page, pos2(400.0, 576.0)),
+            [Intent::ResetValidation]
+        );
         assert_eq!(page.backup.location, backup::Location::Ssd);
         page.backup.keep = 2;
         let s = backup_shapes(&mut page, PAGE);
@@ -4817,6 +4825,17 @@ mod tests {
         let e = backup::estimate_of(&page.backup, ws.state());
         assert_eq!(e.conflicts, "5 items may overwrite");
         assert_eq!(e.size, "1.9 GB");
+        // What the plan is given: the chosen place's own device, and the days shown.
+        let policy = page.backup.policy(ws.state());
+        assert!(policy.before_overwrite && !policy.restore_point);
+        assert!(matches!(
+            policy.location,
+            BackupLocation::Storage(ref id) if id.as_str() == "d6"
+        ));
+        assert_eq!(
+            policy.retention,
+            Retention::Days(std::num::NonZeroU32::new(90).expect("non-zero"))
+        );
     }
 
     /// Edge, `Main.dc.html` in the wizard at 1464 on Package Configuration with the

@@ -25,6 +25,7 @@ use super::workspace::{
 };
 use crate::application::use_cases::plan_migration::{Selection, plan_migration};
 use crate::application::use_cases::scan_device::scan_snapshot;
+use crate::domain::entities::backup::{BackupLocation, BackupPolicy};
 use crate::domain::entities::configuration::{Configuration, Left, Skipped};
 use crate::domain::entities::device::DestinationBlocker;
 use crate::domain::entities::device::{ConnectionStatus, DeviceId, DeviceRole as Role, TrustState};
@@ -350,6 +351,7 @@ impl LocalWorkspace {
         &self,
         destination: Option<&str>,
         include_secrets: bool,
+        backup: Option<&BackupPolicy>,
     ) -> (
         Vec<ValidationCheck>,
         Option<(PackageContents, MigrationPlan)>,
@@ -396,12 +398,23 @@ impl LocalWorkspace {
         let allowed = self.state.settings.export_secrets;
         let plan = plan.map(|mut plan| {
             plan.include_secrets = include_secrets && allowed;
+            if let Some(backup) = backup {
+                plan.backup = backup.clone();
+            }
             plan
         });
         let plan = match plan {
             Ok(plan) => plan,
             Err(why) => return fail(CONTENTS, &why),
         };
+        // Refused here, not when the restore reaches its first overwrite.
+        if plan.backup.before_overwrite && plan.backup.location != BackupLocation::Destination {
+            return fail(
+                CONTENTS,
+                "Backups can only be kept on the destination PC for now. Choose it on Backup \
+                 Configuration.",
+            );
+        }
         let devices = device_check(&plan.blockers(snapshot));
         let package = match build_package(&plan, snapshot) {
             Ok(package) => package,
@@ -1987,7 +2000,8 @@ impl Workspace for LocalWorkspace {
     fn start_validation(&mut self, destination: Option<&str>, package: PackageRequest<'_>) {
         // The earlier run's package goes first, so this one can take its name.
         self.reset_validation();
-        let (mut checks, contents) = self.validation_checks(destination, package.include_secrets);
+        let (mut checks, contents) =
+            self.validation_checks(destination, package.include_secrets, package.backup);
         let mut writing = None;
         if let Some((contents, plan)) = contents {
             match self.write(contents, plan, package) {
@@ -3542,6 +3556,7 @@ mod tests {
             include_secrets,
             name: "work",
             passphrase: "correct horse battery",
+            backup: None,
         };
         ws.start_validation(Some(destination), request);
         let started = Instant::now();
@@ -3558,6 +3573,35 @@ mod tests {
             .iter()
             .map(|c| (c.outcome, c.detail.clone()))
             .collect()
+    }
+
+    #[test]
+    fn the_written_plan_carries_the_backup_choices() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let adapter = Failing::new();
+        adapter.plain.store(true, Ordering::SeqCst);
+        let (mut ws, destination) = with_destination(&adapter, dir.path());
+        pick(&mut ws, "EDITOR", Method::Export);
+        let chosen = BackupPolicy {
+            before_overwrite: false,
+            restore_point: false,
+            ..BackupPolicy::default()
+        };
+        let request = PackageRequest {
+            include_secrets: false,
+            name: "work",
+            passphrase: "",
+            backup: Some(&chosen),
+        };
+        ws.start_validation(Some(&destination), request);
+        let started = Instant::now();
+        while ws.state().validation.status == RunStatus::Running {
+            assert!(started.elapsed() < Duration::from_secs(30), "never written");
+            std::thread::sleep(Duration::from_millis(5));
+            ws.advance(0);
+        }
+        let written = ws.written.as_ref().expect("written");
+        assert_eq!(written.plan.backup, chosen);
     }
 
     #[test]
@@ -3768,6 +3812,7 @@ mod tests {
             include_secrets: false,
             name: "work",
             passphrase: "",
+            backup: None,
         };
         ws.start_validation(Some(&destination), request);
         assert_eq!(ws.state().validation.status, RunStatus::Running);
@@ -3801,6 +3846,7 @@ mod tests {
             include_secrets: true,
             name: "work",
             passphrase: "correct horse battery",
+            backup: None,
         };
         ws.start_validation(Some(&destination), request);
         assert_eq!(ws.state().validation.status, RunStatus::Running);
@@ -3824,6 +3870,7 @@ mod tests {
                 include_secrets: true,
                 name,
                 passphrase,
+                backup: None,
             };
             ws.start_validation(Some(&destination), request);
             let run = &ws.state().validation;

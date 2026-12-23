@@ -403,10 +403,12 @@ impl Shell {
             }
             Intent::StartValidation(destination, secrets) => {
                 let package = &self.pages.migration.package;
+                let backup = self.pages.migration.backup.policy(ws.state());
                 let request = crate::application::services::workspace::PackageRequest {
                     include_secrets: secrets,
                     name: package.name.trim(),
                     passphrase: package.passphrase.as_str(),
+                    backup: Some(&backup),
                 };
                 ws.start_validation(destination.as_deref(), request);
             }
@@ -1667,6 +1669,7 @@ impl Shell {
                 }
                 Dialog::Confirm(Confirmation::DisableBackups) => {
                     self.pages.migration.backup.overwrite = false;
+                    intent = Some(Intent::ResetValidation);
                 }
                 Dialog::Confirm(Confirmation::StartMigration) => {
                     intent = Some(Intent::StartMigration);
@@ -3766,6 +3769,63 @@ mod tests {
             }
         }
         assert_eq!(failures, Vec::<String>::new());
+    }
+
+    /// The Backup page's choices reach the plan: one this version cannot honour fails
+    /// the validation instead of being dropped for the default.
+    #[test]
+    fn a_backup_place_that_cannot_be_used_fails_validation() {
+        use crate::application::services::workspace::ValidationOutcome;
+        use crate::ui::pages::migration::backup::Location;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut adapter = read_computer();
+        adapter.applications = Some(Findings::complete(vec![ApplicationInfo {
+            key: "tool".to_owned(),
+            name: "Tool".to_owned(),
+            version: None,
+            publisher: None,
+            install_location: None,
+            size_bytes: None,
+            freshness: Freshness::Current,
+        }]));
+        let mut ws =
+            LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()), Arc::new(adapter));
+        ws.add_device(NewDevice {
+            name: "REMOTE-PC".to_owned(),
+            address: "192.168.1.30".to_owned(),
+            connection: "LAN".to_owned(),
+            role: DeviceRole::Destination,
+        })
+        .expect("added");
+        let remote = ws.state().devices[1].id.clone();
+        ws.start_scan("local");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.state().scan.status != RunStatus::Done {
+            assert!(Instant::now() < deadline, "the scan never ended");
+            std::thread::yield_now();
+            ws.advance(1);
+        }
+        let ids: Vec<String> = ws.state().items.iter().map(|i| i.id.clone()).collect();
+        ws.set_selected(&ids, true);
+        let methods: Vec<_> = ws
+            .state()
+            .items
+            .iter()
+            .filter_map(|item| Some((item.id.clone(), *item.methods.first()?)))
+            .collect();
+        for (id, method) in methods {
+            ws.set_method(&id, Some(method));
+        }
+        let mut shell = Shell::default();
+        shell.pages.migration.backup.location = Location::Ssd;
+        shell.apply(Intent::StartValidation(Some(remote), false), &mut ws);
+        while ws.state().validation.status == RunStatus::Running {
+            assert!(Instant::now() < deadline, "the validation never ended");
+            ws.advance(1);
+        }
+        let first = &ws.state().validation.checks[0];
+        assert_eq!(first.outcome, ValidationOutcome::Failed, "{}", first.detail);
+        assert!(first.detail.contains("destination PC"), "{}", first.detail);
     }
 
     /// Every tab that shows a device or the store: nothing unread reads as a fact.
