@@ -139,7 +139,11 @@ pub(in crate::ui) fn show(
                         RunStatus::Idle => "Not run",
                         RunStatus::Running => "Running…",
                         RunStatus::Blocked => "Paused: permission required",
-                        RunStatus::Done => "Finished. No blocking issues.",
+                        RunStatus::Done if ws.simulated => "Finished. No blocking issues.",
+                        // The real checks are readings; none can block.
+                        RunStatus::Done => {
+                            "Finished. These checks do not decide whether the device is ready."
+                        }
                     };
                     text::text(ui, typography::T_CAP, p.text3, status);
                 },
@@ -160,7 +164,11 @@ pub(in crate::ui) fn show(
                             Icon::Activity,
                             Tone::Neutral,
                             "Diagnostics have not run yet",
-                            "Run the read-only checks to verify the device is ready for a scan.",
+                            if ws.simulated {
+                                "Run the read-only checks to verify the device is ready for a scan."
+                            } else {
+                                "Run the read-only checks to read this device's facts."
+                            },
                             |_| {},
                         );
                     }

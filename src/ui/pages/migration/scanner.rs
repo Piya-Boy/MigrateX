@@ -18,6 +18,11 @@ use crate::ui::theme::typography::{self, Face, Run, TextSpec};
 
 const TITLE: &str = "Application Scanner";
 const SUBTITLE_AFTER: &str = ": applications, development tools, settings and user data. Nothing is installed, moved or deleted.";
+/// What a real scan reads.
+const LOCAL_SUBTITLE_AFTER: &str = ": applications, runtimes and package managers, environment \
+                                    variables and Git settings. Nothing is installed, moved \
+                                    or deleted.";
+const LOCAL_EMPTY_TEXT: &str = "Start the scan to list what can be migrated.";
 pub(super) const STALE_TITLE: &str = "Source changed after this snapshot";
 /// The change list is fixed text, as in the mockup, its count with it.
 const STALE_BEFORE: &str = "2 applications were updated on ";
@@ -66,7 +71,11 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
     let subtitle = [
         Run::plain("Builds a read-only snapshot of "),
         Run::bold(name),
-        Run::plain(SUBTITLE_AFTER),
+        Run::plain(if ws.simulated {
+            SUBTITLE_AFTER
+        } else {
+            LOCAL_SUBTITLE_AFTER
+        }),
     ];
     page_header(ui, TITLE, &subtitle, |ui| {
         badge::badge(
@@ -124,7 +133,7 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
         ui,
         "scan",
         ASIDE_GAP,
-        |ui| categories(ui, scan),
+        |ui| categories(ui, scan, ws.simulated),
         |ui| aside(ui, scan, name),
     );
     intent
@@ -132,7 +141,7 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
 
 /// The Scan categories card: status badge, thick bar, progress caption, the empty state
 /// before the first scan, then a row per category.
-fn categories(ui: &mut Ui, scan: &Scan) {
+fn categories(ui: &mut Ui, scan: &Scan, simulated: bool) {
     let p = theme::palette(ui);
     let done = scan.status == RunStatus::Done;
     let (label, tone) = if scan.stale {
@@ -173,7 +182,11 @@ fn categories(ui: &mut Ui, scan: &Scan) {
                     Icon::Scan,
                     Tone::Neutral,
                     "No snapshot yet",
-                    EMPTY_TEXT,
+                    if simulated {
+                        EMPTY_TEXT
+                    } else {
+                        LOCAL_EMPTY_TEXT
+                    },
                     |_| {},
                 );
             }

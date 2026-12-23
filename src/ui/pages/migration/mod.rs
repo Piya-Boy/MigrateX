@@ -128,6 +128,10 @@ impl MigrationPage {
         if let Some(index) = step_index(route.sub) {
             self.max_step = self.max_step.max(index);
         }
+        // The sample's name is that of its made-up machine.
+        if !ws.simulated && self.package.name == package::DEFAULT_NAME {
+            self.package.name = package::LOCAL_DEFAULT_NAME.to_owned();
+        }
         // The step's view state starts over each time it is shown (its component
         // unmounts when the wizard leaves it).
         if route.sub != "items" {

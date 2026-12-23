@@ -565,6 +565,9 @@ impl LocalWorkspace {
         package: PackageRequest<'_>,
     ) -> Result<(), String> {
         let settings = &self.state.settings;
+        if settings.store_path.trim().is_empty() {
+            return Err("Choose a package store in Settings > Storage first.".to_owned());
+        }
         if !settings.store_path_ok() {
             return Err("The package store in Settings > Storage is not a full path.".to_owned());
         }
@@ -1467,7 +1470,11 @@ fn empty_state() -> WorkspaceState {
         samples: Vec::new(),
         max: 100.0,
     };
-    let settings = Settings::default();
+    // No folder is written to until the user names one; the sample's is made up.
+    let settings = Settings {
+        store_path: String::new(),
+        ..Settings::default()
+    };
     WorkspaceState {
         jobs: Vec::new(),
         devices: Vec::new(),
@@ -3887,6 +3894,13 @@ mod tests {
 
         refused(&mut ws, "work", "short", "cannot be encrypted");
         refused(&mut ws, "", "correct horse battery", "has no name");
+        ws.set_store_path(String::new());
+        refused(
+            &mut ws,
+            "work",
+            "correct horse battery",
+            "Choose a package store",
+        );
         ws.set_store_path("relative".to_owned());
         refused(&mut ws, "work", "correct horse battery", "not a full path");
     }
