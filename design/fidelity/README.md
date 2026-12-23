@@ -56,3 +56,7 @@ On 2026-12-23 the controls were compared by name: every `button`, `select` and `
 Drawers and dialogs have no narrow variant to compare: the mockups size them `min(460px,100%)`, `min(480px,100%)` and `min(640px,100%)`, and `overlay.rs` does the same, so in any window the app allows (672px page and up) they are as wide as at 1440.
 
 Also 2026-12-23: the mockups' texts the app never draws, with finished runs at 1152, were read one by one. Each is a fragment of a sentence the app paints as one run, or comes from a state the dump is not in: conflicts unresolved; Confirm's “Tick all three…” shows only until the three boxes are ticked; Progress's read-only line is below the log's visible height, as in Edge.
+
+### Screenshots, 2026-12-23
+
+Devices, Device Details, Discovery, the Devices group's Diagnostics, Packages, Notifications, Plugins, Settings and Reports, Light and Dark, the app at 1440×900 against the boards shot at 1152 wide (`board_probe.py <board> <probe dir> 1152 --shot`; 1176 is for measuring and shoots a page 24px wider). Scan and diagnostics were run to the end in the app, and Reports was switched to MX-2039, as the boards are drawn. Seen side by side and as `diff.ps1` masks: text antialiasing and icon edges only, plus what is already recorded (the “Allow this PC to be found” switch, “1 item”) and the tab underline, fixed. Only the screen as it opens was photographed: no other tab, drawer or dialog, and not the rows of Notifications below 900px.

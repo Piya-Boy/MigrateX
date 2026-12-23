@@ -27,3 +27,5 @@ Behaviour fixed on the way:
 
 - A row's Export picked the row's number in the filtered, sorted list instead of its package (`a_rows_export_picks_that_package`).
 - The row's Delete button and the drawer's close button had no accessible name; the row's two icon buttons had no tip.
+
+- A package with one item reads “1 item”; the mockup writes “1 items”. Deliberate (`item_count`, `packages.rs`).
