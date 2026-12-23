@@ -681,6 +681,23 @@ mod tests {
         assert!(!open.contains(&offline.name), "{open:?}");
     }
 
+    /// Removing the shown device leaves the select and the page naming one and the
+    /// same device that is still there.
+    #[test]
+    fn device_diagnostics_after_the_shown_device_is_removed() {
+        let mut ws = SimulatedWorkspace::new(1);
+        let shown = ws.state().selected_device.clone();
+        ws.untrust_device(&shown);
+        let state = ws.state();
+        let next = &state.devices[0];
+        assert_eq!(state.selected_device, next.id);
+        let s = shapes(&ctx(), state, PAGE);
+        let t: Vec<String> = texts(&s).into_iter().map(|(t, _)| t).collect();
+        assert!(t.contains(&next.name), "{t:?}");
+        let under = format!("Read-only checks on {}", next.name);
+        assert!(t.iter().any(|s| s.starts_with(&under)), "{t:?}");
+    }
+
     /// Edge on a finished run (`board_probe.py Diagnostics.dc.html` at 1176 and 696):
     /// the select, then Run again and Copy summary, on the line under the title.
     #[test]

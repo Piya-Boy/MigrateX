@@ -2283,7 +2283,9 @@ impl Workspace for SimulatedWorkspace {
         self.state.devices.remove(at);
         self.state.details.retain(|d| d.id != id);
         if self.state.selected_device == id {
-            self.state.selected_device = "d1".to_owned();
+            // A device that is still there: the removed one may be `d1` itself.
+            let first = self.state.devices.first().map(|d| d.id.clone());
+            self.state.selected_device = first.unwrap_or_default();
         }
         Some(Notice {
             text: "Device removed from trusted devices.".to_owned(),
