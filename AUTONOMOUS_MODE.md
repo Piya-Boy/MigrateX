@@ -320,3 +320,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Reports' Items, Verification and Audit log tabs compared at the narrow page; control names compared with the mockups on opening tabs | Completed | merge of test/narrow-reports
 2026-12-23 | A lost transfer result no longer leaves a second package; a pause after the last data is ignored (ADR 0007) | Completed | merge of fix/transfer-duplicate
 2026-12-23 | Progress page's activity log no longer squeezed to 64px low on the screen | Completed | merge of fix/short-log
+2026-12-23 | Dashboard's MigrateX Agent texts centered in their row as in the mockup | Completed | merge of fix/dashboard-agent-row
