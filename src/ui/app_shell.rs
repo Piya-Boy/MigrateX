@@ -3835,7 +3835,7 @@ mod tests {
                 (Page::Migration, "diagnostics", "nothing here is judged"),
                 (
                     Page::Migration,
-                    "scanner",
+                    "scan",
                     "environment variables and Git settings",
                 ),
                 (Page::Migration, "package", "detects as secrets"),
