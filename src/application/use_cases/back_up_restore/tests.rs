@@ -13,8 +13,8 @@ use crate::domain::entities::device::DeviceId;
 use crate::domain::entities::inventory::ComponentValue;
 use crate::infrastructure::logging::audit::{AuditLog, ChainEnd};
 use crate::infrastructure::security::state_crypto::StateKey;
+use crate::migration::engine::restore::ItemResult;
 use crate::migration::engine::restore::tests::git as fixtures;
-use crate::migration::engine::restore::{GitRestore, ItemResult};
 use crate::platform::abstraction::VariableStore;
 
 fn registry(folder: &Path) -> Mutex<BackupStore> {
@@ -183,12 +183,10 @@ fn a_restore_interrupted_between_two_files_resumes_with_both_originals() {
     let mut job = fixtures::job(Some(ConflictResolution::Overwrite));
     let files = fixtures::files(&[(".gitconfig", "new"), (ignore, "new")]);
     let resumed = backup(&registry, state.path(), "g1").expect("backup");
-    let mut keep = |o: Original<'_>| resumed.keep(o);
-    let git = GitRestore {
+    let git = GitFiles {
         profile: home.path(),
         files: &files,
         environment: &[],
-        keep: &mut keep,
     };
     let checkpoint = job.checkpoint(UNIX_EPOCH).expect("running");
     let report = resume_restore(
@@ -200,6 +198,7 @@ fn a_restore_interrupted_between_two_files_resumes_with_both_originals() {
             approval: &fixtures::approval(),
             variables: &[],
             git: Some(git),
+            backup: &resumed,
         },
         &mut fixtures::store(),
         &mut AuditLog::new(Vec::new(), ChainEnd::EMPTY),
@@ -262,21 +261,27 @@ fn a_variable_is_kept_sealed_with_its_type_before_it_is_written_over() {
         backup: &backup,
     };
     let new = ComponentValue::Text("new".to_owned());
-    // Twice: the second time holds `new`, and the first value stays first.
-    for _ in 0..2 {
+    // Twice: the same change is kept once.
+    for round in 0..2 {
+        if round == 1 {
+            for (name, value) in [("Path", &expandable), ("multi", &raw), ("plain", &text)] {
+                store.inner.write_variable(name, value).expect("set back");
+            }
+            store.inner.remove_variable("..\\unset").expect("unset");
+        }
         for name in ["PATH", "multi", "plain", "..\\unset"] {
             store.write_variable(name, &new).expect("written");
         }
     }
-    assert_eq!(backup.first_value("path"), Ok(Some(Some(expandable))));
-    assert_eq!(backup.first_value("multi"), Ok(Some(Some(raw))));
-    assert_eq!(backup.first_value("plain"), Ok(Some(Some(text))));
-    assert_eq!(backup.first_value("..\\unset"), Ok(Some(None)));
-    assert_eq!(backup.first_value("never"), Ok(None));
+    assert_eq!(before_of(&backup, "path"), Some(expandable));
+    assert_eq!(before_of(&backup, "multi"), Some(raw));
+    assert_eq!(before_of(&backup, "plain"), Some(text));
+    assert_eq!(before_of(&backup, "..\\unset"), None);
+    assert_eq!(backup.last_change("never"), Ok(None));
     assert_eq!(inner.read_variable("PATH"), Ok(Some(new)));
 
     let records = values(state.path(), "j1");
-    assert_eq!(records.len(), 8);
+    assert_eq!(records.len(), 4);
     for record in records {
         assert!(record.ends_with(".sealed"), "{record}");
     }
@@ -319,7 +324,7 @@ fn backups_turned_off_write_variables_and_keep_nothing() {
         backup: &backup,
     };
     store.write_variable("A", &new).expect("written");
-    assert_eq!(backup.first_value("A"), Ok(None));
+    assert_eq!(backup.last_change("A"), Ok(None));
     assert!(!state.path().join("backups").exists());
 }
 
@@ -348,7 +353,16 @@ fn a_restore_through_the_store_keeps_each_value_it_changes() {
         &mut store,
     )
     .expect("ran");
-    assert_eq!(backup.first_value("PATH"), Ok(Some(Some(old.clone()))));
-    assert_eq!(backup.first_value("EDITOR"), Ok(Some(None)));
+    assert_eq!(before_of(&backup, "PATH"), Some(old.clone()));
+    assert_eq!(before_of(&backup, "EDITOR"), None);
     assert_ne!(inner.read_variable("PATH"), Ok(Some(old)));
+}
+
+/// What the kept change of `name` replaced.
+fn before_of(backup: &RestoreBackup<'_>, name: &str) -> Option<ComponentValue> {
+    backup
+        .last_change(name)
+        .expect("read")
+        .expect("kept")
+        .before
 }

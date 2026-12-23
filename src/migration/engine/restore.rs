@@ -222,6 +222,9 @@ pub struct RestoreReport {
     pub not_installed: Vec<String>,
     /// Whether running programs were told about the written variables.
     pub announcement: Announcement,
+    /// Whether this restore continued an interrupted one, which may have written
+    /// what is now reported as already there.
+    pub resumed: bool,
 }
 
 impl RestoreReport {
@@ -287,7 +290,7 @@ pub enum Announcement {
 }
 
 /// Announces once if anything changed.
-fn announce(changed: bool, store: &mut dyn VariableStore) -> Announcement {
+pub(crate) fn announce(changed: bool, store: &mut dyn VariableStore) -> Announcement {
     if !changed {
         return Announcement::NotNeeded;
     }
@@ -372,7 +375,11 @@ pub fn resume_restore(
         .filter(|i| job.outcome(i.id()).is_some())
         .map(|i| i.id().clone())
         .collect();
-    run_restore(job, &plan, package, variables, git, store, &already)
+    let report = run_restore(job, &plan, package, variables, git, store, &already)?;
+    Ok(RestoreReport {
+        resumed: true,
+        ..report
+    })
 }
 
 /// The restore both entry points share. `already` holds the items whose recorded
@@ -533,6 +540,7 @@ fn run_restore(
         items,
         not_installed,
         announcement: announce(changed, store),
+        resumed: false,
     })
 }
 
@@ -619,7 +627,7 @@ pub fn roll_back(report: &RestoreReport, store: &mut dyn VariableStore) -> Rollb
     }
 }
 
-fn roll_back_variable(
+pub(crate) fn roll_back_variable(
     name: &str,
     previous: Option<&ComponentValue>,
     written: &ComponentValue,

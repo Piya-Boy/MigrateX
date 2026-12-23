@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::application::services::backup_registry::{BackupStore, StoredBackup};
 use crate::domain::entities::backup::{Backup, BackupLocation};
+use crate::domain::entities::configuration::ConfigFile;
 use crate::domain::entities::inventory::ComponentValue;
 use crate::domain::entities::migration_job::MigrationJob;
 use crate::migration::engine::git_files::Original;
@@ -109,15 +110,21 @@ impl<'a> RestoreBackup<'a> {
         }
     }
 
-    /// Keeps what variable `name` holds, or that it is not set, always sealed: a
-    /// value may hold a secret whatever its name.
-    fn keep_variable(&self, name: &str, current: Option<&ComponentValue>) -> Result<(), ()> {
+    /// Keeps one change to variable `name`: what it holds, or that it is not set,
+    /// and what is about to be written. Always sealed, since a value may hold a
+    /// secret whatever its name.
+    fn keep_variable(
+        &self,
+        name: &str,
+        before: Option<&ComponentValue>,
+        after: &ComponentValue,
+    ) -> Result<(), ()> {
         match &self.originals {
             Some((_, variables)) => {
                 self.register_once()?;
-                variables.keep(Original {
+                variables.keep_latest(Original {
                     path: &digest(name),
-                    bytes: Some(&encode(current)),
+                    bytes: Some(&encode(before, after)),
                     sensitive: true,
                 })
             }
@@ -125,17 +132,20 @@ impl<'a> RestoreBackup<'a> {
         }
     }
 
-    /// What `name` held when this job first came to it: `None` when nothing of it
-    /// was kept, `Some(None)` when it was not set.
-    pub fn first_value(&self, name: &str) -> Result<Option<Option<ComponentValue>>, Unreadable> {
+    /// Whether this job keeps what it replaces.
+    pub fn is_on(&self) -> bool {
+        self.originals.is_some()
+    }
+
+    /// The last change this job made to `name`, `None` when it made none.
+    pub fn last_change(&self, name: &str) -> Result<Option<Change>, Unreadable> {
         let Some((_, variables)) = &self.originals else {
             return Ok(None);
         };
-        let Some(first) = variables.records(&digest(name))?.into_iter().next() else {
+        let Some(last) = variables.records(&digest(name))?.pop() else {
             return Ok(None);
         };
-        let first = first?;
-        decode(first.bytes().ok_or(Unreadable)?).map(Some)
+        decode(last?.bytes().ok_or(Unreadable)?).map(Some)
     }
 
     fn register_once(&self) -> Result<(), ()> {
@@ -182,7 +192,7 @@ impl VariableStore for BackedUpStore<'_, '_> {
     fn write_variable(&mut self, name: &str, value: &ComponentValue) -> Result<(), StoreError> {
         let current = self.inner.read_variable(name)?;
         self.backup
-            .keep_variable(name, current.as_ref())
+            .keep_variable(name, current.as_ref(), value)
             .map_err(|()| {
                 StoreError("the present value could not be kept; nothing was written".to_owned())
             })?;
@@ -211,30 +221,59 @@ fn is_digest(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A value with its type, so that it goes back as it was.
-fn encode(value: Option<&ComponentValue>) -> Vec<u8> {
-    match value {
-        None => Value::Null,
-        Some(ComponentValue::Text(text)) => serde_json::json!({ "text": text }),
-        Some(ComponentValue::Expandable(text)) => serde_json::json!({ "expandable": text }),
-        Some(ComponentValue::Raw { native_type, bytes }) => {
-            serde_json::json!({ "raw": native_type, "bytes": bytes })
-        }
-    }
+/// A change to one variable: what it held, `None` when it was not set, and what
+/// was written.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Change {
+    pub before: Option<ComponentValue>,
+    pub after: ComponentValue,
+}
+
+/// Git's files as a restore takes them; their keeper is the job's [`RestoreBackup`].
+pub struct GitFiles<'a> {
+    pub profile: &'a Path,
+    pub files: &'a [ConfigFile],
+    pub environment: &'a [(String, String)],
+}
+
+/// Both values with their types, so that each goes back as it was.
+fn encode(before: Option<&ComponentValue>, after: &ComponentValue) -> Vec<u8> {
+    serde_json::json!({
+        "before": before.map(typed),
+        "after": typed(after),
+    })
     .to_string()
     .into_bytes()
 }
 
-fn decode(stored: &[u8]) -> Result<Option<ComponentValue>, Unreadable> {
-    let value: Value = serde_json::from_slice(stored).map_err(|_| Unreadable)?;
-    if value.is_null() {
-        return Ok(None);
+fn typed(value: &ComponentValue) -> Value {
+    match value {
+        ComponentValue::Text(text) => serde_json::json!({ "text": text }),
+        ComponentValue::Expandable(text) => serde_json::json!({ "expandable": text }),
+        ComponentValue::Raw { native_type, bytes } => {
+            serde_json::json!({ "raw": native_type, "bytes": bytes })
+        }
     }
+}
+
+fn decode(stored: &[u8]) -> Result<Change, Unreadable> {
+    let value: Value = serde_json::from_slice(stored).map_err(|_| Unreadable)?;
+    let before = match value.get("before").ok_or(Unreadable)? {
+        Value::Null => None,
+        before => Some(untyped(before)?),
+    };
+    Ok(Change {
+        before,
+        after: untyped(value.get("after").ok_or(Unreadable)?)?,
+    })
+}
+
+fn untyped(value: &Value) -> Result<ComponentValue, Unreadable> {
     if let Some(text) = value.get("text").and_then(Value::as_str) {
-        return Ok(Some(ComponentValue::Text(text.to_owned())));
+        return Ok(ComponentValue::Text(text.to_owned()));
     }
     if let Some(text) = value.get("expandable").and_then(Value::as_str) {
-        return Ok(Some(ComponentValue::Expandable(text.to_owned())));
+        return Ok(ComponentValue::Expandable(text.to_owned()));
     }
     let native_type = value
         .get("raw")
@@ -249,7 +288,7 @@ fn decode(stored: &[u8]) -> Result<Option<ComponentValue>, Unreadable> {
         .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
         .collect::<Option<Vec<u8>>>()
         .ok_or(Unreadable)?;
-    Ok(Some(ComponentValue::Raw { native_type, bytes }))
+    Ok(ComponentValue::Raw { native_type, bytes })
 }
 
 #[cfg(test)]

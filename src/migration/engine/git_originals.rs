@@ -101,6 +101,20 @@ impl Originals {
         Err(())
     }
 
+    /// Records `original` unless the newest record holds exactly this, for a history
+    /// whose last entry must be the latest change.
+    pub fn keep_latest(&self, original: Original<'_>) -> Result<(), ()> {
+        let records = self.records(original.path).map_err(|_| ())?;
+        if matches!(records.last(), Some(Ok(held)) if held.bytes() == original.bytes) {
+            return Ok(());
+        }
+        let number = u32::try_from(records.len()).map_err(|_| ())? + 1;
+        if number > MAX_RECORDS {
+            return Err(());
+        }
+        self.add(original, number)
+    }
+
     /// The records of `path`, oldest first, each as it can be read back: one that
     /// cannot does not hide the others.
     pub fn records(&self, path: &str) -> Result<Vec<Result<Record, Unreadable>>, Unreadable> {
