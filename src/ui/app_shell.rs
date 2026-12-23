@@ -4011,6 +4011,8 @@ mod tests {
                 let mut ws = SimulatedWorkspace::new(1);
                 if finished {
                     as_the_mockups(&mut shell, &mut ws, route);
+                    // The screens whose boards show a job under way, once it ends too.
+                    ws.advance(120);
                 }
                 if drawer {
                     shell.pages.migration.items.open = Some("vscode".into());

@@ -473,8 +473,15 @@ mod tests {
         }
         assert_near(&[text(&shapes, "60% of 32 GB").height()], &[40.0], 0.01);
         // The agent and the GPU note come from the workspace; tick 0 is "just now".
-        text(&shapes, "Running · v0.9.2 · started on demand");
-        text(&shapes, "Background jobs: 3");
+        // The shorter cell of the two sits in the middle of the row (`.row`'s
+        // `align-items:center`); the one whose note wraps fills it.
+        assert_near(&at("MigrateX Agent"), &[643.0, 1137.0], 0.1);
+        assert_near(
+            &at("Running · v0.9.2 · started on demand"),
+            &[643.0, 1157.0],
+            0.1,
+        );
+        assert_near(&[at("Background jobs: 3")[1]], &[1129.0], 0.1);
         // `updated {{w.fresh}}.`: three flex items; Edge shrinks "just now" to 46.86 at
         // 1078.67, and it wraps to two lines.
         text(

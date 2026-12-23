@@ -679,11 +679,20 @@ fn system(ui: &mut Ui, ws: &WorkspaceState) {
                         ui.set_min_height(h);
                         ui.spacing_mut().item_spacing = vec2(SPACE_2_5, 0.0);
                         surface::ico(ui, *tone, *icon, ICO, ICO_GLYPH);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            text::text(ui, T_NAME, p.text, title);
-                            caption(ui, sub);
-                        });
+                        // As tall as its two texts, so the row centers it: a
+                        // plain `vertical` takes the row's height and starts at top.
+                        let wide = ui.available_width();
+                        let tall = T_NAME.galley(ui, title, p.text, Some(wide)).size().y
+                            + T_CAP.galley(ui, sub, p.text3, Some(wide)).size().y;
+                        ui.allocate_ui_with_layout(
+                            vec2(wide, tall),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                text::text(ui, T_NAME, p.text, title);
+                                caption(ui, sub);
+                            },
+                        );
                     },
                 );
             });
