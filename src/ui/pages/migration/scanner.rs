@@ -19,8 +19,9 @@ use crate::ui::theme::typography::{self, Face, Run, TextSpec};
 const TITLE: &str = "Application Scanner";
 const SUBTITLE_AFTER: &str = ": applications, development tools, settings and user data. Nothing is installed, moved or deleted.";
 /// What a real scan reads.
-const LOCAL_SUBTITLE_AFTER: &str = ": applications, development tools, environment variables \
-                                    and Git settings. Nothing is installed, moved or deleted.";
+const LOCAL_SUBTITLE_AFTER: &str = ": applications, runtimes and package managers, environment \
+                                    variables and Git settings. Nothing is installed, moved \
+                                    or deleted.";
 const LOCAL_EMPTY_TEXT: &str = "Start the scan to list what can be migrated.";
 pub(super) const STALE_TITLE: &str = "Source changed after this snapshot";
 /// The change list is fixed text, as in the mockup, its count with it.

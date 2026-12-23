@@ -3770,6 +3770,11 @@ mod tests {
             ws.advance(1);
         }
         assert_eq!(ws.state().settings.store_path, "", "no folder was chosen");
+        let saved = crate::application::services::workspace::Settings::decode(
+            &ws.state().settings.encode(),
+        )
+        .expect("saved");
+        assert_eq!(saved.store_path, "", "a restart brings no folder back");
         let screens = crate::ui::navigation::SCREENS
             .iter()
             .map(|(_, _, route)| (*route, 0))
@@ -3832,7 +3837,7 @@ mod tests {
             }
             // What is said instead, so an empty screen does not pass.
             for (page, sub, said) in [
-                (Page::Migration, "diagnostics", "nothing here is judged"),
+                (Page::Migration, "diagnostics", "do not decide"),
                 (
                     Page::Migration,
                     "scan",
@@ -3945,6 +3950,26 @@ mod tests {
             "{drawn:?}"
         );
         assert!(drawn.iter().all(|t| !t.0.contains("imulated")), "{drawn:?}");
+        // Before anything has run, too.
+        for (sub, said) in [
+            ("scan", "environment variables and Git settings"),
+            ("scan", "Start the scan to list what can be migrated."),
+            ("diagnostics", "read this device's facts"),
+        ] {
+            shell.dialog = None;
+            shell.go(Route::new(Page::Migration, sub));
+            for _ in 0..3 {
+                drawn = texts(&draw(&mut shell, &mut ws, vec![]));
+            }
+            assert!(
+                drawn.iter().any(|t| t.0.contains(said)),
+                "{said}: {drawn:?}"
+            );
+            assert!(
+                drawn.iter().all(|t| !t.0.contains("this prototype")),
+                "{drawn:?}"
+            );
+        }
         // Turning secrets on says what a real package would take.
         shell.dialog = None;
         shell.apply(Intent::Confirm(Confirmation::IncludeSecrets), &mut ws);
