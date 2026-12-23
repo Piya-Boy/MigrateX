@@ -290,7 +290,8 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
                             )
                         } else {
                             format!(
-                                " Applications are installed and files are written on {}.",
+                                " Settings and files are written on {}. Applications are not \
+                                 installed for you.",
                                 f.destination
                             )
                         }),

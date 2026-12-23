@@ -3757,6 +3757,8 @@ mod tests {
                 "2 ms",
                 "3F:A2:11",
                 "inbound allowed",
+                // MigrateX installs nothing: an application is the user's to install.
+                "Applications are installed",
             ] {
                 if drawn.iter().any(|t| t.contains(claim)) {
                     failures.push(format!("{:?} {} {tab}: {claim}", route.page, route.sub));
