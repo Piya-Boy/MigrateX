@@ -9,7 +9,7 @@
 //! software running as this user that rewrites the state and its key together; no
 //! local scheme can, and the store says so instead of pretending otherwise.
 //!
-//! Read-back is strict, like `DeviceStore`: the version must be 1, every label must
+//! Read-back is strict, like `DeviceStore`: the version must be this build's, every label must
 //! name a known kind, and one unusable part refuses the whole file — nothing is
 //! defaulted or skipped, so a half-loaded queue never looks complete. The refused
 //! file stays in place; replacing it is an explicit step after the error is shown.
@@ -407,7 +407,8 @@ fn decode_policy(value: Option<&Value>) -> Result<BackupPolicy, JobStateStoreErr
     })
 }
 
-// The backup registry stores the same two the same way.
+// The backup registry stores the same two through these: changing either form
+// means raising both files' versions.
 
 pub(crate) fn encode_location(location: &BackupLocation) -> Value {
     match location {
