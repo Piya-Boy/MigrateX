@@ -99,6 +99,11 @@ const UNVERIFIED_NOTE: &str = "This package has never been validated. Validate b
      restoring it.";
 const FAILED_NOTE: &str = "The hash check failed at chunk 7. The package is blocked from \
      restore. Re-export it from the source.";
+const REAL_VALID_NOTE: &str = "Every file matched its hash at the last check. \
+     Compatibility with a destination is not checked.";
+const REAL_UNVERIFIED_NOTE: &str = "Not fully checked. Validate checks the unencrypted \
+     files; encrypted files need the passphrase.";
+const REAL_FAILED_NOTE: &str = "This package could not be verified. Package hash says why.";
 /// The storage card's title (`card-h`).
 const STORE_PATH: &str = "Package store · E:\\MigrateX";
 
@@ -154,11 +159,17 @@ fn vm(validation: Validation) -> (&'static str, Tone, Icon) {
 }
 
 /// The drawer's callout for `validation` (`dr.callout`, `dr.cicon`, `dr.note`).
-fn callout_of(validation: Validation) -> (Tone, Icon, &'static str) {
+fn callout_of(validation: Validation, simulated: bool) -> (Tone, Icon, &'static str) {
+    // The approved notes describe the sample's packages; a real one is only checked
+    // as far as `check_stored` goes.
+    let pick = |sample, real| if simulated { sample } else { real };
     match validation {
-        Validation::Valid => (Tone::Ok, Icon::Checkc, VALID_NOTE),
-        Validation::Unverified => (Tone::Warn, Icon::Alert, UNVERIFIED_NOTE),
-        Validation::Failed => (Tone::Err, Icon::Alert, FAILED_NOTE),
+        Validation::Valid => (Tone::Ok, Icon::Checkc, pick(VALID_NOTE, REAL_VALID_NOTE)),
+        Validation::Unverified => {
+            let note = pick(UNVERIFIED_NOTE, REAL_UNVERIFIED_NOTE);
+            (Tone::Warn, Icon::Alert, note)
+        }
+        Validation::Failed => (Tone::Err, Icon::Alert, pick(FAILED_NOTE, REAL_FAILED_NOTE)),
     }
 }
 
@@ -353,13 +364,23 @@ fn library(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState, intent: &m
                                             *intent = Some(Intent::ValidatePackage(pkg.id.clone()));
                                         }
                                     });
-                                    let export = button::named_icon_button(
-                                        ui,
-                                        Icon::Upload,
-                                        ACTION_ICON,
-                                        &format!("Export {}", pkg.name),
-                                        "Export",
-                                    );
+                                    // Nothing writes an export of a real package yet.
+                                    let export = ui
+                                        .add_enabled_ui(ws.simulated, |ui| {
+                                            let title = if ws.simulated {
+                                                "Export"
+                                            } else {
+                                                "Export \u{b7} Not available yet"
+                                            };
+                                            button::named_icon_button(
+                                                ui,
+                                                Icon::Upload,
+                                                ACTION_ICON,
+                                                &format!("Export {}", pkg.name),
+                                                title,
+                                            )
+                                        })
+                                        .inner;
                                     if export.clicked() {
                                         to_export = ws.packages.iter().position(|q| q.id == pkg.id);
                                     }
@@ -556,7 +577,7 @@ fn export_tab(
                     if Button::new("Export package")
                         .icon(Icon::Upload, BUTTON_ICON)
                         .primary()
-                        .enabled(!none)
+                        .enabled(!none && ws.simulated)
                         .show(ui)
                         .clicked()
                         && let Some(pkg) = ws.packages.get(view.export_pkg)
@@ -567,7 +588,12 @@ fn export_tab(
                             verify: view.verify,
                         });
                     }
-                    text::text(ui, typography::T_CAP, p.text3, EXPORT_NOTE);
+                    let note = if ws.simulated {
+                        EXPORT_NOTE
+                    } else {
+                        "Not available yet."
+                    };
+                    text::text(ui, typography::T_CAP, p.text3, note);
                 });
             });
         });
@@ -685,7 +711,7 @@ fn drawer(ui: &mut Ui, view: &mut PackagesView, ws: &WorkspaceState) -> Option<I
     };
     let p = theme::palette(ui);
     let (label, tone, icon) = vm(pkg.validation);
-    let (ctone, cicon, note) = callout_of(pkg.validation);
+    let (ctone, cicon, note) = callout_of(pkg.validation, ws.simulated);
     let mut close = false;
     let mut validate = false;
     let response = overlay::drawer(ui.ctx(), Id::unique("package-details"), |ui| {
@@ -1175,6 +1201,42 @@ mod tests {
         let intent = click(view, state, wide[0].center());
         assert_eq!(intent, Some(Intent::ValidatePackage("p2".to_owned())));
         assert!(view.open.is_none(), "validating closed the drawer");
+    }
+
+    /// Nothing exports a real package yet, so the controls say so and do nothing.
+    #[test]
+    fn export_is_off_for_real_packages() {
+        let ws = ws();
+        let mut state = ws.state().clone();
+        state.simulated = false;
+        let view = &mut PackagesView::default();
+        let squares: Vec<Rect> = rects(&shapes(view, &state))
+            .into_iter()
+            .map(|r| r.rect)
+            .filter(|r| (r.height() - 32.0).abs() <= 0.5 && r.top() > 120.0 && r.width() <= 40.0)
+            .collect();
+        for square in squares {
+            click(view, &state, square.center());
+            assert_eq!(view.tab, 0, "no jump to the Export tab");
+        }
+        view.tab = 2;
+        assert!(
+            texts_of(view, &state)
+                .iter()
+                .any(|t| t == "Not available yet.")
+        );
+        let failed = state
+            .packages
+            .iter()
+            .find(|p| p.validation == Validation::Failed)
+            .expect("a failed one");
+        let view = &mut PackagesView {
+            open: Some(failed.id.clone()),
+            ..PackagesView::default()
+        };
+        let texts = texts_of(view, &state);
+        assert!(texts.iter().any(|t| t == REAL_FAILED_NOTE));
+        assert!(!texts.iter().any(|t| t == FAILED_NOTE));
     }
 
     /// Import on a found row asks the shell; an imported row's button is disabled.

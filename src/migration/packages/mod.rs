@@ -26,6 +26,7 @@ use crate::domain::entities::package_manifest::{
 use crate::domain::entities::scan_snapshot::ScanSnapshot;
 
 mod store;
+pub use store::library::{StoredPackage, check_stored, delete_package, list_packages};
 #[cfg(test)]
 pub use store::stream::pack;
 pub use store::stream::unpack;

@@ -6,6 +6,15 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-034 — Where is the passphrase asked when a stored package is validated?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (no approved screen has this prompt)
+- Blocks: marking a package with encrypted files Valid. Its unencrypted files are still checked.
+- Context: the Packages page's Validate has no passphrase field, so encrypted files can only be checked for their length. Such a package stays Unverified.
+- Question: (a) a small dialog with one passphrase field when the package has encrypted files; (b) leave it: they are checked at restore, which needs the passphrase anyway; or (c) something else you name?
+- Recommendation: (a). The user can then find a damaged package before the source PC is gone.
+
 ### Q-033 — May a migration start while dependencies were not checked?
 
 - Raised: 2026-12-23

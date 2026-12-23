@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 use super::{PackageContents, PackageFile};
 
+pub mod library;
 // The receive listener and the transfer step use it in later slices.
 #[cfg_attr(not(test), expect(dead_code, reason = "the LAN transfer uses it next"))]
 pub mod stream;
@@ -469,25 +470,7 @@ pub fn read_package(
         return Err(PackageReadError::NotADirectory);
     }
 
-    let manifest_path = dir.join(MANIFEST_NAME);
-    let file_type = fs::symlink_metadata(&manifest_path)
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => PackageReadError::ManifestMissing,
-            kind => io_error("read the manifest", io::Error::from(kind)),
-        })?
-        .file_type();
-    if !file_type.is_file() {
-        return Err(PackageReadError::ManifestMissing);
-    }
-    let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)
-        .map_err(|e| io_error("read the manifest", e))?
-        .ok_or(PackageReadError::ManifestTooLarge(MAX_MANIFEST_BYTES))?;
-    verify_manifest_checksum(dir, &bytes)?;
-    let manifest = decode_manifest(&bytes)?;
-    let problems = manifest.problems(limits);
-    if !problems.is_empty() {
-        return Err(PackageReadError::Problems(problems));
-    }
+    let (manifest, _) = read_manifest(dir, limits)?;
 
     let mut opening = None;
     if manifest.entries.iter().any(|e| e.encrypted) {
@@ -495,7 +478,6 @@ pub fn read_package(
         let passphrase = passphrase.ok_or(PackageReadError::PassphraseRequired)?;
         opening = Some(OpeningKey::derive(passphrase, &salt).map_err(PackageReadError::Crypto)?);
     }
-
     let mut files = Vec::with_capacity(manifest.entries.len());
     for entry in &manifest.entries {
         let path = entry_path(dir, &entry.path);
@@ -540,6 +522,34 @@ pub fn read_package(
     }
 
     Ok(PackageContents { manifest, files })
+}
+
+/// The manifest of the package in `dir`, checked against its checksum and `limits`,
+/// with its bytes.
+fn read_manifest(
+    dir: &Path,
+    limits: &PackageLimits,
+) -> Result<(PackageManifest, Vec<u8>), PackageReadError> {
+    let manifest_path = dir.join(MANIFEST_NAME);
+    let file_type = fs::symlink_metadata(&manifest_path)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => PackageReadError::ManifestMissing,
+            kind => io_error("read the manifest", io::Error::from(kind)),
+        })?
+        .file_type();
+    if !file_type.is_file() {
+        return Err(PackageReadError::ManifestMissing);
+    }
+    let bytes = read_bounded(&manifest_path, MAX_MANIFEST_BYTES)
+        .map_err(|e| io_error("read the manifest", e))?
+        .ok_or(PackageReadError::ManifestTooLarge(MAX_MANIFEST_BYTES))?;
+    verify_manifest_checksum(dir, &bytes)?;
+    let manifest = decode_manifest(&bytes)?;
+    let problems = manifest.problems(limits);
+    if !problems.is_empty() {
+        return Err(PackageReadError::Problems(problems));
+    }
+    Ok((manifest, bytes))
 }
 
 /// The manifest must describe exactly the payload files held in memory.
