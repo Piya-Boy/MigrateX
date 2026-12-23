@@ -19,7 +19,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
 use windows_sys::Win32::System::Time::{
     FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION,
 };
@@ -236,8 +238,32 @@ fn until_nul(units: &[u16]) -> String {
     String::from_utf16_lossy(&units[..end])
 }
 
+/// This machine's DNS host name. The NetBIOS name is cut to 15 characters, and on a
+/// cluster the plain DNS name is the cluster's rather than this node's.
+pub(super) fn computer_name() -> Option<String> {
+    // A DNS label is at most 63 characters.
+    let mut buffer = [0u16; 256];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `buffer` is writable for the `len` UTF-16 units named; on success `len`
+    // becomes the units written, without the terminating null.
+    let read = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            buffer.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    (read != 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_has_a_name() {
+        let name = super::computer_name().expect("name");
+        assert!(!name.is_empty() && !name.contains('\0'), "{name:?}");
+    }
+
     use super::*;
 
     #[test]

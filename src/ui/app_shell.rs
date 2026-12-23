@@ -3657,7 +3657,6 @@ mod tests {
     fn every_screen_draws_the_local_workspace() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut ws = LocalWorkspace::new(
-            "THIS-PC",
             DeviceStore::new(dir.path()),
             Arc::new(FixtureAdapter::default()),
         );
@@ -3706,8 +3705,7 @@ mod tests {
             size_bytes: None,
             freshness: Freshness::Current,
         }]));
-        let mut ws =
-            LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()), Arc::new(adapter));
+        let mut ws = LocalWorkspace::new(DeviceStore::new(dir.path()), Arc::new(adapter));
         ws.start_scan("local");
         let deadline = Instant::now() + Duration::from_secs(10);
         while ws.state().scan.status != RunStatus::Done {
@@ -3768,11 +3766,7 @@ mod tests {
     #[test]
     fn the_local_workspace_shows_none_of_the_sample_text() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut ws = LocalWorkspace::new(
-            "THIS-PC",
-            DeviceStore::new(dir.path()),
-            Arc::new(read_computer()),
-        );
+        let mut ws = LocalWorkspace::new(DeviceStore::new(dir.path()), Arc::new(read_computer()));
         ws.start_scan("local");
         let deadline = Instant::now() + Duration::from_secs(10);
         while ws.state().scan.status != RunStatus::Done {
@@ -3889,8 +3883,7 @@ mod tests {
             size_bytes: None,
             freshness: Freshness::Current,
         }]));
-        let mut ws =
-            LocalWorkspace::new("THIS-PC", DeviceStore::new(dir.path()), Arc::new(adapter));
+        let mut ws = LocalWorkspace::new(DeviceStore::new(dir.path()), Arc::new(adapter));
         ws.add_device(NewDevice {
             name: "REMOTE-PC".to_owned(),
             address: "192.168.1.30".to_owned(),
@@ -3935,11 +3928,7 @@ mod tests {
     fn the_local_workspace_says_nothing_is_simulated_when_asked() {
         use crate::ui::pages::migration::backup::BackupForm;
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut ws = LocalWorkspace::new(
-            "THIS-PC",
-            DeviceStore::new(dir.path()),
-            Arc::new(read_computer()),
-        );
+        let mut ws = LocalWorkspace::new(DeviceStore::new(dir.path()), Arc::new(read_computer()));
         assert!(!BackupForm::default().policy(ws.state()).restore_point);
         let ctx = ctx();
         let mut shell = Shell::default();
@@ -4116,7 +4105,6 @@ mod tests {
     fn the_local_workspace_claims_nothing_it_has_not_read() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut ws = LocalWorkspace::new(
-            "THIS-PC",
             DeviceStore::new(dir.path()),
             Arc::new(FixtureAdapter::default()),
         );
@@ -4213,11 +4201,7 @@ mod tests {
     #[test]
     fn a_diagnostics_run_counts_only_for_the_device_it_read() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut ws = LocalWorkspace::new(
-            "THIS-PC",
-            DeviceStore::new(dir.path()),
-            Arc::new(read_computer()),
-        );
+        let mut ws = LocalWorkspace::new(DeviceStore::new(dir.path()), Arc::new(read_computer()));
         ws.add_device(NewDevice {
             name: "REMOTE-PC".to_owned(),
             address: "192.168.1.30".to_owned(),
@@ -4277,11 +4261,7 @@ mod tests {
     #[test]
     fn the_scanner_shows_a_scan_only_under_its_source() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut ws = LocalWorkspace::new(
-            "THIS-PC",
-            DeviceStore::new(dir.path()),
-            Arc::new(read_computer()),
-        );
+        let mut ws = LocalWorkspace::new(DeviceStore::new(dir.path()), Arc::new(read_computer()));
         ws.add_device(NewDevice {
             name: "REMOTE-PC".to_owned(),
             address: "192.168.1.30".to_owned(),

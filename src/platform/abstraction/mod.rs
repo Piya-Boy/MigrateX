@@ -126,6 +126,12 @@ pub trait PlatformAdapter: Send + Sync {
         ))
     }
 
+    /// The name this computer goes by on the network, as the OS holds it: unverified
+    /// text, to be cleaned before it is shown. `None` when the platform cannot say.
+    fn computer_name(&self) -> Option<String> {
+        None
+    }
+
     /// The folder this installation keeps its own state in. This names the folder
     /// only; the application creates it, because adapters never write.
     fn data_folder(&self) -> Result<PathBuf, PlatformError> {
@@ -234,6 +240,10 @@ pub mod fixture {
     }
 
     impl PlatformAdapter for FixtureAdapter {
+        fn computer_name(&self) -> Option<String> {
+            Some("THIS-PC".to_owned())
+        }
+
         fn supports(&self, capability: PlatformCapability) -> bool {
             match capability {
                 PlatformCapability::DiscoverApplications => self.applications.is_some(),
