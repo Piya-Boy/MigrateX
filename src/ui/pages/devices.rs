@@ -2,7 +2,7 @@
 //! by role, as a table or as cards, with connect, diagnostics and remove-trust actions
 //! and the Add device form.
 
-use eframe::egui::{Align, Id, Layout, ScrollArea, Ui, Vec2, vec2};
+use eframe::egui::{Align, Id, Layout, Rect, ScrollArea, Ui, UiBuilder, Vec2, vec2};
 
 use crate::application::services::device_registry::parse_manual_address;
 use crate::application::services::workspace::{
@@ -48,8 +48,6 @@ const CELL_LINE: f32 = 20.0;
 /// The status dot and its label, 6 apart (`gap:6px`).
 const DOT_GAP: f32 = 6.0;
 const DEVICE_GAP: f32 = 10.0;
-/// The Device cell: the 28px tile beside the 20px name over the 16px caption.
-const DEVICE_LINE: f32 = 36.0;
 /// `.g3`: `repeat(auto-fit,minmax(260px,1fr))`, 16px apart.
 const CARD_MIN: f32 = 260.0;
 const CARD_GAP: f32 = 16.0;
@@ -326,28 +324,33 @@ fn table_card(ui: &mut Ui, view: &mut DevicesView, list: &[&DeviceSummary]) -> O
                         let d = list[r];
                         match c {
                             0 => {
-                                ui.allocate_ui_with_layout(
-                                    vec2(ui.available_width(), DEVICE_LINE),
-                                    Layout::left_to_right(Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = DEVICE_GAP;
-                                        surface::ico(
-                                            ui,
-                                            Tone::Neutral,
-                                            device_icon(d.kind),
-                                            TILE,
-                                            TILE_ICON,
-                                        );
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                            if table::row_button(ui, &d.name, 13.0, 600.0).clicked()
-                                            {
-                                                intent = Some(Intent::OpenDevice(d.id.clone()));
-                                            }
-                                            text::text(ui, typography::T_CAP, p.text3, &d.os);
-                                        });
-                                    },
-                                );
+                                // `.row` centers the tile on the name and caption,
+                                // however many lines they wrap to: they go first.
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let start = ui.cursor().min;
+                                    ui.add_space(TILE + DEVICE_GAP);
+                                    let column = ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                        if table::row_button(ui, &d.name, 13.0, 600.0).clicked() {
+                                            intent = Some(Intent::OpenDevice(d.id.clone()));
+                                        }
+                                        text::text(ui, typography::T_CAP, p.text3, &d.os);
+                                    });
+                                    let height = column.response.rect.height();
+                                    let tile = Rect::from_min_size(
+                                        start + vec2(0.0, (height - TILE) / 2.0),
+                                        Vec2::splat(TILE),
+                                    );
+                                    let mut child = ui.new_child(UiBuilder::new().max_rect(tile));
+                                    surface::ico(
+                                        &mut child,
+                                        Tone::Neutral,
+                                        device_icon(d.kind),
+                                        TILE,
+                                        TILE_ICON,
+                                    );
+                                });
                             }
                             1 => {
                                 table::td(ui, p.text, d.role.label());
@@ -891,6 +894,65 @@ mod tests {
         ] {
             assert_has(&s, &[[card.min.x + x, card.min.y + y, w, h]]);
         }
+    }
+
+    /// Edge at the narrow page (the same probe at width 696): the header's buttons
+    /// and the view switch each take a line of their own, and rows grow as cells wrap.
+    #[test]
+    fn devices_narrow_table_matches_edge() {
+        let ws = ws();
+        let s = shapes(&mut DevicesView::default(), ws.state(), 672.0);
+        assert_has(
+            &s,
+            &[
+                [0.0, 70.0, 100.66, 32.0],
+                [108.66, 70.0, 115.97, 32.0],
+                [0.0, 122.0, 260.0, 32.0],
+                [268.0, 125.0, 49.98, 26.0],
+                [518.31, 125.0, 82.61, 26.0],
+                [0.0, 162.0, 151.17, 32.0],
+                [0.0, 214.0, 672.0, 541.0],
+                // Each tile centers on its wrapped name and caption.
+                [13.0, 285.0, 28.0, 28.0],
+                [13.0, 368.0, 28.0, 28.0],
+                [13.0, 443.0, 28.0, 28.0],
+                [13.0, 518.0, 28.0, 28.0],
+                [13.0, 601.0, 28.0, 28.0],
+                [13.0, 694.0, 28.0, 28.0],
+                // The Connection badges; the row actions are scrolled out of the card.
+                [270.86, 289.5, 46.70, 20.0],
+                [270.86, 372.5, 98.28, 20.0],
+                [270.86, 698.5, 40.38, 20.0],
+            ],
+        );
+    }
+
+    /// Edge at the narrow page, cards view: two across.
+    #[test]
+    fn devices_narrow_cards_match_edge() {
+        let ws = ws();
+        let view = &mut DevicesView {
+            cards: true,
+            ..DevicesView::default()
+        };
+        let s = shapes(view, ws.state(), 672.0);
+        assert_has(
+            &s,
+            &[
+                [0.0, 214.0, 328.0, 225.0],
+                [344.0, 214.0, 328.0, 225.0],
+                [0.0, 455.0, 328.0, 241.0],
+                [344.0, 455.0, 328.0, 241.0],
+                [0.0, 712.0, 328.0, 241.0],
+                [344.0, 712.0, 328.0, 241.0],
+                [17.0, 233.0, 32.0, 32.0],
+                [361.0, 482.0, 32.0, 32.0],
+                [361.0, 731.0, 32.0, 32.0],
+                [17.0, 392.0, 64.45, 28.0],
+                [361.0, 649.0, 64.45, 28.0],
+                [433.45, 890.0, 92.22, 28.0],
+            ],
+        );
     }
 
     // ---- behavior ----------------------------------------------------------
