@@ -3652,7 +3652,7 @@ mod tests {
             .find(|i| i.selected)
             .map(|i| i.id.clone())
             .expect("selected");
-        let changes: [&dyn Fn(&mut LocalWorkspace); 9] = [
+        let changes: [&dyn Fn(&mut LocalWorkspace); 7] = [
             &|ws| ws.set_method(&id, Some(Method::Skip)),
             &|ws| ws.toggle_item(&id),
             &|ws| ws.set_selected(std::slice::from_ref(&id), false),
@@ -3662,13 +3662,6 @@ mod tests {
                 ws.apply_recommended_methods();
             },
             &|ws| ws.restore_settings(ws.state().settings.clone()),
-            &|ws| {
-                scan(ws);
-            },
-            &|ws| {
-                let id = ws.state().devices[1].id.clone();
-                ws.untrust_device(&id);
-            },
         ];
         for (n, change) in changes.iter().enumerate() {
             ws.clear_selection();
@@ -3679,6 +3672,18 @@ mod tests {
             change(&mut ws);
             assert!(ws.take_validated(&destination).is_none(), "{n}");
         }
+
+        // A new scan, before it has finished, and then the destination's removal.
+        ws.set_flag(SettingFlag::ExportSecrets, true);
+        validate_with(&mut ws, &destination, true);
+        let this = ws.state().devices[0].id.clone();
+        ws.start_scan(&this);
+        assert!(ws.take_validated(&destination).is_none(), "scanning");
+        scan(&mut ws);
+        validate_with(&mut ws, &destination, true);
+        assert!(ws.written.is_some());
+        ws.untrust_device(&destination);
+        assert!(ws.take_validated(&destination).is_none(), "removed");
     }
 
     /// Q-023: one folder for the run, gone when the run is replaced or abandoned.
