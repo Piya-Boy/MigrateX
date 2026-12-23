@@ -1497,6 +1497,7 @@ fn empty_state() -> WorkspaceState {
         validation: no_validation(),
         items: Vec::new(),
         dependencies: Vec::new(),
+        simulated: false,
         dependencies_checked: false,
         conflicts: Vec::new(),
         conflicts_checked: false,

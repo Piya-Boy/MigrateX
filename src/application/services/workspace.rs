@@ -2029,6 +2029,9 @@ pub struct WorkspaceState {
     pub items: Vec<CatalogItem>,
     /// What the items need on the destination, with the user's decisions.
     pub dependencies: Vec<Dependency>,
+    /// Whether this is the made-up sample: it is marked so, and only it may show facts
+    /// that nothing read.
+    pub simulated: bool,
     /// Whether the items were looked at for them: while false, an empty `dependencies`
     /// does not mean they need none.
     pub dependencies_checked: bool,
@@ -2663,6 +2666,7 @@ mod tests {
             items: vec![],
             dependencies: vec![],
             conflicts: vec![],
+            simulated: true,
             dependencies_checked: true,
             conflicts_checked: true,
             conflicts_destination: None,

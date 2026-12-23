@@ -173,7 +173,9 @@ pub(super) fn show(ui: &mut Ui, page: &MigrationPage, ws: &WorkspaceState) -> Op
         surface::card_header(ui, 20.0, |ui| {
             surface::card_title(ui, "Checks");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                badge::sim_badge(ui, None, "Simulated");
+                if ws.simulated {
+                    badge::sim_badge(ui, None, "Simulated");
+                }
             });
         });
         surface::card_body(ui, true, |ui| {

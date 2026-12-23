@@ -18,6 +18,8 @@ use crate::ui::theme::icons::Icon;
 use crate::ui::theme::spacing::PAGE_GAP;
 use crate::ui::theme::typography::{self, Face, Run, TextSpec};
 
+const IDLE: &str = "Looks for PCs running MigrateX on the local network.";
+const RUNNING: &str = "Results appear when the scan ends.";
 const TITLE: &str = "Device Discovery";
 const SUBTITLE: &str = "Looks for MigrateX-compatible PCs on your local network. Discovery \
      only lists devices; it never connects or installs anything.";
@@ -98,7 +100,9 @@ pub fn show(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
     let status = ws.discovery.status;
     page_header(ui, TITLE, &[Run::plain(SUBTITLE)], |ui| {
-        badge::sim_badge(ui, None, "Simulated");
+        if ws.simulated {
+            badge::sim_badge(ui, None, "Simulated");
+        }
         // Running: the header shows only the badge.
         let scan = match status {
             RunStatus::Idle => Some(
@@ -167,7 +171,11 @@ fn status_card(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
             Tone::Neutral,
             Icon::Radio,
             "Ready to scan",
-            "Scans the local subnet 192.168.1.0/24 and Wi-Fi peers.".to_owned(),
+            if ws.simulated {
+                "Scans the local subnet 192.168.1.0/24 and Wi-Fi peers.".to_owned()
+            } else {
+                IDLE.to_owned()
+            },
             Tone::Neutral,
         ),
         RunStatus::Done => (
@@ -181,7 +189,12 @@ fn status_card(ui: &mut Ui, ws: &WorkspaceState) -> Option<Intent> {
             Tone::Info,
             Icon::Loader,
             "Scanning the network\u{2026}",
-            format!("{} found so far", devices_word(shown_found(ws).len())),
+            // A real scan reports only when it ends: no count before that.
+            if ws.simulated {
+                format!("{} found so far", devices_word(shown_found(ws).len()))
+            } else {
+                RUNNING.to_owned()
+            },
             Tone::Neutral,
         ),
     };
@@ -635,6 +648,19 @@ mod tests {
             header_buttons(state).is_empty(),
             "no scan button while running"
         );
+    }
+
+    /// A real scan reports only when it ends, so a running one counts nothing.
+    #[test]
+    fn a_real_running_scan_claims_no_count() {
+        let mut ws = ws();
+        ws.start_discovery();
+        let mut state = ws.state().clone();
+        state.simulated = false;
+        state.found.clear();
+        let t = texts_of(&state, PAGE);
+        assert!(t.iter().any(|s| s == RUNNING), "{t:?}");
+        assert!(!t.iter().any(|s| s.ends_with("found so far")), "{t:?}");
     }
 
     /// Once every host is paired or ignored, the done card says so.

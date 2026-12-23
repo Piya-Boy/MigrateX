@@ -1026,13 +1026,15 @@ impl Shell {
         state: &WorkspaceState,
         bar_width: f32,
     ) -> Option<Intent> {
-        let sim = badge::sim_badge(ui, Some(Lead::Icon(Icon::Shield, 12.0)), "Simulated");
-        overlay::tip(
-            ui,
-            &sim,
-            "Prototype: no real PC operations run",
-            TipSide::Below,
-        );
+        if state.simulated {
+            let sim = badge::sim_badge(ui, Some(Lead::Icon(Icon::Shield, 12.0)), "Simulated");
+            overlay::tip(
+                ui,
+                &sim,
+                "Prototype: no real PC operations run",
+                TipSide::Below,
+            );
+        }
 
         let mut go = None;
         let mut focus = None;
@@ -3697,6 +3699,69 @@ mod tests {
             ] {
                 if has(claim) {
                     failures.push(format!("{sub} claims {claim:?}"));
+                }
+            }
+        }
+        assert_eq!(failures, Vec::<String>::new());
+    }
+
+    /// The sample's made-up facts and "simulated" marks belong to the sample alone.
+    #[test]
+    fn the_local_workspace_shows_none_of_the_sample_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut ws = LocalWorkspace::new(
+            "THIS-PC",
+            DeviceStore::new(dir.path()),
+            Arc::new(read_computer()),
+        );
+        ws.start_scan("local");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.state().scan.status != RunStatus::Done {
+            assert!(Instant::now() < deadline, "the scan never ended");
+            std::thread::yield_now();
+            ws.advance(1);
+        }
+        let screens = crate::ui::navigation::SCREENS
+            .iter()
+            .map(|(_, _, route)| (*route, 0))
+            .chain((0..7).map(|tab| (Route::new(Page::Devices, "details"), tab)));
+        let mut failures = vec![];
+        for (route, tab) in screens {
+            let ctx = ctx();
+            let mut shell = Shell::default();
+            shell.pages.migration.use_as_source(ws.state(), "local");
+            shell.go(route);
+            let mut shapes = vec![];
+            for i in 0..3 {
+                if i == 1 {
+                    shell.pages.device_details.tab = tab;
+                }
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 4000.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| shell.show(ui, &mut ws));
+                output.textures_delta.clear();
+                shapes = output.shapes.into_iter().map(|c| c.shape).collect();
+            }
+            let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
+            for claim in [
+                "imulate",
+                "192.168.1.0/24",
+                "Secure Boot",
+                "2.0 present",
+                "14 Mar 2022",
+                "English (US)",
+                "Bangkok",
+                "1 Gbps",
+                "2 ms",
+                "3F:A2:11",
+                "inbound allowed",
+                // MigrateX installs nothing: an application is the user's to install.
+                "Applications are installed",
+            ] {
+                if drawn.iter().any(|t| t.contains(claim)) {
+                    failures.push(format!("{:?} {} {tab}: {claim}", route.page, route.sub));
                 }
             }
         }
