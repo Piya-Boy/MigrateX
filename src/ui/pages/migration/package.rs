@@ -69,6 +69,7 @@ pub(super) const KV_LABEL: f32 = 110.0;
 /// Bytes reserved for the passphrase before the buffer grows: growing would leave a copy
 /// that is not cleared. 1024 bytes hold 256 characters in any script (4 bytes at most).
 const DRAFT_CAPACITY: usize = 1024;
+const NO_SPLITTING: &str = "Splitting is not available yet.";
 /// `.split` of Structure parts: 4 GB.
 const PART_MB: f64 = 4096.0;
 /// `parts` for one part per category: the mockup's fixed count.
@@ -311,6 +312,11 @@ fn summary(form: &PackageForm, ws: &WorkspaceState) -> Summary {
 
 pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -> Option<Intent> {
     let form = &mut page.package;
+    // The real writer makes one uncompressed folder.
+    if !ws.simulated {
+        form.structure = Structure::Single;
+        form.compression = Compression::None;
+    }
     let summary = summary(form, ws);
     let mut intent = None;
     ui.spacing_mut().item_spacing = vec2(0.0, PAGE_GAP);
@@ -321,7 +327,7 @@ pub(super) fn show(ui: &mut Ui, page: &mut MigrationPage, ws: &WorkspaceState) -
         CARD_GAP,
         |ui| {
             // What the package is made from changed: an earlier run's package is stale.
-            if package_card(ui, form) {
+            if package_card(ui, form, ws.simulated) {
                 intent = Some(Intent::ResetValidation);
             }
             if let Some(asked) = encryption_card(ui, form) {
@@ -354,7 +360,7 @@ pub(super) fn titled<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> 
 
 /// Package: the name with its help, then Structure and Compression side by side (`.g2`),
 /// or stacked when two 320px columns do not fit.
-fn package_card(ui: &mut Ui, form: &mut PackageForm) -> bool {
+fn package_card(ui: &mut Ui, form: &mut PackageForm, simulated: bool) -> bool {
     let before = (form.name.clone(), form.structure, form.compression);
     titled(ui, "Package", |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, BODY_GAP);
@@ -386,9 +392,12 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm) -> bool {
                         &mut structure,
                         &labels,
                         None,
-                        true,
+                        simulated,
                     );
                     help(ui, STRUCTURES[structure].2, false);
+                    if !simulated {
+                        help(ui, NO_SPLITTING, false);
+                    }
                 });
             } else {
                 form::field(ui, &[Run::plain("Compression")], |ui| {
@@ -400,11 +409,15 @@ fn package_card(ui: &mut Ui, form: &mut PackageForm) -> bool {
                         &mut compression,
                         &labels,
                         None,
-                        true,
+                        simulated,
                     );
                     help(
                         ui,
-                        "Files that are already compressed are stored as they are.",
+                        if simulated {
+                            "Files that are already compressed are stored as they are."
+                        } else {
+                            "Compression is not available yet."
+                        },
                         false,
                     );
                 });

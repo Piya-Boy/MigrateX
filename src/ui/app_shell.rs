@@ -4004,6 +4004,15 @@ mod tests {
         }
         let secrets = "Include detected secrets";
         assert!(drawn.iter().any(|t| t.0 == secrets), "{drawn:?}");
+        // The package is one uncompressed folder, whatever the sample offers.
+        for said in ["Single package file", "None (fastest)", "Splitting is not"] {
+            assert!(
+                drawn.iter().any(|t| t.0.contains(said)),
+                "{said}: {drawn:?}"
+            );
+        }
+        let not_yet = drawn.iter().any(|t| t.0.contains("Compression is not"));
+        assert!(not_yet, "{drawn:?}");
         // Settings > Diagnostics says what the scan cache button really does.
         shell.go(Route::page(Page::Settings));
         for i in 0..3 {

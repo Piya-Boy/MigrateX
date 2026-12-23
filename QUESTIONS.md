@@ -6,6 +6,24 @@ To answer: write your decision under `Answer:` and leave the entry where it is. 
 
 ## Open
 
+### Q-029 — Should pairing show a QR code?
+
+- Raised: 2026-12-23
+- Trigger: §4.1 (a crate that is not on the allowlist)
+- Blocks: the QR render named in the pairing row. Pairing by the 6-digit code is built and works without it.
+- Context: drawing a QR code needs a crate. None is on `dependency-allowlist.txt`. If approved, the loop researches and vets one first and names it here before adding it.
+- Question: (a) no QR code in Phase 1; or (b) approve researching one QR encoding crate?
+- Recommendation: (a). It adds a dependency for a second way to do what the code already does.
+
+### Q-028 — Where does the user change which role a paired device has?
+
+- Raised: 2026-12-23
+- Trigger: §4.5 (a control on an approved screen)
+- Blocks: switching the app to the local workspace. An incoming pairing is stored as a source, which is wrong when the user starts from the new PC.
+- Context: the role is set by who started the pairing, and nothing lets the user change it.
+- Question: (a) ask "This PC is the old one / the new one" in the pairing dialog; or (b) a role selector on the device's details page?
+- Recommendation: (b). It also corrects a wrong choice later, without pairing again.
+
 ### Q-027 — What should the two package figures say?
 
 - Raised: 2026-12-23
