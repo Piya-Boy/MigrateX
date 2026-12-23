@@ -1,8 +1,9 @@
-//! Keeps what Git's restore is about to replace (`SPEC.md` §9, `SECURITY.md` §6.1,
-//! §7.3): one numbered record for each file and state, never overwritten and never
-//! deleted here. A store belongs to one job: the first record of a path is what the
-//! destination had when that job first came to it, which is what an undo restores; a
-//! later one is what it held when a second run would have replaced it.
+//! Keeps what a restore is about to replace (`SPEC.md` §9, `SECURITY.md` §6.1,
+//! §7.3): one numbered record for each name and state, never overwritten and never
+//! deleted here. A store belongs to one job and holds either Git's files, named by
+//! their paths, or variables, named by a hash (`use_cases::back_up_restore`). The
+//! first record of a name is what the destination had when that job first came to it;
+//! a later one is what it held when a later run would have replaced it.
 //!
 //! A file that may hold a secret is sealed with AES-256-GCM under its own new key,
 //! kept in a separate folder, so no key ever seals twice. The key is still on the same
@@ -31,6 +32,8 @@ const ABSENT: &str = "absent";
 pub struct Originals {
     records: PathBuf,
     keys: PathBuf,
+    /// Which names may become files here.
+    allowed: fn(&str) -> bool,
 }
 
 /// One record: the content, or none for a file that did not exist. Its `Debug` output
@@ -58,14 +61,29 @@ impl fmt::Debug for Record {
 pub struct Unreadable;
 
 impl Originals {
+    /// A store for Git's files, named by their paths.
     pub fn new(records: PathBuf, keys: PathBuf) -> Self {
-        Self { records, keys }
+        Self {
+            records,
+            keys,
+            allowed: git::restorable,
+        }
+    }
+
+    /// The same store for other originals, whose names `allowed` accepts. It must
+    /// accept nothing that reaches outside one file name.
+    pub fn named(records: PathBuf, keys: PathBuf, allowed: fn(&str) -> bool) -> Self {
+        Self {
+            records,
+            keys,
+            allowed,
+        }
     }
 
     /// Records `original`, unless a record already holds exactly this.
     pub fn keep(&self, original: Original<'_>) -> Result<(), ()> {
         // The path names files here too.
-        if !git::restorable(original.path) {
+        if !(self.allowed)(original.path) {
             return Err(());
         }
         for number in 1..=MAX_RECORDS {
@@ -86,7 +104,7 @@ impl Originals {
     /// The records of `path`, oldest first, each as it can be read back: one that
     /// cannot does not hide the others.
     pub fn records(&self, path: &str) -> Result<Vec<Result<Record, Unreadable>>, Unreadable> {
-        if !git::restorable(path) {
+        if !(self.allowed)(path) {
             return Err(Unreadable);
         }
         let mut found = Vec::new();
