@@ -1497,6 +1497,7 @@ fn empty_state() -> WorkspaceState {
         validation: no_validation(),
         items: Vec::new(),
         dependencies: Vec::new(),
+        dependencies_checked: false,
         conflicts: Vec::new(),
         conflicts_checked: false,
         conflicts_destination: None,
@@ -3594,9 +3595,15 @@ mod tests {
         assert_eq!(validate(&mut ws, &destination)[1].0, Passed);
         // Nothing failed and the package was read back, so the file no longer blocks.
         assert!(ws.state().validation.written);
-        // Nothing else blocks, and the unchecked destination still does.
+        // Nothing else blocks, and what was never checked still does, each on its own.
         assert_eq!(
             start_blocker(ws.state(), Some(&destination)),
+            Some(StartBlocker::DependenciesNotChecked)
+        );
+        let mut state = ws.state().clone();
+        state.dependencies_checked = true;
+        assert_eq!(
+            start_blocker(&state, Some(&destination)),
             Some(StartBlocker::ConflictsNotChecked)
         );
 

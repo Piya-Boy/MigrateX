@@ -1762,6 +1762,8 @@ pub enum StartBlocker {
     ValidationFailed,
     /// The validation checked no written package file, only what one would hold.
     PackageNotWritten,
+    /// The items were not looked at for dependencies.
+    DependenciesNotChecked,
     /// The destination was not looked at for conflicts, so none pending proves nothing.
     ConflictsNotChecked,
     ConflictsUnresolved,
@@ -1786,6 +1788,9 @@ impl StartBlocker {
                 "Package validation failed. Fix the failed check and validate again."
             }
             StartBlocker::PackageNotWritten => "No package file has been written and checked.",
+            StartBlocker::DependenciesNotChecked => {
+                "The selected items were not checked for dependencies."
+            }
             StartBlocker::ConflictsNotChecked => "The destination was not checked for conflicts.",
             StartBlocker::ConflictsUnresolved => "Resolve every conflict first.",
             StartBlocker::Unavailable => "Migrations cannot be started yet.",
@@ -1830,6 +1835,8 @@ pub fn start_blocker(state: &WorkspaceState, destination: Option<&str>) -> Optio
         Some(StartBlocker::ValidationFailed)
     } else if !v.written {
         Some(StartBlocker::PackageNotWritten)
+    } else if !state.dependencies_checked {
+        Some(StartBlocker::DependenciesNotChecked)
     } else if !state.conflicts_checked {
         Some(StartBlocker::ConflictsNotChecked)
     } else if pending_conflicts(state, destination) > 0 {
@@ -2022,6 +2029,9 @@ pub struct WorkspaceState {
     pub items: Vec<CatalogItem>,
     /// What the items need on the destination, with the user's decisions.
     pub dependencies: Vec<Dependency>,
+    /// Whether the items were looked at for them: while false, an empty `dependencies`
+    /// does not mean they need none.
+    pub dependencies_checked: bool,
     /// What the items would overwrite on the destination.
     pub conflicts: Vec<Conflict>,
     /// Whether the destination was looked at for them: while false, an empty
@@ -2653,6 +2663,7 @@ mod tests {
             items: vec![],
             dependencies: vec![],
             conflicts: vec![],
+            dependencies_checked: true,
             conflicts_checked: true,
             conflicts_destination: None,
             wizard_job: None,

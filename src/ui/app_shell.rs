@@ -3630,10 +3630,10 @@ mod tests {
         }
     }
 
-    /// The local workspace does not look at the destination for conflicts: no screen
-    /// may report that as "none found".
+    /// The local workspace looks for no conflicts and no dependencies: no screen may
+    /// report that as "none found".
     #[test]
-    fn unchecked_conflicts_do_not_read_as_none() {
+    fn what_was_not_checked_does_not_read_as_none() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut adapter = read_computer();
         adapter.applications = Some(Findings::complete(vec![ApplicationInfo {
@@ -3658,7 +3658,7 @@ mod tests {
         ws.set_selected(&ids, true);
         assert!(ws.state().items.iter().any(|i| i.selected));
         let mut failures = vec![];
-        for sub in ["preview", "conflicts", "backup", "confirm"] {
+        for sub in ["deps", "preview", "conflicts", "backup", "confirm"] {
             let ctx = ctx();
             let mut shell = Shell::default();
             shell.go(Route::new(Page::Migration, sub));
@@ -3674,6 +3674,13 @@ mod tests {
             }
             let drawn: Vec<String> = texts(&shapes).into_iter().map(|(t, _)| t).collect();
             let has = |needle: &str| drawn.iter().any(|t| t.contains(needle));
+            // Preview also shows it in the Conflicts column: the restart line is its own.
+            if sub == "preview" && !has("Not checked whether a restart is needed") {
+                failures.push(format!("{sub}: restart line"));
+            }
+            if sub == "preview" && !has("at least 1") {
+                failures.push(format!("{sub}: changes not a lower bound"));
+            }
             if !has("Not checked") {
                 failures.push(format!("{sub}: no \"Not checked\""));
             }
@@ -3683,6 +3690,10 @@ mod tests {
                 "already exist on",
                 "0 resolved",
                 "items may overwrite",
+                "No dependencies detected",
+                "Approve all required",
+                "No restart is planned",
+                "0 approved",
             ] {
                 if has(claim) {
                     failures.push(format!("{sub} claims {claim:?}"));

@@ -5,7 +5,7 @@
 
 use eframe::egui::{Align, Layout, Sense, Ui, vec2};
 
-use super::conflicts::NOT_CHECKED;
+use super::NOT_CHECKED;
 use super::{MigrationPage, destination_device};
 use crate::application::services::workspace::{
     ConflictResolution, Decision, Method, WorkspaceState, conflicts_for, data_size,
@@ -152,11 +152,15 @@ pub(super) fn facts(page: &MigrationPage, ws: &WorkspaceState) -> Facts {
         } else {
             NOT_CHECKED.to_owned()
         },
-        dependencies: format!(
-            "{} approved to install, {} skipped",
-            decided(Decision::Install),
-            decided(Decision::Skip)
-        ),
+        dependencies: if ws.dependencies_checked {
+            format!(
+                "{} approved to install, {} skipped",
+                decided(Decision::Install),
+                decided(Decision::Skip)
+            )
+        } else {
+            NOT_CHECKED.to_owned()
+        },
     }
 }
 

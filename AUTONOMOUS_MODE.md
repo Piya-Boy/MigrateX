@@ -328,3 +328,4 @@ Format: `YYYY-MM-DD | item | result | commit`.
 2026-12-23 | Devices group, Packages, Notifications, Plugins, Settings and Reports: screenshots match, rows Completed | Completed | merge of docs/device-pages-screenshots
 2026-12-23 | Preview offers no risk chips when nothing rates risk | Completed | merge of fix/preview-unrated-risk
 2026-12-23 | Unchecked conflicts read "Not checked" instead of none | Completed | merge of fix/conflicts-not-checked
+2026-12-23 | Unchecked dependencies no longer read as none needed, and block Start | Completed | merge of fix/dependencies-not-checked
